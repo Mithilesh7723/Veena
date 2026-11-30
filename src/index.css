@@ -1,0 +1,236 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 0%;
+    --foreground: 0 0% 98%;
+    --card: 240 4% 11%;
+    --card-foreground: 0 0% 98%;
+    --popover: 240 4% 11%;
+    --popover-foreground: 0 0% 98%;
+    --primary: 350 96% 58%;
+    --primary-foreground: 0 0% 100%;
+    --muted: 240 4% 18%;
+    --muted-foreground: 240 5% 65%;
+    --border: 240 4% 16%;
+    --radius: 0.75rem;
+
+    /* Safe Area Inset Helpers */
+    --sab: env(safe-area-inset-bottom, 0px);
+    --sat: env(safe-area-inset-top, 0px);
+    --sal: env(safe-area-inset-left, 0px);
+    --sar: env(safe-area-inset-right, 0px);
+  }
+
+  html, body, #root {
+    background-color: #000000 !important;
+    color: #ffffff;
+    height: 100%;
+    height: 100vh;
+    height: 100dvh;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Responsive media defaults */
+  img, video {
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  /* Text overflow prevention on narrow viewports */
+  p, span, h1, h2, h3, h4, h5, h6 {
+    overflow-wrap: break-word;
+  }
+
+  button {
+    background-color: transparent;
+    border: none;
+    color: inherit;
+    font: inherit;
+    outline: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Apple Fluid Motion & Easing Curves */
+:root {
+  --apple-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --apple-fluid: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --apple-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* GPU Hardware Layer Promotion for 120 FPS Fluidity */
+.gpu-layer {
+  transform: translate3d(0, 0, 0);
+  -webkit-transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  perspective: 1000px;
+  -webkit-perspective: 1000px;
+}
+
+.smooth-scroll-touch {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  scroll-behavior: smooth;
+}
+
+/* Apple Music Surface Utilities */
+.apple-glass {
+  background: rgba(28, 28, 30, 0.78);
+  backdrop-filter: blur(40px) saturate(190%);
+  -webkit-backdrop-filter: blur(40px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6);
+  transform: translateZ(0);
+}
+
+.apple-card {
+  background: #1C1C1E;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 12px;
+  transition: transform 0.25s var(--apple-fluid), background-color 0.25s var(--apple-fluid), border-color 0.25s var(--apple-fluid);
+  transform: translateZ(0);
+}
+
+.apple-card:hover {
+  background: #2C2C2E;
+  border-color: rgba(255, 255, 255, 0.14);
+  transform: translateY(-2px) translateZ(0);
+}
+
+.apple-pill {
+  background: rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transform: translateZ(0);
+}
+
+.apple-pill-active {
+  background: #FA2D48;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(250, 45, 72, 0.4);
+}
+
+.apple-badge-lossless {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.apple-badge-explicit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.35);
+  font-size: 8.5px;
+  font-weight: 800;
+  color: #000000;
+  line-height: 1;
+}
+
+/* Retain backwards-compatibility classes */
+.glass-panel {
+  background: rgba(24, 24, 27, 0.85);
+  backdrop-filter: blur(40px) saturate(180%);
+  -webkit-backdrop-filter: blur(40px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7);
+}
+
+.glass-card {
+  background: #1C1C1E;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.glass-pill {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+/* Apple Fluid Gradient Mesh Animations for Now Playing Sheet */
+@keyframes fluidMesh1 {
+  0%, 100% {
+    transform: translate(0, 0) scale(1) rotate(0deg);
+  }
+  33% {
+    transform: translate(5%, -8%) scale(1.15) rotate(5deg);
+  }
+  66% {
+    transform: translate(-6%, 5%) scale(0.92) rotate(-6deg);
+  }
+}
+
+@keyframes fluidMesh2 {
+  0%, 100% {
+    transform: translate(0, 0) scale(1.1) rotate(0deg);
+  }
+  40% {
+    transform: translate(-8%, -5%) scale(0.9) rotate(-8deg);
+  }
+  80% {
+    transform: translate(6%, 6%) scale(1.2) rotate(6deg);
+  }
+}
+
+.animate-fluid-1 {
+  animation: fluidMesh1 18s ease-in-out infinite;
+}
+
+.animate-fluid-2 {
+  animation: fluidMesh2 22s ease-in-out infinite;
+}
+
+/* Hide scrollbars globally across all browsers while keeping smooth scrolling */
+::-webkit-scrollbar {
+  display: none !important;
+  width: 0px !important;
+  height: 0px !important;
+}
+
+* {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+.font-serif-luxury {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+  font-weight: 700;
+}
+
+/* Suppress all default Chromium / Android WebView video controls & placeholder play buttons */
+video::-webkit-media-controls,
+video::-webkit-media-controls-enclosure,
+video::-webkit-media-controls-panel,
+video::-webkit-media-controls-play-button,
+video::-webkit-media-controls-start-playback-button,
+video::-webkit-media-controls-overlay-play-button {
+  display: none !important;
+  -webkit-appearance: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.pt-safe { padding-top: env(safe-area-inset-top, 0px); }

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Subtle outer depth base -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="26dp" />
+            <solid android:color="#59000000" />
+        </shape>
+    </item>
+
+    <!-- Apple Liquid Glass slab with specular edge -->
+    <item
+        android:top="0.5dp"
+        android:bottom="0.5dp"
+        android:left="0.5dp"
+        android:right="0.5dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="25.5dp" />
+            <gradient
+                android:angle="270"
+                android:startColor="#F0181822"
+                android:centerColor="#E6101018"
+                android:endColor="#D909090E" />
+            <stroke
+                android:width="0.8dp"
+                android:color="#36FFFFFF" />
+        </shape>
+    </item>
+</layer-list>

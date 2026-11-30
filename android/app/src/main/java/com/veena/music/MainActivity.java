@@ -1,0 +1,126 @@
+package com.veena.music;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.webkit.PermissionRequest;
+import android.webkit.WebChromeClient;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(MediaNotificationPlugin.class);
+        super.onCreate(savedInstanceState);
+
+        // Immersive fullscreen: hide status/notification bar in landscape & portrait
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.view.WindowInsetsController c = getWindow().getInsetsController();
+                if (c != null) {
+                    c.hide(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.navigationBars());
+                    c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            } else {
+                getWindow().getDecorView().setSystemUiVisibility(
+                        android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            }
+            getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                    android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        } catch (Exception ignored) {}
+
+        // Request highest refresh rate (120Hz/144Hz) for ultra smooth 120 FPS
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            try {
+                android.view.Window window = getWindow();
+                android.view.WindowManager.LayoutParams params = window.getAttributes();
+                android.view.Display display = null;
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    display = getDisplay();
+                } else {
+                    display = getWindowManager().getDefaultDisplay();
+                }
+                if (display != null) {
+                    android.view.Display.Mode[] modes = display.getSupportedModes();
+                    android.view.Display.Mode maxMode = null;
+                    float maxRate = 60.0f;
+                    for (android.view.Display.Mode mode : modes) {
+                        if (mode.getRefreshRate() > maxRate) {
+                            maxRate = mode.getRefreshRate();
+                            maxMode = mode;
+                        }
+                    }
+                    if (maxMode != null) {
+                        params.preferredDisplayModeId = maxMode.getModeId();
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        params.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    }
+                    window.setAttributes(params);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        // Configure WebView for maximum 120 FPS performance and media permissions
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            // Note: Do NOT call setLayerType(LAYER_TYPE_HARDWARE) on WebView -
+            // AndroidManifest hardwareAccelerated="true" already engages Chromium's
+            // Direct Compositor. An offscreen View layer forces full-screen bitmap copying,
+            // which degrades 120 FPS performance to 30-40 FPS.
+            getBridge().getWebView().setLayerType(android.view.View.LAYER_TYPE_NONE, null);
+            getBridge().getWebView().setBackgroundColor(android.graphics.Color.parseColor("#050507"));
+            getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+            getBridge().getWebView().getSettings().setOffscreenPreRaster(true);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                getBridge().getWebView().getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            }
+            getBridge().getWebView().setWebChromeClient(new com.getcapacitor.BridgeWebChromeClient(getBridge()) {
+                @Override
+                public void onPermissionRequest(final PermissionRequest request) {
+                    runOnUiThread(() -> {
+                        request.grant(request.getResources());
+                    });
+                }
+            });
+        }
+
+        checkFullscreenIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        checkFullscreenIntent(intent);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        checkFullscreenIntent(getIntent());
+    }
+
+    private void checkFullscreenIntent(android.content.Intent intent) {
+        if (intent != null && intent.getBooleanExtra("open_fullscreen", false)) {
+            intent.removeExtra("open_fullscreen");
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().postDelayed(() -> {
+                    try {
+                        getBridge().getWebView().evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('veena:open_fullscreen'));",
+                                null
+                        );
+                    } catch (Exception ignored) {}
+                }, 400);
+            }
+        }
+    }
+}

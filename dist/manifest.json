@@ -1,0 +1,67 @@
+{
+  "short_name": "VEENA",
+  "name": "VEENA — Lossless Audio",
+  "id": "/",
+  "scope": "/",
+  "start_url": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#050507",
+  "theme_color": "#050507",
+  "description": "Studio-Grade 192kHz Lossless Audio Player with Atomic Multi-Device Sync & Graphic Equalizer. Curated At Horizon Flare India.",
+  "categories": ["music", "entertainment", "audio"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/favicon-16x16.png",
+      "type": "image/png",
+      "sizes": "16x16"
+    },
+    {
+      "src": "/favicon-32x32.png",
+      "type": "image/png",
+      "sizes": "32x32"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "type": "image/png",
+      "sizes": "180x180"
+    },
+    {
+      "src": "/icon-192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Listen Now",
+      "short_name": "Listen",
+      "description": "Resume lossless audio playback",
+      "url": "/?action=listen",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Live Radio",
+      "short_name": "Radio",
+      "description": "Explore 24/7 global stations",
+      "url": "/?tab=radio",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Library Vault",
+      "short_name": "Vault",
+      "description": "View downloaded tracks and playlists",
+      "url": "/?tab=vault",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

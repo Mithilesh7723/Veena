@@ -1,0 +1,1075 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  X, Copy, Check, Edit3, Download, Upload,
+  Bell, RefreshCw, Info, ImagePlus, Vibrate, LayoutGrid, Disc3,
+  HelpCircle, Mail, Send, ShieldCheck, ChevronRight, MonitorDown
+} from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { pwaInstallService } from '@/services/pwaInstall';
+import HelpSupportModal from '@/components/HelpSupportModal';
+import PrivacyPolicyModal from '@/components/PrivacyPolicyModal';
+import { cn } from '@/lib/utils';
+import { getAllPlaylists, getHistory, getSettings, savePlaylist, saveLibrary } from '@/services/offlineStorage';
+import type { AetheriaLibrary } from '@/types/music';
+import { hapticSelection, hapticSuccess, hapticLight, hapticMedium, isHapticsEnabled, setHapticsEnabled } from '@/services/haptics';
+import { partyClient } from '@/services/partySync';
+import { NativeMediaNotification } from '@/services/mediaNotification';
+import AvatarIcon, {
+  AVATAR_PRESETS,
+  getUserAvatar,
+  setUserAvatar,
+  setCustomAvatarImage,
+  getCustomAvatarImage
+} from '@/components/ui/AvatarIcon';
+
+interface ProfileModalProps {
+  onClose: () => void;
+  onNameChange?: (name: string) => void;
+  onAvatarChange?: (avatarId: string) => void;
+  onRestoreComplete?: () => void;
+  onOpenStandBy?: () => void;
+}
+
+const APP_VERSION = 'v2.4.0';
+const APP_BUILD = 'Build 2026.11.27';
+
+export default function ProfileModal({
+  onClose,
+  onNameChange,
+  onAvatarChange,
+  onRestoreComplete,
+  onOpenStandBy,
+}: ProfileModalProps) {
+  // Listener ID
+  const [listenerId, setListenerId] = useState('');
+  const [copiedId, setCopiedId] = useState(false);
+
+  // User Avatar
+  const [selectedAvatar, setSelectedAvatar] = useState(() => getUserAvatar());
+
+  // User Name
+  const [name, setName] = useState(() => {
+    try {
+      return localStorage.getItem('veena_party_user_name') || 'Listener';
+    } catch (_) {
+      return 'Listener';
+    }
+  });
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [nameInput, setNameInput] = useState(name);
+
+  // Backup / Restore
+  const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const customPhotoRef = useRef<HTMLInputElement>(null);
+
+  // Notification controls toggle
+  const [notificationsEnabled, setNotificationsEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('veena_notifications_enabled') !== 'false';
+    } catch (_) {
+      return true;
+    }
+  });
+
+  // Haptics & Vibration toggle
+  const [hapticsEnabled, setHapticsLocal] = useState(() => isHapticsEnabled());
+
+  // StandBy Auto-Dock toggle
+  const [autoStandByEnabled, setAutoStandByEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('veena_auto_standby') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  // Homescreen widget configuration
+  const [showWidgetSheet, setShowWidgetSheet] = useState(false);
+  const [widgetStatus, setWidgetStatus] = useState<{
+    has4x2: boolean;
+    count4x2: number;
+    has2x2: boolean;
+    count2x2: number;
+    canPin: boolean;
+  }>({
+    has4x2: false,
+    count4x2: 0,
+    has2x2: false,
+    count2x2: 0,
+    canPin: true,
+  });
+  const [widgetActionAlert, setWidgetActionAlert] = useState<string | null>(null);
+
+  const isNative = Capacitor.isNativePlatform();
+
+  // PWA Desktop install state (only for web / desktop browsers)
+  const [canInstallPwa, setCanInstallPwa] = useState(() => pwaInstallService.canInstall());
+  const [pwaInstalled, setPwaInstalled] = useState(() => pwaInstallService.isInstalled());
+
+  useEffect(() => {
+    return pwaInstallService.subscribe((avail) => {
+      setCanInstallPwa(avail);
+      setPwaInstalled(pwaInstallService.isInstalled());
+    });
+  }, []);
+
+  const handleInstallPwa = async () => {
+    hapticSelection();
+    const success = await pwaInstallService.promptInstall();
+    if (success) {
+      hapticSuccess();
+    }
+  };
+
+  // Homescreen widget active toggles (default both OFF per user instruction)
+  const [toggle4x2, setToggle4x2] = useState(false);
+  const [toggle2x2, setToggle2x2] = useState(false);
+
+  const refreshWidgetStatus = useCallback(async () => {
+    if (!isNative) return;
+    try {
+      const status = await NativeMediaNotification.getWidgetStatus();
+      if (status) {
+        setWidgetStatus(status);
+        // Note: we don't force toggle state so user can toggle off anytime
+      }
+    } catch (e) {
+      console.warn('getWidgetStatus error:', e);
+    }
+  }, [isNative]);
+
+  useEffect(() => {
+    if (isNative) {
+      refreshWidgetStatus();
+    }
+  }, [isNative, refreshWidgetStatus]);
+
+  useEffect(() => {
+    if (showWidgetSheet && isNative) {
+      refreshWidgetStatus();
+    }
+  }, [showWidgetSheet, isNative, refreshWidgetStatus]);
+
+  // Check for updates simulation
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
+
+  // Help & Support Modal state
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [copiedSupportEmail, setCopiedSupportEmail] = useState(false);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+
+  const handleCopySupportEmail = () => {
+    let copied = false;
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = 'support@horizonflare.in';
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch (_) {}
+
+    if (!copied && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText('support@horizonflare.in').catch(() => {});
+      copied = true;
+    }
+
+    hapticSuccess();
+    setCopiedSupportEmail(true);
+    setTimeout(() => setCopiedSupportEmail(false), 2000);
+  };
+
+  useEffect(() => {
+    let id = localStorage.getItem('veena_audiophile_id');
+    if (!id) {
+      id =
+        'VN-' +
+        Math.random().toString(36).substring(2, 6).toUpperCase() +
+        '-' +
+        Math.random().toString(36).substring(2, 6).toUpperCase();
+      localStorage.setItem('veena_audiophile_id', id);
+    }
+    setListenerId(id);
+  }, []);
+
+  const handleCopyId = async () => {
+    try {
+      await navigator.clipboard.writeText(listenerId);
+      hapticSuccess();
+      setCopiedId(true);
+      setTimeout(() => setCopiedId(false), 2000);
+    } catch (_) {}
+  };
+
+  const handleSelectAvatar = (avatarId: string) => {
+    hapticSelection();
+    setSelectedAvatar(avatarId);
+    setUserAvatar(avatarId);
+    onAvatarChange?.(avatarId);
+  };
+
+  const handleCustomPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      setCustomAvatarImage(dataUrl);
+      setSelectedAvatar('custom');
+      onAvatarChange?.('custom');
+      hapticSuccess();
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleSaveName = () => {
+    const trimmed = nameInput.trim();
+    if (trimmed) {
+      setName(trimmed);
+      try {
+        localStorage.setItem('veena_party_user_name', trimmed);
+        window.dispatchEvent(new Event('storage'));
+      } catch (_) {}
+      partyClient.updateName(trimmed);
+      onNameChange?.(trimmed);
+      hapticSuccess();
+    }
+    setIsEditingName(false);
+  };
+
+  const handleToggleNotifications = () => {
+    hapticSelection();
+    setNotificationsEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('veena_notifications_enabled', String(next));
+      } catch (_) {}
+      return next;
+    });
+  };
+
+  const handleToggleHaptics = () => {
+    const next = !hapticsEnabled;
+    setHapticsLocal(next);
+    setHapticsEnabled(next);
+    if (next) {
+      hapticSuccess();
+    }
+  };
+
+  const handleToggleAutoStandBy = () => {
+    hapticSelection();
+    setAutoStandByEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('veena_auto_standby', String(next));
+        window.dispatchEvent(new CustomEvent('veena_auto_standby_changed', { detail: { enabled: next } }));
+      } catch (_) {}
+      return next;
+    });
+  };
+
+  const handleToggleWidget = async (type: '4x2' | '2x2') => {
+    hapticSelection();
+    const isCurrentlyActive = type === '4x2' ? toggle4x2 : toggle2x2;
+
+    if (isCurrentlyActive) {
+      // User toggles OFF
+      if (type === '4x2') setToggle4x2(false);
+      else setToggle2x2(false);
+      hapticLight();
+      setWidgetActionAlert(
+        `Widget deactivated. To remove it from your homescreen, touch and hold the ${type === '4x2' ? '4 × 2' : '2 × 2'} widget and tap Remove.`
+      );
+      return;
+    }
+
+    // User toggles ON
+    try {
+      const res = await NativeMediaNotification.requestPinWidget({ type });
+      if (type === '4x2') setToggle4x2(true);
+      else setToggle2x2(true);
+
+      if (res?.alreadyExists) {
+        hapticLight();
+        setWidgetActionAlert(`Only one ${type === '4x2' ? '4 × 2' : '2 × 2'} widget is allowed on your homescreen.`);
+        return;
+      }
+      if (res?.requested) {
+        hapticSuccess();
+      } else if (!res?.supported) {
+        setWidgetActionAlert(
+          'Your launcher does not support one-tap pinning. Touch and hold an empty space on your homescreen, choose Widgets, and select Veena.'
+        );
+      }
+    } catch (e) {
+      console.warn('handleToggleWidget error:', e);
+    }
+  };
+
+  const handleCheckUpdates = () => {
+    hapticSelection();
+    setCheckingUpdates(true);
+    setUpdateMessage(null);
+    setTimeout(() => {
+      setCheckingUpdates(false);
+      setUpdateMessage('You are on the latest version.');
+      hapticLight();
+      setTimeout(() => setUpdateMessage(null), 3500);
+    }, 1200);
+  };
+
+  const buildBackupPayload = async (): Promise<AetheriaLibrary> => {
+    const playlists = await getAllPlaylists();
+    const history = await getHistory(500);
+    const settings = (await getSettings()) || {
+      quality: 'lossless',
+      losslessHz: 96000,
+      crossfade: 2,
+      gapless: true,
+      eqEnabled: true,
+      eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      eqPreset: 'flat',
+      partyName: name,
+      visualizerMode: 'wave',
+    };
+
+    return {
+      audiophileId: listenerId,
+      playlists,
+      likedTracks: [],
+      listeningHistory: history,
+      persona: null,
+      settings,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+  };
+
+  const handleExportFile = async () => {
+    hapticLight();
+    setLoading(true);
+    setBackupStatus(null);
+    try {
+      const payload = await buildBackupPayload();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `VEENA-Backup-${name.replace(/\s+/g, '_')}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      hapticSuccess();
+      setBackupStatus('Backup exported.');
+    } catch (e: any) {
+      setBackupStatus('Export failed: ' + (e.message || 'Error'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    hapticLight();
+    setLoading(true);
+    setBackupStatus(null);
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text) as AetheriaLibrary;
+
+      if (data.playlists && Array.isArray(data.playlists)) {
+        for (const pl of data.playlists) {
+          await savePlaylist(pl);
+        }
+      }
+      if (data.settings) {
+        await saveLibrary(data);
+      }
+
+      hapticSuccess();
+      setBackupStatus(`Restored ${data.playlists?.length || 0} playlists.`);
+      onRestoreComplete?.();
+    } catch (err: any) {
+      setBackupStatus('Restore failed: Invalid file.');
+    } finally {
+      setLoading(false);
+      e.target.value = '';
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[200] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 select-none animate-in fade-in duration-200"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Profile"
+    >
+      {/* Translucent Backdrop */}
+      <div
+        className="absolute inset-0 bg-black/50 backdrop-blur-xl"
+        onClick={() => {
+          hapticLight();
+          onClose();
+        }}
+      />
+
+      {/* Modal Sheet: Obsidian Liquid Glass Dual-Pane in Landscape/Desktop */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={cn(
+          'relative z-10 w-full max-w-md landscape:max-w-4xl md:max-w-3xl max-h-[92vh] rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
+          'bg-[#0C0C10]/95 backdrop-blur-3xl border border-white/20',
+          'shadow-[0_24px_80px_rgba(0,0,0,0.95),inset_0_1.5px_2px_rgba(255,255,255,0.3)]',
+          'flex flex-col overflow-hidden'
+        )}
+      >
+        {/* Specular top rim */}
+        <div className="absolute top-0 left-8 right-8 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
+
+        {/* Drag Pill */}
+        <div className="flex justify-center pt-2 sm:hidden landscape:hidden">
+          <div className="w-10 h-1 rounded-full bg-white/20" />
+        </div>
+
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-4 sm:px-6 py-3 flex-shrink-0">
+          <h2 className="text-white font-bold text-base tracking-tight">Account & Profile</h2>
+          <button
+            onClick={() => {
+              hapticLight();
+              onClose();
+            }}
+            className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 flex items-center justify-center text-white/70 hover:text-white transition-all active:scale-90"
+            aria-label="Close"
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        {/* Scrollable Dual-Column Body in Landscape / Desktop */}
+        <div className="p-4 sm:p-5 overflow-y-auto scrollbar-none flex-1 min-h-0 landscape:grid landscape:grid-cols-2 md:grid md:grid-cols-2 gap-4 space-y-4 landscape:space-y-0 md:space-y-0">
+          {/* ── LEFT COLUMN: Identity, Avatar & Backup ── */}
+          <div className="space-y-4">
+            {/* ── 1. USER IDENTITY & MONOCHROME AVATAR ──────────────────── */}
+        <div className="rounded-2xl bg-white/[0.05] border border-white/15 p-4 space-y-3.5">
+          <div className="flex items-center gap-4">
+            {/* Minimalist Avatar Frame */}
+            <div className="relative w-14 h-14 rounded-2xl bg-white/[0.08] border border-white/20 shadow-sm flex items-center justify-center flex-shrink-0 overflow-hidden">
+              <AvatarIcon id={selectedAvatar} size={24} />
+            </div>
+
+            {/* Name & ID */}
+            <div className="flex-1 min-w-0 space-y-1">
+              {isEditingName ? (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    className="bg-white/10 text-white font-bold text-sm px-2.5 py-1 rounded-xl outline-none border border-white/25 w-full"
+                    autoFocus
+                    onKeyDown={(e) => e.key === 'Enter' && handleSaveName()}
+                  />
+                  <button
+                    onClick={handleSaveName}
+                    className="px-3 py-1 rounded-xl bg-white text-black text-xs font-bold active:scale-95 transition-all"
+                  >
+                    Save
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticLight();
+                    setNameInput(name);
+                    setIsEditingName(true);
+                  }}
+                  className="flex items-center gap-2 cursor-pointer group text-left p-0 bg-transparent border-0 outline-none"
+                >
+                  <h3 className="text-white font-bold text-base tracking-tight truncate group-hover:text-white/80">
+                    {name}
+                  </h3>
+                  <span className="p-1 rounded-full text-white/40 group-hover:text-white transition-colors">
+                    <Edit3 size={12} />
+                  </span>
+                </button>
+              )}
+
+              {/* Listener ID */}
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                <span className="text-[10px] sm:text-[11px] font-mono text-white/40 tracking-tight sm:tracking-wider truncate">
+                  ID: {listenerId}
+                </span>
+                <button
+                  onClick={handleCopyId}
+                  className="p-1 rounded text-white/40 hover:text-white transition-colors flex-shrink-0"
+                  title="Copy ID"
+                >
+                  {copiedId ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Minimal Avatar Selector (Monochrome & Custom) */}
+          <div className="pt-2.5 border-t border-white/[0.08] flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+            {/* Custom Photo Upload Button */}
+            <input
+              type="file"
+              ref={customPhotoRef}
+              accept="image/*"
+              onChange={handleCustomPhoto}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                hapticLight();
+                customPhotoRef.current?.click();
+              }}
+              className={cn(
+                'flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-all active:scale-95 flex-shrink-0',
+                selectedAvatar === 'custom'
+                  ? 'bg-white text-black font-semibold shadow-sm'
+                  : 'bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white/70'
+              )}
+            >
+              <ImagePlus size={13} />
+              <span>Custom Photo</span>
+            </button>
+
+            {/* Monochrome Presets */}
+            {AVATAR_PRESETS.map((preset) => {
+              const isSelected = preset.id === selectedAvatar;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleSelectAvatar(preset.id)}
+                  className={cn(
+                    'w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 flex-shrink-0',
+                    isSelected
+                      ? 'bg-white/25 border border-white/40 shadow-sm'
+                      : 'bg-white/[0.06] hover:bg-white/[0.12] border border-white/15'
+                  )}
+                  title={preset.name}
+                >
+                  <AvatarIcon id={preset.id} size={15} />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ── 2. BACKUP & RESTORE ───────────────────────────────────── */}
+        <div className="space-y-2">
+          <p className="text-white/40 text-[10px] font-bold tracking-widest uppercase px-1">
+            Downloads & Backup
+          </p>
+
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept=".json"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 sm:gap-2.5">
+            <button
+              onClick={handleExportFile}
+              disabled={loading}
+              className="flex items-center gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 active:scale-95 transition-all text-left"
+            >
+              <div className="w-7 h-7 rounded-lg bg-white/[0.08] border border-white/15 flex items-center justify-center text-white/80 flex-shrink-0">
+                <Download size={13} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-white font-semibold text-xs truncate">Export Backup</p>
+                <p className="text-white/40 text-[10px] truncate">Save library .json</p>
+              </div>
+            </button>
+
+            <button
+              onClick={() => {
+                hapticLight();
+                fileInputRef.current?.click();
+              }}
+              disabled={loading}
+              className="flex items-center gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 active:scale-95 transition-all text-left"
+            >
+              <div className="w-7 h-7 rounded-lg bg-white/[0.08] border border-white/15 flex items-center justify-center text-white/80 flex-shrink-0">
+                <Upload size={13} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-white font-semibold text-xs truncate">Restore Library</p>
+                <p className="text-white/40 text-[10px] truncate">Load from file</p>
+              </div>
+            </button>
+          </div>
+
+          {backupStatus && (
+            <div className="p-2 rounded-xl bg-white/[0.06] border border-white/15 text-xs text-center text-white/80">
+              {backupStatus}
+            </div>
+          )}
+        </div>
+        </div>
+
+        {/* ── RIGHT COLUMN: Preferences, Help & Brand ── */}
+        <div className="space-y-4">
+          {/* ── 3. PREFERENCES ────────────────────────────────────────── */}
+          <div className="space-y-2">
+            <p className="text-white/40 text-[10px] font-bold tracking-widest uppercase px-1">
+              System & Playback
+            </p>
+
+            <div className="rounded-2xl bg-white/[0.05] border border-white/15 overflow-hidden divide-y divide-white/[0.08]">
+              {/* Notifications */}
+              <div className="flex items-center justify-between p-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/70">
+                    <Bell size={13} />
+                  </div>
+                  <div>
+                    <p className="text-white font-semibold text-xs">Media Notifications</p>
+                    <p className="text-white/40 text-[10px]">Lock screen transport controls</p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={handleToggleNotifications}
+                  className={cn(
+                    'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
+                    notificationsEnabled ? 'bg-white' : 'bg-white/20'
+                  )}
+                  aria-label="Toggle media notifications"
+                >
+                  <div
+                    className={cn(
+                      'w-4 h-4 rounded-full transition-transform',
+                      notificationsEnabled ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                    )}
+                  />
+                </button>
+              </div>
+
+              {/* Haptics & Vibration */}
+              <div className="flex items-center justify-between p-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/70">
+                    <Vibrate size={13} />
+                  </div>
+                  <div>
+                    <p className="text-white font-semibold text-xs">Haptics & Vibration</p>
+                    <p className="text-white/40 text-[10px]">Tactile feedback for controls & page end</p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={handleToggleHaptics}
+                  className={cn(
+                    'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
+                    hapticsEnabled ? 'bg-white' : 'bg-white/20'
+                  )}
+                  aria-label="Toggle haptics and vibration"
+                >
+                  <div
+                    className={cn(
+                      'w-4 h-4 rounded-full transition-transform',
+                      hapticsEnabled ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                    )}
+                  />
+                </button>
+              </div>
+
+              {/* StandBy Auto-Dock Mode */}
+              <div className="flex items-center justify-between p-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/70">
+                    <LayoutGrid size={13} />
+                  </div>
+                  <div>
+                    <p className="text-white font-semibold text-xs">StandBy Auto-Dock</p>
+                    <p className="text-white/40 text-[10px]">Auto clock dock in landscape</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {onOpenStandBy && (
+                    <button
+                      onClick={() => {
+                        hapticSelection();
+                        onClose();
+                        onOpenStandBy();
+                      }}
+                      className="px-2 py-0.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-medium text-white/80 active:scale-95 transition-all"
+                      title="Launch StandBy Dock Now"
+                    >
+                      Open
+                    </button>
+                  )}
+                  <button
+                    onClick={handleToggleAutoStandBy}
+                    className={cn(
+                      'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
+                      autoStandByEnabled ? 'bg-white' : 'bg-white/20'
+                    )}
+                    aria-label="Toggle StandBy Auto-Dock"
+                  >
+                    <div
+                      className={cn(
+                        'w-4 h-4 rounded-full transition-transform',
+                        autoStandByEnabled ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                      )}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Homescreen Widgets (Shown ONLY in Native Android App) */}
+              {isNative && (
+                <div className="flex items-center justify-between p-3 border-t border-white/[0.04]">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-[#D4AF37]">
+                      <Disc3 size={13} />
+                    </div>
+                    <div>
+                      <p className="text-white font-semibold text-xs">Homescreen Widgets</p>
+                      <p className="text-white/40 text-[10px]">Obsidian acoustic glass suite</p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      hapticSelection();
+                      setShowWidgetSheet(true);
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-medium text-white/90 active:scale-95 transition-all flex items-center gap-1"
+                    title="Configure Homescreen Widgets"
+                  >
+                    <span>Configure</span>
+                    <ChevronRight size={11} className="text-white/50" />
+                  </button>
+                </div>
+              )}
+
+              {/* Install Desktop App (Shown ONLY on Web Browser / Desktop) */}
+              {!isNative && !pwaInstalled && (
+                <div className="flex items-center justify-between p-3 border-t border-white/[0.04]">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+                      <MonitorDown size={13} />
+                    </div>
+                    <div>
+                      <p className="text-white font-semibold text-xs">Install Desktop App</p>
+                      <p className="text-white/40 text-[10px]">Windows, macOS & Linux standalone app</p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={handleInstallPwa}
+                    className="px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[10px] font-semibold text-emerald-400 active:scale-95 transition-all flex items-center gap-1"
+                    title="Install Desktop App"
+                  >
+                    <Download size={10} />
+                    <span>Install</span>
+                  </button>
+                </div>
+              )}
+
+            {/* App Version */}
+            <div className="flex items-center justify-between p-3 border-t border-white/[0.04]">
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/70">
+                  <Info size={13} />
+                </div>
+                <div>
+                  <p className="text-white font-semibold text-xs">Version {APP_VERSION}</p>
+                  <p className="text-white/40 text-[10px] font-mono">{APP_BUILD}</p>
+                </div>
+              </div>
+
+              <button
+                onClick={handleCheckUpdates}
+                disabled={checkingUpdates}
+                className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[11px] font-medium text-white/80 active:scale-95 transition-all flex items-center gap-1.5"
+              >
+                <RefreshCw size={10} className={checkingUpdates ? 'animate-spin' : ''} />
+                <span>{checkingUpdates ? 'Checking…' : 'Check'}</span>
+              </button>
+            </div>
+          </div>
+
+          {updateMessage && (
+            <p className="text-center text-xs text-white/80 font-medium animate-in fade-in">
+              {updateMessage}
+            </p>
+          )}
+        </div>
+
+        {/* ── 4. HELP & SUPPORT ─────────────────────────────────────── */}
+        <div className="space-y-2">
+          <p className="text-white/40 text-[10px] font-bold tracking-widest uppercase px-1">
+            Help & Support
+          </p>
+
+          <div className="rounded-2xl bg-white/[0.05] border border-white/15 overflow-hidden divide-y divide-white/[0.08]">
+            {/* Help / Suggestion Interactive Sheet Trigger */}
+            <button
+              onClick={() => {
+                hapticSelection();
+                setShowHelpModal(true);
+              }}
+              className="w-full flex items-center justify-between p-3 hover:bg-white/[0.04] transition-colors text-left group active:scale-[0.99]"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#FA2D48]/20 to-white/10 border border-[#FA2D48]/30 flex items-center justify-center text-[#FA2D48]">
+                  <HelpCircle size={13} />
+                </div>
+                <div>
+                  <p className="text-white font-semibold text-xs">Help & Suggestions</p>
+                  <p className="text-white/40 text-[10px]">Ask for assistance or submit feature ideas</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="px-2.5 py-1 rounded-full bg-white/[0.08] group-hover:bg-white/[0.14] border border-white/15 text-[11px] font-semibold text-white/90 transition-all flex items-center gap-1">
+                  <span>Get Help</span>
+                </span>
+              </div>
+            </button>
+
+            {/* Direct Support Email Row */}
+            <div className="flex items-center justify-between p-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/70 flex-shrink-0">
+                  <Mail size={13} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-white font-semibold text-xs truncate">support@horizonflare.in</p>
+                  <p className="text-white/40 text-[10px]">Official Support Email</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  onClick={handleCopySupportEmail}
+                  className="px-2 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[11px] font-medium text-white/80 active:scale-95 transition-all flex items-center gap-1"
+                  title="Copy support email"
+                >
+                  {copiedSupportEmail ? (
+                    <>
+                      <Check size={11} className="text-emerald-400" />
+                      <span className="text-emerald-400 text-[10px]">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={11} />
+                      <span className="text-[10px]">Copy</span>
+                    </>
+                  )}
+                </button>
+
+                <a
+                  href="mailto:support@horizonflare.in?subject=VEENA%20Support%20%26%20Feedback"
+                  onClick={() => hapticLight()}
+                  className="px-2.5 py-1 rounded-full bg-[#FA2D48]/20 hover:bg-[#FA2D48]/30 border border-[#FA2D48]/40 text-[10px] font-semibold text-[#FA2D48] active:scale-95 transition-all flex items-center gap-1"
+                >
+                  <Send size={10} />
+                  <span>Email</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── 5. PRIVACY POLICY LINK & BRAND FOOTER ─────────────────── */}
+        <div className="pt-2 pb-0.5 flex flex-col items-center justify-center space-y-1.5 text-center select-none border-t border-white/[0.08]">
+          {/* Discreet Privacy & Legal Link */}
+          <button
+            onClick={() => {
+              hapticLight();
+              setShowPrivacyModal(true);
+            }}
+            className="flex items-center gap-1.5 text-[11px] font-medium text-white/50 hover:text-white/80 active:scale-95 transition-all py-1 px-3 rounded-full hover:bg-white/[0.05]"
+          >
+            <ShieldCheck size={12} className="text-[#FA2D48]" />
+            <span>Privacy Policy & Legal Terms</span>
+          </button>
+
+          {/* Flare Acoustic Engine */}
+          <div className="flex flex-col items-center justify-center pt-0.5">
+            <span
+              className="text-xs font-extrabold tracking-[0.18em] text-white/90 uppercase"
+              style={{
+                textShadow: '0 1px 1px rgba(255, 255, 255, 0.4), 0 -1px 1px rgba(0, 0, 0, 0.9)',
+              }}
+            >
+              Flare Acoustic Engine
+            </span>
+          </div>
+
+          {/* Curated at Horizon Flare India */}
+          <p className="text-white/50 text-xs font-normal tracking-wide">
+            Curated at Horizon Flare India
+          </p>
+        </div>
+        </div>
+        </div>
+      </div>
+
+      {/* Interactive Help & Support Modal */}
+      {showHelpModal && (
+        <HelpSupportModal
+          onClose={() => setShowHelpModal(false)}
+          listenerId={listenerId}
+          userName={name}
+          appVersion={APP_VERSION}
+          appBuild={APP_BUILD}
+        />
+      )}
+
+      {/* Official Privacy & Legal Policy Modal */}
+      {showPrivacyModal && (
+        <PrivacyPolicyModal onClose={() => setShowPrivacyModal(false)} />
+      )}
+
+      {/* Homescreen Widget Configuration Sheet */}
+      {showWidgetSheet && (
+        <div 
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200"
+          onClick={() => setShowWidgetSheet(false)}
+        >
+          <div 
+            className="w-full sm:max-w-md bg-[#131318]/95 backdrop-blur-2xl border border-white/10 rounded-t-[32px] sm:rounded-[32px] p-6 shadow-[0_-12px_40px_rgba(0,0,0,0.8),inset_0_1px_1px_rgba(255,255,255,0.15)] flex flex-col gap-5 max-h-[85vh] overflow-y-auto animate-in slide-in-from-bottom duration-300"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between pb-1">
+              <div>
+                <h3 className="text-base font-semibold text-white tracking-tight">Homescreen Widgets</h3>
+                <p className="text-xs text-white/40 mt-0.5">Obsidian Acoustic Glass • Vinyl Disc</p>
+              </div>
+              <button
+                onClick={() => {
+                  hapticLight();
+                  setShowWidgetSheet(false);
+                }}
+                className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/10 flex items-center justify-center text-white/60 hover:text-white transition-all active:scale-95"
+                aria-label="Close"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {/* Grouped Inset List */}
+            <div className="rounded-2xl bg-white/[0.04] border border-white/[0.08] divide-y divide-white/[0.06] overflow-hidden">
+              {/* 4x2 Panoramic Horizon Row */}
+              <div className="p-4 flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-white text-sm font-semibold">4 × 2 Panoramic</span>
+                    {toggle4x2 && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-mono font-medium tracking-tight">
+                        ACTIVE
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-white/45 mt-0.5 leading-snug">
+                    Panoramic console with grooved vinyl disc, progress scrubber, and transport controls.
+                  </p>
+                </div>
+
+                {/* ON / OFF Switch */}
+                <button
+                  type="button"
+                  onClick={() => handleToggleWidget('4x2')}
+                  className={cn(
+                    'w-12 h-7 rounded-full transition-colors relative flex items-center px-0.5 flex-shrink-0 cursor-pointer shadow-inner',
+                    toggle4x2 ? 'bg-[#34C759]' : 'bg-white/20'
+                  )}
+                  aria-label="Toggle 4x2 widget"
+                >
+                  <div
+                    className={cn(
+                      'w-6 h-6 rounded-full bg-white shadow-md transition-transform duration-200',
+                      toggle4x2 ? 'translate-x-5' : 'translate-x-0'
+                    )}
+                  />
+                </button>
+              </div>
+
+              {/* 2x2 Compact Jewel Row */}
+              <div className="p-4 flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-white text-sm font-semibold">2 × 2 Compact</span>
+                    {toggle2x2 && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-mono font-medium tracking-tight">
+                        ACTIVE
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-white/45 mt-0.5 leading-snug">
+                    Square jewel case featuring emerging vinyl record with central playback controls.
+                  </p>
+                </div>
+
+                {/* ON / OFF Switch */}
+                <button
+                  type="button"
+                  onClick={() => handleToggleWidget('2x2')}
+                  className={cn(
+                    'w-12 h-7 rounded-full transition-colors relative flex items-center px-0.5 flex-shrink-0 cursor-pointer shadow-inner',
+                    toggle2x2 ? 'bg-[#34C759]' : 'bg-white/20'
+                  )}
+                  aria-label="Toggle 2x2 widget"
+                >
+                  <div
+                    className={cn(
+                      'w-6 h-6 rounded-full bg-white shadow-md transition-transform duration-200',
+                      toggle2x2 ? 'translate-x-5' : 'translate-x-0'
+                    )}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Status Notice */}
+            {widgetActionAlert && (
+              <div className="p-3.5 rounded-2xl bg-white/[0.06] border border-white/15 flex items-start gap-3 animate-in fade-in duration-200">
+                <Info size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-white/85 leading-relaxed">{widgetActionAlert}</p>
+                </div>
+                <button
+                  onClick={() => setWidgetActionAlert(null)}
+                  className="text-[11px] font-medium text-white/50 hover:text-white shrink-0 ml-1"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {/* Footnote */}
+            <p className="text-[11px] text-white/40 leading-relaxed px-1">
+              Maximum 1 widget per size category. Designed with obsidian acoustic glass.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

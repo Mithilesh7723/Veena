@@ -1,0 +1,180 @@
+import React, { useState, useEffect } from 'react';
+import { X, Plus, Check, FolderPlus, Music } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import type { Playlist, Track } from '@/types/music';
+import { getAllPlaylists, savePlaylist, addTrackToPlaylist } from '@/services/offlineStorage';
+import { hapticSelection, hapticSuccess } from '@/services/haptics';
+import { CachedImage } from './ui/CachedImage';
+
+interface AddToPlaylistModalProps {
+  track: Track | null;
+  onClose: () => void;
+  onAdded?: (playlistTitle: string) => void;
+}
+
+export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPlaylistModalProps) {
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [showCreate, setShowCreate] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [addedMap, setAddedMap] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    getAllPlaylists().then(setPlaylists);
+  }, []);
+
+  if (!track) return null;
+
+  const handleAdd = async (pl: Playlist) => {
+    hapticSelection();
+    await addTrackToPlaylist(pl.id, track);
+    setAddedMap((prev) => ({ ...prev, [pl.id]: true }));
+    hapticSuccess();
+    if (onAdded) onAdded(pl.title);
+    setTimeout(() => {
+      onClose();
+    }, 600);
+  };
+
+  const handleCreateAndAdd = async () => {
+    if (!newTitle.trim()) return;
+    hapticSelection();
+    const newPl: Playlist = {
+      id: 'pl_' + Date.now(),
+      title: newTitle.trim(),
+      description: 'Custom Playlist',
+      artworkUrl: track.artworkUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&fit=crop&q=80',
+      tracks: [track],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await savePlaylist(newPl);
+    hapticSuccess();
+    if (onAdded) onAdded(newPl.title);
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Add to Playlist"
+    >
+      <div className="absolute inset-0" onClick={onClose} />
+
+      <div
+        className={cn(
+          'relative z-10 w-full max-w-sm landscape:max-w-md rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
+          'bg-[#101014]/85 backdrop-blur-3xl border border-white/20 shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_1.5px_rgba(255,255,255,0.3)]',
+          'flex flex-col p-5 space-y-4 max-h-[88vh] overflow-hidden'
+        )}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between pb-1 flex-shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-[#FA2D48]/15 border border-[#FA2D48]/30 flex items-center justify-center text-[#FA2D48]">
+              <FolderPlus size={16} />
+            </div>
+            <div className="truncate max-w-[200px]">
+              <h3 className="text-white font-bold text-base tracking-tight truncate">Add to Playlist</h3>
+              <p className="text-white/50 text-xs truncate">{track.title} • {track.artist}</p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="w-7 h-7 rounded-full bg-white/10 active:scale-90 flex items-center justify-center text-white/50 active:text-white transition-all"
+            aria-label="Close"
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        {/* Create inline or list */}
+        {!showCreate ? (
+          <div className="space-y-3 overflow-y-auto flex-1 pr-1">
+            <button
+              onClick={() => setShowCreate(true)}
+              className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-white/[0.08] backdrop-blur-xl hover:bg-white/[0.14] border border-white/20 text-xs font-semibold text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)] transition-all active:scale-95"
+            >
+              <div className="w-8 h-8 rounded-xl bg-[#FA2D48] text-white flex items-center justify-center">
+                <Plus size={16} />
+              </div>
+              <span>New Playlist</span>
+            </button>
+
+            <div className="space-y-1.5">
+              {playlists.map((pl) => {
+                const isAlreadyIn = pl.tracks.some((t) => t.id === track.id) || addedMap[pl.id];
+                return (
+                  <button
+                    key={pl.id}
+                    disabled={isAlreadyIn}
+                    onClick={() => handleAdd(pl)}
+                    className={cn(
+                      'w-full flex items-center justify-between p-2.5 rounded-2xl transition-all text-left border',
+                      isAlreadyIn
+                        ? 'bg-white/[0.02] border-white/5 opacity-60 cursor-default'
+                        : 'bg-white/[0.06] backdrop-blur-xl hover:bg-white/[0.1] border-white/15 active:scale-95 shadow-[inset_0_1px_1px_rgba(255,255,255,0.15)]'
+                    )}
+                  >
+                    <div className="flex items-center gap-3 truncate">
+                      <div className="w-10 h-10 rounded-xl bg-white/5 overflow-hidden flex-shrink-0">
+                        <CachedImage src={pl.artworkUrl} alt={pl.title} className="w-full h-full object-cover" />
+                      </div>
+                      <div className="truncate">
+                        <p className="text-white text-xs font-semibold truncate">{pl.title}</p>
+                        <p className="text-white/40 text-[11px] truncate">{pl.tracks.length} songs</p>
+                      </div>
+                    </div>
+
+                    <div className="flex-shrink-0 pl-2">
+                      {isAlreadyIn ? (
+                        <div className="flex items-center gap-1 text-emerald-400 text-[11px] font-semibold">
+                          <Check size={14} />
+                          <span>Added</span>
+                        </div>
+                      ) : (
+                        <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-white/70">
+                          <Plus size={14} />
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3 pt-2">
+            <input
+              type="text"
+              placeholder="Playlist name"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
+              autoFocus
+            />
+            <div className="flex gap-2">
+              <button
+                onClick={() => setShowCreate(false)}
+                className="flex-1 py-2 rounded-xl bg-white/10 text-white/70 hover:text-white text-xs font-semibold"
+              >
+                Back
+              </button>
+              <button
+                disabled={!newTitle.trim()}
+                onClick={handleCreateAndAdd}
+                className={cn(
+                  'flex-1 py-2 rounded-xl text-xs font-semibold text-white transition-all',
+                  newTitle.trim() ? 'bg-[#FA2D48] hover:bg-[#ff3b53]' : 'bg-white/10 opacity-40'
+                )}
+              >
+                Create & Add
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

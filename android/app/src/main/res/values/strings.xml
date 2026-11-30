@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">VEENA</string>
+    <string name="title_activity_main">VEENA</string>
+    <string name="package_name">com.veena.music</string>
+    <string name="custom_url_scheme">com.veena.music</string>
+    <string name="widget_name_4x2">Veena Horizon Console</string>
+    <string name="widget_4x2_name">Veena Horizon Console</string>
+    <string name="widget_desc_4x2">Audiophile modern-retro music console with physical vinyl and tactile controls</string>
+    <string name="widget_name_2x2">Veena Vinyl Core</string>
+    <string name="widget_2x2_name">Veena Vinyl Core</string>
+    <string name="widget_desc_2x2">Compact modern-retro vinyl jewel box widget</string>
+</resources>

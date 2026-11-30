@@ -1,0 +1,28 @@
+# Changes by Kilo
+
+## Copycat / AI-slop cleanup (Apple → Veena)
+- `src/components/HomeExplore.tsx`: curator values → Veena Acoustic Pop, Veena Studio Hits, Veena Urban Beats, Veena Electronic, Veena Alternative, Veena Club; source "Apple Music" → "Veena"; "Apple Digital Master" → "Veena Studio Master"; "Apple Edition" → "Veena Edition"; ariaLabel → "Veena 3D Vinyl Playlists".
+- `src/components/RadioView.tsx`: "Apple Music Radio · Live" → "Veena Global Radio · Live".
+- `src/components/BrowseView.tsx`: "curated Apple Music playlists" → "curated studio playlists".
+- `src/services/musicApi.ts`: station names → Veena Chillout Lounge, Veena Live · Midnight Broadcast, Veena Top Hits, Veena Vocal · Lush.
+- `src/types/music.ts`: "Apple Lossless (ALAC)" → "Studio Lossless (ALAC)".
+
+## PWA
+- `public/manifest.json`, `public/sw.js`, `src/services/pwaInstall.ts` already configured (standalone, shortcuts, offline shell, beforeinstallprompt).
+
+## Build
+- `npm run build` passes (tsc + vite) with 0 errors.
+
+## Pending (not yet implemented)
+- Modal 2-column landscape grids (Profile/Equalizer/Party/Sleep).
+- Compact FullscreenPlayer on small phone landscape.
+- Android widget battery optimization (static disc, no ticker).
+- Widget toggle defaults OFF + deactivation notice.
+- PartyMode radio status color states (neutral/amber/emerald).
+- ProfileModal "Install Desktop App" row.
+- Sparkles removal in PrivacyPolicyModal/HelpSupportModal.
+- ProfileModal footer cleanup (done).
+## Widget battery optimization
+Already implemented: ticker disabled, disc rendered stationary (rotation 0f).
+## FullscreenPlayer compact landscape
+Artwork scaled to min(40vh,160px) in landscape.
