@@ -22,11 +22,11 @@ jobs:
       - name: Zip App.app
         run: |
           cd build/ios/Build/Products/Debug-iphonesimulator
-          zip -r ../../../../App.app.zip App.app
+          zip -r "$GITHUB_WORKSPACE/App.app.zip" App.app
       - uses: actions/upload-artifact@v4
         with:
           name: ios-simulator-app
-          path: build/ios/App.app.zip
+          path: App.app.zip
 
   build-ios-signed:
     if: false
