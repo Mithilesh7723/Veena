@@ -26,12 +26,12 @@ export default function BrowseView({
   ];
 
   return (
-    <div className="h-full overflow-y-auto px-3 sm:px-6 md:px-8 pt-4 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-8 sm:space-y-10 max-w-[1600px] mx-auto">
+    <div className="h-full overflow-y-auto px-3 sm:px-6 md:px-8 pt-4 short-land:pt-2 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-8 sm:space-y-10 short-land:space-y-4 max-w-[1600px] mx-auto">
       {/* ========================================================= */}
       {/* HEADER */}
       {/* ========================================================= */}
-      <div className="flex flex-col gap-1 pb-1">
-        <h1 className="text-2xl sm:text-3xl md:text-4xl font-extrabold tracking-tight text-white">
+      <div className="flex flex-col gap-1 pb-1 short-land:flex-row short-land:items-baseline short-land:gap-3">
+        <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
           Browse
         </h1>
         <p className="text-xs md:text-sm text-white/50 font-medium">
@@ -72,7 +72,7 @@ export default function BrowseView({
           <span className="text-xs text-white/40">Updated Daily</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-4 2xl:grid-cols-5 gap-3 sm:gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-4 2xl:grid-cols-5 short-land:grid-cols-4 gap-3 sm:gap-4 short-land:gap-2.5">
           {CHARTS.map(chart => (
             <div
               key={chart.id}
@@ -85,10 +85,10 @@ export default function BrowseView({
                 } as Track));
                 onPlayAlbum(tracks, chart.title, chart.artworkUrl);
               }}
-              className="group relative rounded-2xl overflow-hidden bg-black/40 backdrop-blur-3xl border border-white/15 p-4 cursor-pointer hover:border-white/30 hover:bg-black/50 transition-all shadow-[0_12px_36px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.25)] active:scale-[0.98]"
+              className="group relative rounded-2xl overflow-hidden bg-black/40 backdrop-blur-3xl border border-white/15 p-4 short-land:p-2.5 cursor-pointer hover:border-white/30 hover:bg-black/50 transition-all shadow-[0_12px_36px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.25)] active:scale-[0.98]"
             >
               <div className="absolute top-0 left-4 right-4 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
-              <div className="relative aspect-square rounded-xl overflow-hidden mb-3">
+              <div className="relative aspect-square rounded-xl overflow-hidden mb-3 short-land:mb-2">
                 <CachedImage
                   src={chart.artworkUrl}
                   alt={chart.title}
@@ -128,7 +128,7 @@ export default function BrowseView({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 gap-2.5 sm:gap-3.5 md:gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 short-land:grid-cols-5 gap-2.5 sm:gap-3.5 md:gap-4 short-land:gap-2.5">
           {CURATED_ALBUMS.map(album => (
             <div
               key={album.id}

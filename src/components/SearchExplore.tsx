@@ -60,17 +60,17 @@ export default function SearchExplore({
   const songResults = results.slice(1);
 
   return (
-    <div className={cn('h-full overflow-y-auto px-3 sm:px-6 md:px-8 py-4 sm:py-6 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-6 sm:space-y-8 max-w-[1600px] mx-auto', className)}>
+    <div className={cn('h-full overflow-y-auto px-3 sm:px-6 md:px-8 py-4 sm:py-6 short-land:py-2 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-6 sm:space-y-8 short-land:space-y-3 max-w-[1600px] mx-auto', className)}>
       {/* ========================================================= */}
-      {/* HEADER & APPLE MUSIC SEARCH BAR */}
+      {/* HEADER & SEARCH BAR */}
       {/* ========================================================= */}
-      <div className="space-y-4">
-        <h1 className="text-2xl sm:text-3xl md:text-4xl font-extrabold tracking-tight text-white">
+      <div className="space-y-4 short-land:space-y-2">
+        <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
           Search
         </h1>
 
         <div className="relative">
-          <div className="flex items-center gap-3 w-full px-4 py-3 sm:py-3.5 rounded-2xl bg-black/40 backdrop-blur-3xl border border-white/20 focus-within:border-white/40 focus-within:bg-black/50 transition-all shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3)]">
+          <div className="flex items-center gap-3 w-full px-4 py-3 sm:py-3.5 short-land:py-2 rounded-2xl bg-black/40 backdrop-blur-3xl border border-white/20 focus-within:border-white/40 focus-within:bg-black/50 transition-all shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3)]">
             <Search size={18} className="text-white/50 flex-shrink-0" />
             <input
               type="text"
@@ -105,12 +105,12 @@ export default function SearchExplore({
             Browse Categories
           </h2>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 short-land:grid-cols-4 gap-2.5 sm:gap-3 short-land:gap-2">
             {APPLE_CATEGORIES.map(cat => (
               <div
                 key={cat.id}
                 onClick={() => setQuery(cat.title)}
-                className="group relative h-24 sm:h-28 rounded-2xl p-3 sm:p-4 flex flex-col justify-between cursor-pointer overflow-hidden bg-white/[0.06] backdrop-blur-xl border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30 active:scale-95 transition-all"
+                className="group relative h-24 sm:h-28 short-land:h-16 rounded-2xl p-3 sm:p-4 short-land:p-2.5 flex flex-col justify-between cursor-pointer overflow-hidden bg-white/[0.06] backdrop-blur-xl border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30 active:scale-95 transition-all"
               >
                 {/* Specular top rim light */}
                 <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none z-10" />
@@ -148,9 +148,9 @@ export default function SearchExplore({
                 onTouchStart={(e) => { (window as any).__lp = setTimeout(() => { const t=e.touches[0]; setMenuPos({x:t.clientX,y:t.clientY}); setMenu(topResult); }, 500); }}
                 onTouchEnd={() => { clearTimeout((window as any).__lp); }}
                 onTouchMove={() => { clearTimeout((window as any).__lp); }}
-                className="group relative flex items-center gap-3.5 sm:gap-5 p-3.5 sm:p-5 rounded-2xl bg-black/40 backdrop-blur-2xl border border-white/15 cursor-pointer hover:border-white/30 transition-all shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.25)]"
+                className="group relative flex items-center gap-3.5 sm:gap-5 short-land:gap-3 p-3.5 sm:p-5 short-land:p-2.5 rounded-2xl bg-black/40 backdrop-blur-2xl border border-white/15 cursor-pointer hover:border-white/30 transition-all shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.25)]"
               >
-                <div className="relative w-20 h-20 sm:w-28 sm:h-28 md:w-32 md:h-32 rounded-xl overflow-hidden flex-shrink-0 bg-black/40 shadow-xl">
+                <div className="relative w-20 h-20 sm:w-28 sm:h-28 md:w-32 md:h-32 short-land:w-16 short-land:h-16 rounded-xl overflow-hidden flex-shrink-0 bg-black/40 shadow-xl">
                   <CachedImage
                     src={topResult.artworkUrl}
                     alt={topResult.title}

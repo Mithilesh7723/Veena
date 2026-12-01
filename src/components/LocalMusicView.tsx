@@ -176,7 +176,7 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
   };
 
   return (
-    <div className={cn('h-full flex flex-col px-3 sm:px-6 md:px-8 py-4 space-y-4 select-none max-w-[1600px] mx-auto w-full', className)}>
+    <div className={cn('h-full flex flex-col px-3 sm:px-6 md:px-8 py-4 short-land:py-2 space-y-4 short-land:space-y-2 select-none max-w-[1600px] mx-auto w-full', className)}>
       {/* Hidden browser file input */}
       <input
         type="file"
@@ -252,19 +252,21 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
         </div>
       )}
 
-      {/* Clean Apple Music Style Play & Shuffle Action Row */}
+      {/* Action + Search & Sort Controls (inline single toolbar in short-landscape) */}
+      <div className="flex flex-col short-land:flex-row short-land:items-center gap-3 short-land:gap-2 flex-shrink-0">
+      {/* Play & Shuffle Action Row */}
       {tracks.length > 0 && (
-        <div className="flex items-center gap-3 flex-shrink-0">
+        <div className="flex items-center gap-3 short-land:gap-2 flex-shrink-0 short-land:w-[220px]">
           <button
             onClick={() => handlePlayAll(false)}
-            className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-2xl bg-white text-black font-bold text-xs transition-all shadow-[0_4px_16px_rgba(255,255,255,0.12)] active:scale-[0.98]"
+            className="flex-1 flex items-center justify-center gap-2 py-2.5 short-land:py-1.5 rounded-2xl short-land:rounded-xl bg-white text-black font-bold text-xs transition-all shadow-[0_4px_16px_rgba(255,255,255,0.12)] active:scale-[0.98]"
           >
             <Play size={13} fill="currentColor" />
             <span>Play</span>
           </button>
           <button
             onClick={() => handlePlayAll(true)}
-            className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white font-bold text-xs transition-all active:scale-[0.98]"
+            className="flex-1 flex items-center justify-center gap-2 py-2.5 short-land:py-1.5 rounded-2xl short-land:rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white font-bold text-xs transition-all active:scale-[0.98]"
           >
             <Shuffle size={13} />
             <span>Shuffle</span>
@@ -273,8 +275,8 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
       )}
 
       {/* Search & Sort Controls */}
-      <div className="flex items-center gap-2 flex-shrink-0">
-        <div className="relative flex-1 bg-black/40 backdrop-blur-2xl border border-white/15 rounded-2xl flex items-center px-3 py-2 shadow-inner">
+      <div className="flex items-center gap-2 flex-1 flex-shrink-0">
+        <div className="relative flex-1 bg-black/40 backdrop-blur-2xl border border-white/15 rounded-2xl short-land:rounded-xl flex items-center px-3 py-2 short-land:py-1.5 shadow-inner">
           <Search size={14} className="text-white/40 mr-2 flex-shrink-0" />
           <input
             type="text"
@@ -346,11 +348,12 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
           )}
         </div>
       </div>
+      </div>
 
-      {/* Tracks List */}
-      <div className="flex-1 overflow-y-auto space-y-1.5 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
+      {/* Tracks List (multi-column grid on foldables/tablets/desktop & short-landscape) */}
+      <div className="flex-1 overflow-y-auto space-y-1.5 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-2.5 md:auto-rows-max short-land:space-y-0 short-land:grid short-land:grid-cols-2 short-land:gap-2 short-land:auto-rows-max pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
         {tracks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-64 gap-3 text-center px-4">
+          <div className="col-span-full flex flex-col items-center justify-center h-64 gap-3 text-center px-4">
             <div className="w-16 h-16 rounded-full bg-white/[0.05] border border-white/10 flex items-center justify-center text-white/30">
               <HardDrive size={30} />
             </div>
@@ -376,7 +379,7 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
             </div>
           </div>
         ) : filteredAndSortedTracks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-48 gap-2 text-center">
+          <div className="col-span-full flex flex-col items-center justify-center h-48 gap-2 text-center">
             <p className="text-white/50 text-xs">No local tracks matching "{searchQuery}"</p>
             <button
               onClick={() => setSearchQuery('')}

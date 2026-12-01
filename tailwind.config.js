@@ -7,6 +7,9 @@ export default {
   ],
   theme: {
     extend: {
+      screens: {
+        'short-land': { raw: '(orientation: landscape) and (max-height: 540px)' },
+      },
       colors: {
         background: "var(--background)",
         foreground: "var(--foreground)",

@@ -40,6 +40,14 @@ export default function QueueDrawer({
 }: QueueDrawerProps) {
   const currentTrack = queue[queueIndex];
 
+  // Auto-scroll active track into view when queueIndex changes
+  React.useEffect(() => {
+    const el = document.querySelector(`[data-queue-index="${queueIndex}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [queueIndex]);
+
   // Apple-grade Hold-and-Drag Reordering State
   const [activeDragIndex, setActiveDragIndex] = React.useState<number | null>(null);
   const [hoverTargetIndex, setHoverTargetIndex] = React.useState<number | null>(null);
@@ -579,17 +587,16 @@ export default function QueueDrawer({
               Up Next
             </span>
 
-            {queue.filter((_, i) => i !== queueIndex).length === 0 ? (
+            {queue.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8 text-center gap-2">
                 <Music2 size={28} className="text-white/20" />
-                <p className="text-white/40 text-xs">No upcoming tracks in queue</p>
+                <p className="text-white/40 text-xs">No tracks in queue</p>
               </div>
             ) : (
               <div className="space-y-1.5 relative">
                 {(() => {
                   const upNextTracks = queue
-                    .map((track, originalIndex) => ({ track, originalIndex }))
-                    .filter(({ originalIndex }) => originalIndex !== queueIndex);
+                    .map((track, originalIndex) => ({ track, originalIndex }));
 
                   const fromPos = upNextTracks.findIndex(t => t.originalIndex === activeDragIndex);
                   const toPos = upNextTracks.findIndex(t => t.originalIndex === hoverTargetIndex);

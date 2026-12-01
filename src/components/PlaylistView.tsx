@@ -239,7 +239,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
   if (selectedPlaylist) {
     const isLiked = selectedPlaylist.id === LIKED_PLAYLIST_ID;
     return (
-      <div className={cn('h-full flex flex-col px-3 sm:px-6 md:px-8 py-4 space-y-4 select-none max-w-[1600px] mx-auto w-full', className)}>
+      <div className={cn('h-full flex flex-col px-3 sm:px-6 md:px-8 py-4 short-land:py-2 space-y-4 short-land:space-y-2 select-none max-w-[1600px] mx-auto w-full', className)}>
         {/* Navigation & Actions */}
         <div className="flex items-center justify-between flex-shrink-0">
           <button
@@ -247,7 +247,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
               hapticSelection();
               setSelectedPlaylist(null);
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-all active:scale-95 cursor-pointer z-10"
+            className="flex items-center gap-1.5 px-3 py-1.5 short-land:py-1 rounded-full bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-all active:scale-95 cursor-pointer z-10"
           >
             <ArrowLeft size={14} className="pointer-events-none" />
             <span className="pointer-events-none">Back to Library</span>
@@ -255,16 +255,17 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
 
           <button
             onClick={() => setShowTrackPicker(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-xs font-bold text-white transition-all active:scale-95 shadow-md"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 short-land:py-1 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-xs font-bold text-white transition-all active:scale-95 shadow-md"
           >
             <Plus size={14} />
             <span>Add Songs</span>
           </button>
         </div>
 
+        <div className="flex-1 min-h-0 flex flex-col short-land:flex-row short-land:gap-4 space-y-4 short-land:space-y-0">
         {/* Playlist Banner Header */}
-        <div className="flex items-center gap-4 bg-black/40 backdrop-blur-2xl p-4 rounded-3xl border border-white/15 shadow-[0_8px_30px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex-shrink-0">
-          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-black/40 overflow-hidden flex-shrink-0 shadow-xl border border-white/10 flex items-center justify-center">
+        <div className="flex items-center short-land:flex-col short-land:items-start gap-4 short-land:gap-2.5 bg-black/40 backdrop-blur-2xl p-4 short-land:p-3 rounded-3xl short-land:rounded-2xl border border-white/15 shadow-[0_8px_30px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex-shrink-0 short-land:w-[36%] short-land:overflow-y-auto">
+          <div className="w-20 h-20 sm:w-24 sm:h-24 short-land:w-16 short-land:h-16 rounded-2xl bg-black/40 overflow-hidden flex-shrink-0 shadow-xl border border-white/10 flex items-center justify-center">
             {isLiked ? (
               <div className="w-full h-full bg-white/[0.08] backdrop-blur-2xl border border-white/20 flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.25)]">
                 <Heart size={32} strokeWidth={1.5} className="text-white/90" />
@@ -320,7 +321,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
         </div>
 
         {/* Tracks List */}
-        <div className="flex-1 overflow-y-auto space-y-1.5 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
           {selectedPlaylist.tracks.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-48 gap-3 text-center">
               <Music size={32} className="text-white/20" />
@@ -376,6 +377,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
               </div>
             ))
           )}
+        </div>
         </div>
 
         {/* Track Picker Modal */}
@@ -460,12 +462,58 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
 
   // Main Library View (Tabs: Playlists / Downloads)
   return (
-    <div className={cn('h-full flex flex-col px-3 sm:px-6 md:px-8 py-4 space-y-4 select-none max-w-[1600px] mx-auto w-full', className)}>
-      {/* Top Header */}
-      <div className="flex items-center justify-between flex-shrink-0">
-        <div>
-          <h1 className="text-white font-bold text-lg tracking-tight">Library</h1>
-          <p className="text-white/40 text-xs">Playlists & downloads</p>
+    <div className={cn('h-full flex flex-col px-3 sm:px-6 md:px-8 py-4 short-land:py-2 space-y-4 short-land:space-y-2.5 select-none max-w-[1600px] mx-auto w-full', className)}>
+      {/* Top Header + Inline Segmented Control in short-landscape */}
+      <div className="flex flex-col short-land:flex-row short-land:items-center short-land:justify-between gap-3 short-land:gap-2 flex-shrink-0">
+        <div className="flex items-center justify-between short-land:justify-start short-land:gap-3">
+          <div>
+            <h1 className="text-white font-bold text-lg short-land:text-base tracking-tight">Library</h1>
+            <p className="text-white/40 text-xs short-land:hidden">Playlists & downloads</p>
+          </div>
+
+          <button
+            onClick={() => {
+              hapticSelection();
+              setShowCreateModal(true);
+            }}
+            className="short-land:hidden px-3.5 py-1.5 rounded-full flex items-center gap-1.5 text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm"
+          >
+            <Plus size={14} />
+            <span>New Playlist</span>
+          </button>
+        </div>
+
+        {/* Tabs (Segmented Control) */}
+        <div className="flex gap-1.5 p-1.5 short-land:p-1 short-land:w-[270px] bg-black/40 backdrop-blur-2xl rounded-2xl short-land:rounded-xl flex-shrink-0 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)]">
+          <button
+            onClick={() => {
+              hapticSelection();
+              setActiveTab('playlists');
+            }}
+            className={cn(
+              'flex-1 py-2 short-land:py-1 rounded-xl short-land:rounded-lg text-xs short-land:text-[11px] font-semibold transition-all whitespace-nowrap px-2',
+              activeTab === 'playlists'
+                ? 'bg-white/[0.18] backdrop-blur-xl border border-white/25 shadow-sm text-white font-bold'
+                : 'text-white/60 hover:text-white border border-transparent'
+            )}
+          >
+            Playlists ({playlists.length + (likedPlaylist ? 1 : 0)})
+          </button>
+          <button
+            onClick={() => {
+              hapticSelection();
+              setActiveTab('downloads');
+            }}
+            className={cn(
+              'flex-1 py-2 short-land:py-1 rounded-xl short-land:rounded-lg text-xs short-land:text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap px-2',
+              activeTab === 'downloads'
+                ? 'bg-white/[0.18] backdrop-blur-xl border border-white/25 shadow-sm text-white font-bold'
+                : 'text-white/60 hover:text-white border border-transparent'
+            )}
+          >
+            <Download size={13} strokeWidth={1.5} />
+            <span>Downloads ({offlineTracks.length})</span>
+          </button>
         </div>
 
         <button
@@ -473,43 +521,10 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
             hapticSelection();
             setShowCreateModal(true);
           }}
-          className="px-3.5 py-1.5 rounded-full flex items-center gap-1.5 text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm"
+          className="hidden short-land:flex px-3 py-1.5 rounded-full items-center gap-1 text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm flex-shrink-0"
         >
-          <Plus size={14} />
-          <span>New Playlist</span>
-        </button>
-      </div>
-
-      {/* Tabs (Apple Liquid Glass Segmented Control) */}
-      <div className="flex gap-1.5 p-1.5 bg-black/40 backdrop-blur-2xl rounded-2xl flex-shrink-0 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)]">
-        <button
-          onClick={() => {
-            hapticSelection();
-            setActiveTab('playlists');
-          }}
-          className={cn(
-            'flex-1 py-2 rounded-xl text-xs font-semibold transition-all',
-            activeTab === 'playlists'
-              ? 'bg-white/[0.18] backdrop-blur-xl border border-white/25 shadow-sm text-white font-bold'
-              : 'text-white/60 hover:text-white border border-transparent'
-          )}
-        >
-          Playlists ({playlists.length + (likedPlaylist ? 1 : 0)})
-        </button>
-        <button
-          onClick={() => {
-            hapticSelection();
-            setActiveTab('downloads');
-          }}
-          className={cn(
-            'flex-1 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
-            activeTab === 'downloads'
-              ? 'bg-white/[0.18] backdrop-blur-xl border border-white/25 shadow-sm text-white font-bold'
-              : 'text-white/60 hover:text-white border border-transparent'
-          )}
-        >
-          <Download size={13} strokeWidth={1.5} />
-          <span>Downloads ({offlineTracks.length})</span>
+          <Plus size={13} />
+          <span>New</span>
         </button>
       </div>
 
@@ -526,8 +541,8 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
         </div>
       )}
 
-      {/* Content list */}
-      <div className="flex-1 overflow-y-auto space-y-2.5 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
+      {/* Content list (multi-column grid on foldables/tablets/desktop & short-landscape) */}
+      <div className="flex-1 overflow-y-auto space-y-2.5 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-3 md:auto-rows-max short-land:space-y-0 short-land:grid short-land:grid-cols-2 md:short-land:grid-cols-3 short-land:gap-2.5 short-land:auto-rows-max pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
         {activeTab === 'playlists' ? (
           <>
             {/* On This Device (Local Storage Hub Card) */}
@@ -580,7 +595,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
 
             {/* Custom User Playlists */}
             {playlists.length === 0 && !likedPlaylist ? (
-              <div className="flex flex-col items-center justify-center h-48 gap-3 text-center">
+              <div className="col-span-full flex flex-col items-center justify-center h-48 gap-3 text-center">
                 <FolderPlus size={32} className="text-white/20" />
                 <p className="text-white/40 text-sm">
                   No custom playlists yet.<br />
@@ -635,7 +650,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
             )}
           </>
         ) : offlineTracks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-48 gap-3 text-center">
+          <div className="col-span-full flex flex-col items-center justify-center h-48 gap-3 text-center">
             <Download size={32} strokeWidth={1.5} className="text-white/20" />
             <p className="text-white/40 text-sm">
               Your downloads are empty.<br />

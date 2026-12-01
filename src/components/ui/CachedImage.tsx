@@ -23,6 +23,7 @@ export default function CachedImage({
 
   useEffect(() => {
     let active = true;
+    setResolvedSrc(src || '');
     setHasError(!src);
     setIsLoaded(false);
 
@@ -65,7 +66,13 @@ export default function CachedImage({
     <img
       src={resolvedSrc}
       alt={alt}
-      onError={() => setHasError(true)}
+      onError={() => {
+        if (src && resolvedSrc !== src) {
+          setResolvedSrc(src);
+        } else {
+          setHasError(true);
+        }
+      }}
       onLoad={() => setIsLoaded(true)}
       className={cn(
         'transition-opacity duration-300',

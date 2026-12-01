@@ -232,7 +232,14 @@ export default function FullscreenPlayer({
       {/* ========================================================= */}
       {/* 2. TOP LUXURY NAVIGATION BAR */}
       {/* ========================================================= */}
-      <div className="relative z-20 flex items-center justify-between px-5 pt-safe landscape:pt-1 pt-3 landscape:pb-0.5 pb-2 flex-shrink-0">
+      <div
+        className="relative z-20 flex items-center justify-between px-5 pb-2 short-land:pb-1 flex-shrink-0"
+        style={{
+          paddingTop: 'max(1.25rem, env(safe-area-inset-top, 20px))',
+          paddingLeft: 'max(1.25rem, env(safe-area-inset-left, 20px))',
+          paddingRight: 'max(1.25rem, env(safe-area-inset-right, 20px))',
+        }}
+      >
         <button
           onClick={() => {
             hapticLight();
@@ -310,16 +317,16 @@ export default function FullscreenPlayer({
       {/* ========================================================= */}
       <div className="relative z-10 flex-1 min-h-0 flex flex-col landscape:flex-row items-center justify-center landscape:justify-between px-4 sm:px-6 md:px-10 max-w-5xl mx-auto w-full gap-2 sm:gap-4 landscape:gap-8 overflow-y-auto landscape:overflow-hidden">
         {/* LEFT PANE: 3D Flippable Artwork / Vinyl OR Synced Kinetic Lyrics */}
-        <div className="flex-1 landscape:w-1/2 landscape:h-full flex flex-col items-center justify-center min-h-0 w-full max-w-md landscape:max-w-none">
+        <div className="flex-1 short-land:flex-none short-land:w-[42%] short-land:h-full landscape:w-1/2 landscape:h-full flex flex-col items-center justify-center min-h-0 w-full max-w-md landscape:max-w-none">
           {!showLyrics ? (
-            <div className="flex-1 flex flex-col items-center justify-center py-2 landscape:py-0">
+            <div className="flex-1 flex flex-col items-center justify-center py-2 short-land:py-0">
               {/* 3D Card Container with Flip Animation */}
               <div
                 onClick={() => {
                   hapticSelection();
                   setIsFlipped((prev) => !prev);
                 }}
-                className="relative w-[min(65vw,240px)] h-[min(65vw,240px)] landscape:w-[min(42vh,220px)] landscape:h-[min(42vh,220px)] sm:w-72 sm:h-72 md:w-80 md:h-80 cursor-pointer select-none"
+                className="relative w-[min(65vw,240px)] h-[min(65vw,240px)] sm:w-64 sm:h-64 md:w-[min(46vh,300px)] md:h-[min(46vh,300px)] lg:w-80 lg:h-80 short-land:w-[min(56vh,210px)] short-land:h-[min(56vh,210px)] cursor-pointer select-none"
                 style={{ perspective: 1200 }}
               >
                 <div
@@ -439,11 +446,11 @@ export default function FullscreenPlayer({
         </div>
 
         {/* RIGHT PANE: Track details, scrubber timeline, controls, and volume */}
-        <div className="landscape:w-1/2 landscape:h-full flex flex-col justify-center px-1 sm:px-4 md:px-6 pb-safe pb-4 landscape:pb-0 space-y-1.5 sm:space-y-4 max-w-xl landscape:max-w-none w-full flex-shrink-0 landscape:flex-shrink">
+        <div className="landscape:w-1/2 short-land:w-[56%] landscape:h-full flex flex-col justify-center px-1 sm:px-4 md:px-6 pb-safe pb-4 landscape:pb-0 short-land:pb-1 space-y-1.5 sm:space-y-4 short-land:space-y-1.5 max-w-xl landscape:max-w-none w-full flex-shrink-0 landscape:flex-shrink">
         {/* Track Title, Artist & Like */}
         <div className="flex items-center justify-between">
-          <div className="min-w-0 pr-4 space-y-1">
-            <h2 className="text-xl sm:text-2xl landscape:text-lg font-extrabold text-white truncate tracking-tight">
+          <div className="min-w-0 pr-4 space-y-1 short-land:space-y-0.5">
+            <h2 className="text-xl sm:text-2xl short-land:text-base font-extrabold text-white truncate tracking-tight">
               {currentTrack.title}
             </h2>
             <div className="flex items-center gap-2">
@@ -642,7 +649,7 @@ export default function FullscreenPlayer({
               hapticMedium();
               isPlaying ? onPause() : onPlay();
             }}
-            className="w-16 h-16 landscape:w-12 landscape:h-12 sm:w-16 sm:h-16 rounded-full bg-white text-black flex items-center justify-center shadow-[0_4px_24px_rgba(255,255,255,0.3)] active:scale-95 transition-all"
+            className="w-16 h-16 sm:w-16 sm:h-16 short-land:w-11 short-land:h-11 rounded-full bg-white text-black flex items-center justify-center shadow-[0_4px_24px_rgba(255,255,255,0.3)] active:scale-95 transition-all"
             aria-label={isPlaying ? 'Pause' : 'Play'}
           >
             {isPlaying ? (
@@ -808,14 +815,14 @@ export default function FullscreenPlayer({
         </div>
 
         {/* Bottom Bar: Lyrics Toggle & Up Next Queue */}
-        <div className="flex items-center justify-between pt-1 landscape:pt-0 px-1 text-white/60">
+        <div className="flex items-center justify-between pt-1 short-land:pt-0 px-1 text-white/60">
           <button
             onClick={() => {
               hapticSelection();
               setShowLyrics((prev) => !prev);
             }}
             className={cn(
-              'flex items-center gap-1.5 px-4 py-2 landscape:py-1.5 rounded-full transition-all text-xs font-semibold backdrop-blur-2xl active:scale-95',
+              'flex items-center gap-1.5 px-4 py-2 short-land:py-1.5 rounded-full transition-all text-xs font-semibold backdrop-blur-2xl active:scale-95',
               showLyrics
                 ? 'bg-white text-black shadow-[0_2px_12px_rgba(255,255,255,0.4)] font-bold'
                 : 'bg-black/40 border border-white/20 text-white shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30'
@@ -839,13 +846,13 @@ export default function FullscreenPlayer({
           </button>
         </div>
 
-        {/* Subtle swipe-up affordance indicator bar (Clean minimal pill handle, no text, no bounce arrow) */}
+        {/* Subtle swipe-up affordance indicator bar */}
         <div
           onClick={() => {
             hapticSelection();
             onOpenQueue();
           }}
-          className="flex flex-col items-center justify-center pt-2 pb-1 cursor-pointer group select-none active:scale-95 transition-all"
+          className="flex short-land:hidden flex-col items-center justify-center pt-2 pb-1 cursor-pointer group select-none active:scale-95 transition-all"
           title="Open Queue & Lyrics"
         >
           <div className="w-10 h-1 rounded-full bg-white/20 group-hover:bg-white/40 transition-colors" />

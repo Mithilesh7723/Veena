@@ -259,14 +259,14 @@ export default function HomeExplore({
   };
 
   return (
-    <div className="h-full overflow-y-auto px-3 sm:px-6 md:px-8 pt-4 sm:pt-6 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-8 sm:space-y-10 max-w-[1600px] mx-auto">
+    <div className="h-full overflow-y-auto px-3 sm:px-6 md:px-8 pt-4 sm:pt-6 short-land:pt-2 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-8 sm:space-y-10 short-land:space-y-4 max-w-[1600px] mx-auto">
       {/* ========================================================= */}
-      {/* APPLE MUSIC HEADER WITH LARGE TITLE */}
+      {/* HEADER WITH LARGE TITLE */}
       {/* ========================================================= */}
       <div className="flex items-center justify-between pb-1">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl md:text-4xl font-extrabold tracking-tight text-white">
+            <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
               Listen Now
             </h1>
             {listenerName && (
@@ -325,9 +325,9 @@ export default function HomeExplore({
           {/* Specular Top Rim Light */}
           <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/50 to-transparent pointer-events-none z-20" />
 
-          <div className="relative flex flex-col lg:flex-row items-stretch min-h-[320px]">
+          <div className="relative flex flex-col short-land:flex-row lg:flex-row items-stretch min-h-[320px] short-land:min-h-[165px]">
             {/* Billboard Image Banner */}
-            <div className="lg:w-7/12 relative min-h-[220px] lg:min-h-full overflow-hidden order-1 lg:order-2">
+            <div className="lg:w-7/12 short-land:w-1/2 relative min-h-[220px] short-land:min-h-[165px] short-land:max-h-[195px] lg:min-h-full overflow-hidden order-1 short-land:order-2 lg:order-2">
               <CachedImage
                 src={currentHero.artworkUrl}
                 alt={currentHero.title}
@@ -335,32 +335,32 @@ export default function HomeExplore({
               />
               {/* Smooth Liquid Glass Edge Gradients */}
               <div className="absolute inset-0 bg-gradient-to-t lg:bg-gradient-to-r from-transparent via-transparent to-black/20 pointer-events-none" />
-              <div className="absolute bottom-0 left-0 right-0 h-24 bg-gradient-to-t from-black/80 via-black/40 to-transparent pointer-events-none lg:hidden" />
+              <div className="absolute bottom-0 left-0 right-0 h-24 bg-gradient-to-t from-black/80 via-black/40 to-transparent pointer-events-none short-land:hidden lg:hidden" />
             </div>
 
-            {/* Billboard Editorial Details (Apple Style Translucent Liquid Glass - Seamless Bleed) */}
-            <div className="lg:w-5/12 p-4 sm:p-6 md:p-8 flex flex-col justify-between order-2 lg:order-1 relative z-10 space-y-4 sm:space-y-6 bg-black/40 backdrop-blur-3xl lg:border-r lg:border-white/10">
-              <div className="space-y-2 sm:space-y-3">
+            {/* Billboard Editorial Details (Translucent Liquid Glass - Seamless Bleed) */}
+            <div className="lg:w-5/12 short-land:w-1/2 p-4 sm:p-6 md:p-8 short-land:p-3.5 flex flex-col justify-between order-2 short-land:order-1 lg:order-1 relative z-10 space-y-4 sm:space-y-6 short-land:space-y-2 bg-black/40 backdrop-blur-3xl short-land:border-r short-land:border-white/10 lg:border-r lg:border-white/10">
+              <div className="space-y-2 sm:space-y-3 short-land:space-y-1">
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] font-bold tracking-widest text-[#FA2D48] uppercase">
                     {currentHero.eyebrow}
                   </span>
                 </div>
-                <h2 className="text-xl sm:text-2xl md:text-4xl font-extrabold tracking-tight text-white leading-tight">
+                <h2 className="text-xl sm:text-2xl md:text-4xl short-land:text-lg font-extrabold tracking-tight text-white leading-tight">
                   {currentHero.title}
                 </h2>
-                <p className="text-sm sm:text-base font-semibold text-[#FA2D48]">
+                <p className="text-sm sm:text-base short-land:text-xs font-semibold text-[#FA2D48]">
                   {currentHero.artist}
                 </p>
-                <p className="text-xs md:text-sm text-white/60 line-clamp-3 leading-relaxed">
+                <p className="text-xs md:text-sm short-land:text-[11px] text-white/60 line-clamp-3 short-land:line-clamp-2 leading-relaxed">
                   {currentHero.description}
                 </p>
               </div>
 
-              <div className="flex items-center pt-2">
+              <div className="flex items-center pt-2 short-land:pt-0">
                 <button
                   onClick={handlePlayHero}
-                  className="flex items-center gap-2.5 px-5 sm:px-6 py-2.5 sm:py-3 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-semibold text-xs sm:text-sm shadow-[0_4px_20px_rgba(250,45,72,0.4)] transition-all active:scale-95"
+                  className="flex items-center gap-2.5 px-5 sm:px-6 short-land:px-4 py-2.5 sm:py-3 short-land:py-1.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-semibold text-xs sm:text-sm short-land:text-xs shadow-[0_4px_20px_rgba(250,45,72,0.4)] transition-all active:scale-95"
                 >
                   <Play size={16} fill="currentColor" />
                   <span>Listen Now</span>
@@ -413,8 +413,8 @@ export default function HomeExplore({
           </button>
         </div>
 
-        {/* 3D Vinyl Stage (Apple Liquid Glass) */}
-        <div className="relative w-full h-[420px] sm:h-[460px] rounded-3xl bg-black/40 backdrop-blur-3xl border border-white/15 overflow-hidden shadow-[0_20px_60px_rgba(0,0,0,0.7),inset_0_1px_1.5px_rgba(255,255,255,0.25)] flex flex-col justify-between p-4 sm:p-5">
+        {/* 3D Vinyl Stage */}
+        <div className="relative w-full h-[420px] sm:h-[460px] short-land:h-[250px] rounded-3xl bg-black/40 backdrop-blur-3xl border border-white/15 overflow-hidden shadow-[0_20px_60px_rgba(0,0,0,0.7),inset_0_1px_1.5px_rgba(255,255,255,0.25)] flex flex-col justify-between p-4 sm:p-5 short-land:p-3">
           {/* Top specular highlight rim */}
           <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
 
@@ -438,7 +438,7 @@ export default function HomeExplore({
           </div>
 
           {/* 3D Vinyl Carousel Canvas */}
-          <div className="relative w-full h-[300px] flex items-center justify-center">
+          <div className="relative w-full h-[300px] short-land:h-[155px] flex items-center justify-center short-land:scale-[0.65] short-land:origin-center">
             <DiscCascadeCarousel
               items={VINYL_PRESENTS}
               height="300px"
@@ -503,7 +503,7 @@ export default function HomeExplore({
           <span className="text-xs text-white/40">Updated Daily</span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 gap-2.5 sm:gap-3.5 md:gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 short-land:grid-cols-5 gap-2.5 sm:gap-3.5 md:gap-4 short-land:gap-2.5">
           {CURATED_ALBUMS.map(album => (
             <div
               key={album.id}
@@ -669,12 +669,12 @@ export default function HomeExplore({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-2.5 sm:gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 short-land:grid-cols-4 gap-2.5 sm:gap-3 short-land:gap-2">
           {APPLE_CATEGORIES.map(cat => (
             <div
               key={cat.id}
               onClick={() => onNavigateTab('browse')}
-              className="group relative h-24 sm:h-28 rounded-2xl p-3 sm:p-4 flex flex-col justify-between cursor-pointer overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.2)] border border-white/15 hover:border-white/30 active:scale-95 transition-all bg-black/40 backdrop-blur-2xl"
+              className="group relative h-24 sm:h-28 short-land:h-16 rounded-2xl p-3 sm:p-4 short-land:p-2.5 flex flex-col justify-between cursor-pointer overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.2)] border border-white/15 hover:border-white/30 active:scale-95 transition-all bg-black/40 backdrop-blur-2xl"
             >
               <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none z-10" />
               {cat.imageUrl && (

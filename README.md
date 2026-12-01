@@ -1,156 +1,121 @@
-# VEENA // Ultra-Luxury Hi-Res Music Streaming & Sync Platform
+<div align="center">
 
-> *“Ancient strings. Infinite sound.”*
+<img src="public/icon-512.png" alt="VEENA App Icon" width="110" />
 
-[![Platform](https://img.shields.io/badge/Platform-Web%20%7C%20Android%20(Capacitor)-emerald.svg)](#)
-[![Audio Engine](https://img.shields.io/badge/Audio%20Engine-Flare%20Acoustic%20Engine™%2032--bit-blue.svg)](#)
-[![Sync Protocol](https://img.shields.io/badge/Sync%20Protocol-Veena%20Sync%20v2.4%20(Sub--20ms)-purple.svg)](#)
-[![Design System](https://img.shields.io/badge/Design-VisionOS%20Liquid%20Glass-black.svg)](#)
+# VEENA
 
-VEENA is an ultra-modern, luxury minimalist music streaming and multi-device acoustic synchronization platform built with **React 18, TypeScript, Tailwind CSS, shadcn UI, and Capacitor Android**. It fuses the infinite catalog of streaming media with studio-grade 24-bit Hi-Res Lossless audio (up to 192 kHz), sub-20ms distributed LAN party synchronization, an interactive **3D Disc Cascade Carousel Vinyl Vault**, and the intelligent **StandBy Orbit Dock**.
+### *Sound beyond the soul.*
 
----
+**Crafted by Horizon Flare India**
 
-## 📑 Technical Documentation Suite
+[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Desktop%20PWA%20%7C%20Web-111115?style=for-the-badge)](https://github.com/Mithilesh7723/Veena)
+[![Audio Engine](https://img.shields.io/badge/Audio-Flare%20Acoustic%20Engine%E2%84%A2-FA2D48?style=for-the-badge)](#flare-acoustic-engine)
+[![Playback](https://img.shields.io/badge/Resolution-24--bit%20%2F%20192%20kHz%20Lossless-D4AF37?style=for-the-badge)](#flare-acoustic-engine)
+[![Privacy](https://img.shields.io/badge/Privacy-Zero%20Telemetry-10B981?style=for-the-badge)](#privacy-terms--copyright)
 
-For comprehensive mathematical formulations, system diagrams, and network protocol specifications, explore the authoritative documentation suite in `/docs`:
-
-- 📜 [**Flare Acoustic Engine™ Technical White Paper**](file:///home/getepay/Desktop/Skibidi/docs/FLARE_ACOUSTIC_ENGINE_WHITE_PAPER.md): Complete mathematical and architectural reference covering the 32-bit floating-point DSP, 10-band biquad equalizer, V-Clock 1D Kalman filter, V-Phase anti-hunting slew rate governor, and physical hardware latency benchmarks.
-- 🏗️ [**System Architecture & Engineering Blueprint**](file:///home/getepay/Desktop/Skibidi/docs/ARCHITECTURE.md): Full end-to-end topology covering the dual-plane signaling architecture, native Android bridge plugins (`PartyServer.java`, `MediaNotificationPlugin.java`), IndexedDB offline vault, and StandBy Orbit dock.
-- 📡 [**Veena Sync Protocol (VSP v2.4) RFC Specification**](file:///home/getepay/Desktop/Skibidi/docs/VEENA_SYNC_SPECIFICATION.md): RFC-style network protocol specification covering UDP zero-config discovery, WebSocket JSON-RPC framing, NTP 4-timestamp exchange matrices, and HTTP 206 byte-range peer audio streaming.
+</div>
 
 ---
 
-## ⚡ Core Innovations & Features
-
-### 1. Flare Acoustic Engine™ (32-Bit Studio DSP)
-- **High-Precision Audio Pipeline**: Processes audio through a 32-bit floating-point Web Audio API pipeline with an interactive **10-Band Biquad Parametric Equalizer** (32Hz to 16kHz) and a zero-distortion lookahead peak limiter.
-- **Audiophile Quality Selector**:
-  - **Data Saver**: 96 kbps Opus/AAC
-  - **Balanced**: 160 kbps AAC
-  - **Hi-Fi**: 320 kbps Studio AAC/MP3
-  - **Studio Master Lossless**: 24-bit uncompressed FLAC supporting **48 kHz, 96 kHz, and 192 kHz** DAC sample rates with real-time status badging.
-- **Audio-Reactive Visualizers**: Dynamic canvas-rendered visualizer engine offering Waveform Oscilloscope, Fast-Fourier Transform (FFT) Frequency Spectrum, and fluid Aura Orb modes.
-
-### 2. Veena Sync (Multi-Device Acoustic Phase Lock)
-- **V-Clock Matrix**: 4-timestamp NTP ping-pong clock discipline smoothed by a 1D recursive Kalman filter, achieving sub-millisecond clock tracking over Wi-Fi and Hotspots.
-- **V-Phase Anti-Hunting**: Enforces phase alignment via a continuous $\pm 0.05\%$ micro-slew rate governor with a $\pm 2.0\text{ms}$ hysteresis deadband and a 3000ms hard-seek cooldown to eliminate pitch wobble and flutter.
-- **V-Lock Latency Calibration**: Dynamic hardware profile detection (Built-in Speaker: 0ms, USB-C DAC: +10ms, aptX Adaptive: +60ms, Standard Bluetooth A2DP: +150ms) with intuitive user micro-nudge controls ($-25\text{ms}$ to $+25\text{ms}$).
-- **V-Control Dual Governance**: Switch seamlessly between unilateral host management (**Party Broadcaster**) and peer-authorized collective control (**DJ Democracy**).
-- **Offline HTTP 206 Peer Streamer**: Local devices can stream cached or offline tracks directly from the host over peer-to-peer Wi-Fi Hotspot without external internet access.
-
-### 3. StandBy Orbit Dock
-- **Intelligent Landscape Experience**: Automatically activates when the device is placed in horizontal orientation on a desk or bedside dock.
-- **Dynamic Modular View**: Displays a large-format typography clock, an animated spinning vinyl turntable with interactive scratch/spin physics, live acoustic waveforms, and full playback controls.
-- **Orientation Lock Guard**: Built-in lock mechanism prevents accidental landscape re-triggering when dismissed by the user.
-
-### 4. VisionOS Liquid Glass UI & Vinyl Vault
-- **Obsidian Frosted Glass Aesthetics**: Multi-layered glass surfaces styled with `backdrop-blur-3xl`, specular light borders, and dynamic album-art reactive ambient mesh lighting.
-- **3D Disc Cascade Carousel (Vinyl Vault)**: Physical-style interactive record showcase located in `@/components/ui/disc-cascade-carousel.tsx`. Selecting any vinyl disc immediately cues the record into the audio engine, spins the vinyl in real time, and adapts the ambient glow.
-- **Audiophile Persona Radar**: Dynamic taste vector calculations (Energy, Acoustics, Tempo, Valence, Groove, Variety) rendered on an SVG radar chart with auto-generating smart stations (*Daily Discovery*, *Midnight Flow*, *Kinetic Drive*, *Acoustic Master*).
+**VEENA** is a high-fidelity music player, local audio vault, and multi-device synchronized listening experience engineered by **Horizon Flare India**. Built around tactile acoustic instrumentation and zero-distraction obsidian glass surfaces, VEENA brings studio-grade sound shaping, effortless offline library management, and live room synchronization into one unified app across Android and desktop web.
 
 ---
 
-## 🗂️ Project Directory Structure
+## Visual Showcase
 
-```
-Skibidi/
-├── android/                         # Native Android Studio Project (Capacitor)
-│   ├── app/src/main/java/com/veena/music/
-│   │   ├── MainActivity.java        # Core Activity with full-screen edge-to-edge
-│   │   ├── MediaNotificationPlugin.java # Foreground media notification & lock screen controls
-│   │   └── PartyServer.java         # Embedded Android WebSocket & HTTP 206 server
-│   └── app/src/main/res/            # Android icons, XML configs, drawables
-├── docs/                            # Authoritative Technical Documentation Suite
-│   ├── ARCHITECTURE.md              # System Architecture & Engineering Blueprint
-│   ├── FLARE_ACOUSTIC_ENGINE_WHITE_PAPER.md # Flare DSP & Veena Sync White Paper
-│   └── VEENA_SYNC_SPECIFICATION.md  # RFC-VSP-2401 Network Protocol Specification
-├── server/                          # Standalone Node.js LAN Party Server
-│   └── partyServer.js               # Node.js WebSocket & HTTP streaming hub
-├── src/
-│   ├── components/
-│   │   ├── ui/                      # Atomic UI Primitives (shadcn/radix standard)
-│   │   │   ├── disc-cascade-carousel.tsx # 3D Vinyl Carousel Component
-│   │   │   ├── button.tsx           # Luxury Glass Button
-│   │   │   ├── slider.tsx           # Smooth Touch Slider
-│   │   │   └── ...
-│   │   ├── DockMode.tsx             # StandBy Orbit Landscape Dock
-│   │   ├── FullscreenPlayer.tsx     # Immersive Player with Rotating Vinyl & Lyrics
-│   │   ├── PartyModeModal.tsx       # Veena Sync LAN Party Hub & V-Lock Calibration
-│   │   ├── PlayerDock.tsx           # VisionOS Floating Bottom Player Dock
-│   │   ├── ProfileModal.tsx         # User Profile & Flare Acoustic Engine Info
-│   │   ├── QualitySelectorModal.tsx # 4-Tier Audiophile Quality & DAC Selector
-│   │   ├── VinylVault.tsx           # 3D Record Showcase Browser
-│   │   └── ...
-│   ├── services/
-│   │   ├── audioEngine.ts           # Web Audio API 32-bit DSP & 10-Band EQ
-│   │   ├── musicApi.ts              # Multi-Source Streaming & Metadata Resolver
-│   │   ├── offlineStorage.ts        # IndexedDB Audio Blob Storage Engine
-│   │   └── partySync.ts             # V-Clock & V-Phase Synchronization Engine
-│   ├── App.tsx                      # Root Application Controller & Global State
-│   └── main.tsx                     # Entry Point & DOM Hydration
-├── capacitor.config.ts              # Capacitor Bridge Configuration
-├── tailwind.config.js               # Tailwind CSS Theme & Animation Definitions
-└── package.json                     # Dependencies & Execution Scripts
-```
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/fullscreen-player.png" alt="Fullscreen Now Playing" width="230" /><br />
+      <strong>Fullscreen Player</strong><br />
+      <sub>3D Vinyl flip, lossless badge & switchable timelines</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/graphic-equalizer.png" alt="Flare Acoustic Engine Equalizer" width="230" /><br />
+      <strong>Flare Acoustic Engine™</strong><br />
+      <sub>6-band EQ, Bass Boost + & Spatial stage</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/veena-sync.png" alt="Veena Sync Room" width="230" /><br />
+      <strong>Veena Sync</strong><br />
+      <sub>Instant QR & PIN multi-device room sync</sub>
+    </td>
+  </tr>
+</table>
+
+<br />
+
+<img src="docs/screenshots/homescreen-widget.png" alt="VEENA Obsidian Glass Homescreen Widget" width="440" /><br />
+<strong>Obsidian Glass Homescreen Widget</strong><br />
+<sub>Half-art, emerging vinyl disc, live track progress & instant playback controls</sub>
+</div>
 
 ---
 
-## 🚀 Getting Started
+## Key Capabilities
 
-### Prerequisites
-- Node.js 18+ and npm
-- Android Studio / Android SDK (for physical device and emulator deployment)
-- USB debugging enabled on physical target device (e.g. POCO X5 Pro 5G)
+### Flare Acoustic Engine™
+- **6-Band Parametric Equalizer**: Tune across **32 Hz, 64 Hz, 250 Hz, 1 kHz, 4 kHz, and 16 kHz** with tactile vertical faders, an animated live frequency-response curve, and curated acoustic presets (*Flat, Bass Booster, Vocal, Electronic, Rock, Acoustic, Jazz*).
+- **Bass Boost + & Spatial Soundstage**: Dedicated rotary dials for sub-bass punch and stereo soundstage expansion.
+- **Audio Quality Control**: Switch seamlessly between **Data Saver**, **Balanced**, **High Fidelity**, and **Studio Lossless (24-bit / 48 kHz, 96 kHz, 192 kHz)** playback modes.
 
-### 1. Local Web Development
+### Veena Sync
+- **Shared Listening Rooms**: Host or join synchronized listening sessions across phones, tablets, and computers on the same Wi-Fi network or Personal Hotspot.
+- **Instant Entry**: Connect with a single camera QR scan or a 6-digit room PIN.
+- **V-Lock Calibration**: Per-device hardware audio output compensation (*Speaker, Wired DAC, Low-Latency Bluetooth, Standard Bluetooth*) so every listener stays locked in time.
+- **DJ Democracy**: Toggle effortlessly between host-only broadcasting and shared playback control for everyone in the room.
+
+### Immersive Playback & Ergonomics
+- **3D Artwork & Turntable View**: Tap the album artwork in the Fullscreen Player to flip smoothly to a rotating vinyl turntable view.
+- **Interactive Gestures**: Swipe **Left → Right** on the mini player for the next track, **Right → Left** for the previous track, swipe up to expand, and long-press/drag to reorder **Up Next**.
+- **Switchable Scrubber Timelines**: Cycle between Classic Pill, Kinetic Waveform, Glowing Neon, and Minimalist progress styles.
+- **StandBy Clock Mode**: Turns landscape resting sessions into a tactile desk clock display with Dot Matrix, Minimal, and Analog styles.
+- **Battery-Aware Haptics**: Tactile feedback responds cleanly during normal use and automatically respects system Battery Saver mode.
+- **Responsive Across Displays**: Tailored across portrait phones, compact landscape phones, foldables, tablets, and desktop browsers.
+
+### Offline Vault & Cross-Platform Access
+- **On This Device Scanner**: Discover and play local FLAC, WAV, AAC, and MP3 tracks directly from device storage with sorting and instant search.
+- **Playlists & Local Backups**: Organize custom playlists, Favorites, offline-saved tracks, and portable JSON library export/import.
+- **Android Homescreen Widgets**: Pin sleek 4×2 and 2×2 frosted glass widgets directly from Profile & Settings on Android.
+- **Installable Desktop App (PWA)**: Install VEENA as a standalone app on Windows, macOS, and Linux from supported browsers.
+
+---
+
+## Getting Started
+
+### Web & Desktop PWA
 ```bash
-# Install dependencies
 npm install
-
-# Start Vite development server (accessible over LAN)
 npm run dev
 ```
-Open [http://localhost:5173](http://localhost:5173) in your browser.
 
-### 2. Standalone Node.js LAN Party Hub (Optional)
-While Android devices can run the embedded `PartyServer.java` server directly on hotspot, a standalone server can be launched for desktop environments:
-```bash
-npm run server
-```
-
-### 3. Production Web Build
+Build for production:
 ```bash
 npm run build
 ```
 
-### 4. Build and Deploy to Android Device
-```bash
-# Sync web dist assets with native Android wrapper
-npx cap sync android
-
-# Compile and assemble Android Debug APK
-cd android && ./gradlew assembleDebug
-
-# Install directly to connected device over ADB
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-
-# Launch app directly on device
-adb shell am start -n com.veena.music/.MainActivity
-```
-
 ---
 
-## 🔒 Security & Privacy
+## Privacy, Terms & Copyright
 
-VEENA adheres to strict client-side data sovereignty:
-- **Zero Tracker Ingestion**: No external analytical telemetry or behavioral trackers.
-- **Local Audio Caching**: Audio tracks saved for offline listening reside strictly in the device's secure browser sandbox (`IndexedDB`).
-- **Encrypted Sign-In & Backup**: Cloud backups leverage user-authorized Google Drive AppData spaces without third-party intermediary servers.
+**Proprietary Software Declaration**  
+**VEENA** and the **Flare Acoustic Engine™** mark are the proprietary software and intellectual property of **Horizon Flare India**.  
+Copyright © 2026 Horizon Flare India. All Rights Reserved.
 
----
+### Zero Telemetry & Local Privacy
+VEENA is engineered with privacy by design. The application does not display advertisements, deploy behavioral analytics beacons, sell user information, or require account sign-up to listen. Listening preferences, playlists, equalizer curves, and saved libraries reside strictly on your personal device.
 
-## 📄 License
+### Zero Content Hosting & Ownership Disclaimer
+> **Veena does not host, store, upload, distribute, modify, or claim ownership over any music, albums, artwork, or other media available through the app.**  
+>  
+> All tracks, albums, sound recordings, and visual assets remain the exclusive property of their respective artists, labels, and copyright holders. VEENA operates strictly as a client playback interface providing access to publicly available content for **personal, non-commercial use only**.
 
-Proprietary & Confidential. Copyright © 2026 VEENA Audio Technologies. All rights reserved.  
-Flare Acoustic Engine™ and Veena Sync™ are trademarks of VEENA Audio Technologies.
+### Terms of Use & End-User Responsibility
+> **By accessing or using Veena, you expressly acknowledge and agree that full responsibility for copyright compliance rests exclusively with you as the end user.**  
+>  
+> Neither Veena nor Horizon Flare India verifies usage rights for external streams accessed by users. You are solely responsible for ensuring that your access to and playback of any media through Veena complies with all applicable local, national, and international laws and regulations.
+
+### Legal Contact
+Governed by the laws of India. For legal inquiries, licensing questions, or takedown notices, contact **Horizon Flare India**:  
+📧 **support@horizonflare.in**

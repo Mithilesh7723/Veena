@@ -4,7 +4,7 @@ import {
   PlayCircle, Disc3, Search, FolderHeart, User2, Radio, Cloud,
   Music2, ListMusic, Volume2, VolumeX, Heart, Zap,
   Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1,
-  Compass, Share2, Flame, SlidersHorizontal, AlertCircle, ShieldAlert,
+  Compass, Share2, Flame, SlidersHorizontal, AlertCircle, ShieldAlert, Settings,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -1084,7 +1084,7 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden bg-black">
         {/* Mobile / Compact Top Bar */}
         <header
-          className="flex lg:hidden items-center justify-between px-3 sm:px-5 py-2.5 sm:py-3 bg-black/40 backdrop-blur-2xl sticky top-0 z-30"
+          className="flex lg:hidden items-center justify-between px-3 sm:px-5 py-2.5 sm:py-3 short-land:py-1.5 bg-black/40 backdrop-blur-2xl sticky top-0 z-30"
           style={{
             paddingTop: 'max(0.625rem, env(safe-area-inset-top, 0px))',
             paddingLeft: 'max(0.75rem, env(safe-area-inset-left, 0px))',
@@ -1120,11 +1120,11 @@ export default function App() {
                 hapticSelection();
                 setShowProfile(true);
               }}
-              className="w-8 h-8 rounded-full bg-white/[0.08] backdrop-blur-2xl border border-white/25 flex items-center justify-center text-white shadow-[0_6px_20px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-all flex-shrink-0"
-              aria-label="Profile & Account"
-              title="Profile"
+              className="w-8 h-8 rounded-full bg-white/[0.08] backdrop-blur-2xl border border-white/25 flex items-center justify-center text-white/90 hover:text-white shadow-[0_6px_20px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-all flex-shrink-0"
+              aria-label="Settings & Profile"
+              title="Settings"
             >
-              <AvatarIcon id={userAvatar} size={15} />
+              <Settings size={15} />
             </button>
           </div>
         </header>
@@ -1221,7 +1221,7 @@ export default function App() {
         {/* 3. MOBILE APPLE MUSIC 4-TAB DOCK (Liquid Glass) */}
         {/* ========================================================= */}
         <nav
-          className="flex lg:hidden z-50 fixed bottom-0 left-0 right-0 bg-[#0B0B0E]/80 backdrop-blur-3xl px-1 sm:px-3 border-t border-white/[0.12] shadow-[0_-8px_32px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.2)]"
+          className="flex lg:hidden z-50 fixed bottom-0 left-0 right-0 bg-[#0B0B0E]/80 backdrop-blur-3xl px-1 sm:px-3 border-t border-white/[0.12] shadow-[0_-8px_32px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.2)] short-land:max-h-[48px]"
           style={{
             height: 'calc(3.75rem + env(safe-area-inset-bottom, 0px))',
             paddingBottom: 'env(safe-area-inset-bottom, 0px)',

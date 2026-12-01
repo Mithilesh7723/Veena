@@ -132,7 +132,7 @@ export default function PlayerDock({
     }
 
     // Horizontal swipe detected -> L->R next track, R->L previous track
-    if (absDeltaX > 48 && absDeltaX > absDeltaY * 1.25) {
+    if (absDeltaX > 36 && absDeltaX > absDeltaY * 1.2) {
       hasSwipedUp.current = true;
       swipeStartY.current = null;
       swipeStartX.current = null;
@@ -168,7 +168,7 @@ export default function PlayerDock({
     <footer
       className={cn(
         'fixed z-40 transition-all duration-300',
-        'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-2 right-2 sm:left-4 sm:right-4 max-w-lg mx-auto',
+        'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] short-land:bottom-[calc(3.35rem+env(safe-area-inset-bottom,0px))] left-2 right-2 sm:left-4 sm:right-4 max-w-lg mx-auto short-land:left-auto short-land:right-3 short-land:w-[330px] short-land:mx-0',
         'lg:bottom-4 lg:left-[280px] lg:right-8 lg:max-w-none lg:mx-0',
         className
       )}
@@ -194,7 +194,7 @@ export default function PlayerDock({
         onPointerMove={handleCapsulePointerMove}
         onPointerUp={handleCapsulePointerUp}
         onPointerCancel={handleCapsulePointerUp}
-        className="relative rounded-2xl bg-black/70 backdrop-blur-2xl border border-white/20 shadow-[0_14px_45px_rgba(0,0,0,0.8),inset_0_1px_1.5px_rgba(255,255,255,0.35),inset_0_-1px_1px_rgba(255,255,255,0.08)] overflow-hidden cursor-pointer select-none active:scale-[0.99] transition-transform"
+        className="relative rounded-2xl bg-black/70 backdrop-blur-2xl border border-white/20 shadow-[0_14px_45px_rgba(0,0,0,0.8),inset_0_1px_1.5px_rgba(255,255,255,0.35),inset_0_-1px_1px_rgba(255,255,255,0.08)] overflow-hidden cursor-pointer select-none touch-none active:scale-[0.99] transition-transform"
       >
         {/* Specular top rim light highlight */}
         <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/40 to-transparent pointer-events-none" />

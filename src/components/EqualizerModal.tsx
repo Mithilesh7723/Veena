@@ -100,7 +100,7 @@ function TouchFader({ freq, gain, enabled, onChange }: FaderProps) {
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         className={cn(
-          'relative w-7 sm:w-10 h-28 landscape:h-28 sm:h-36 flex items-center justify-center cursor-pointer py-1 sm:py-2 touch-none select-none',
+          'relative w-7 sm:w-10 h-28 sm:h-36 short-land:h-28 flex items-center justify-center cursor-pointer py-1 sm:py-2 short-land:py-1 touch-none select-none',
           !enabled && 'opacity-30 pointer-events-none'
         )}
       >
@@ -230,8 +230,8 @@ function TactileRotaryDial({
   const angle = -135 + (value / max) * 270;
 
   return (
-    <div className="flex-1 bg-black/40 backdrop-blur-2xl rounded-2xl p-2 sm:p-3 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex flex-col items-center">
-      <div className="flex items-center justify-between w-full mb-1">
+    <div className="flex-1 bg-black/40 backdrop-blur-2xl rounded-2xl p-2 sm:p-3 short-land:p-1.5 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex flex-col items-center">
+      <div className="flex items-center justify-between w-full mb-1 short-land:mb-0.5">
         <div className="flex items-center gap-1 sm:gap-1.5 truncate">
           {icon}
           <span className="text-[11px] sm:text-xs font-bold text-white tracking-tight truncate">{label}</span>
@@ -246,7 +246,7 @@ function TactileRotaryDial({
           {value > 0 ? `+${value}` : '0'}
         </span>
       </div>
-      <p className="text-[9px] sm:text-[10px] text-white/40 mb-1.5 sm:mb-2 w-full text-left truncate">{sublabel}</p>
+      <p className="text-[9px] sm:text-[10px] text-white/40 mb-1.5 sm:mb-2 short-land:hidden w-full text-left truncate">{sublabel}</p>
 
       {/* Rotary Dial Container */}
       <div
@@ -255,7 +255,7 @@ function TactileRotaryDial({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        className="relative w-14 h-14 sm:w-18 sm:h-18 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none my-1"
+        className="relative w-14 h-14 sm:w-18 sm:h-18 short-land:w-11 short-land:h-11 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none my-1 short-land:my-0.5"
       >
         {/* Notch Arc SVG: Exact 270-degree sweep from bottom-left (21.72, 78.28) clockwise to bottom-right (78.28, 78.28) */}
         <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100">
@@ -285,7 +285,7 @@ function TactileRotaryDial({
         {/* Tactile Knob Body */}
         <div
           className={cn(
-            'w-10 h-10 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-transform',
+            'w-10 h-10 sm:w-12 sm:h-12 short-land:w-8 short-land:h-8 rounded-full flex items-center justify-center transition-transform',
             'bg-gradient-to-b from-white/20 via-[#18181B] to-black/90',
             'border border-white/25 shadow-[0_4px_16px_rgba(0,0,0,0.8),inset_0_1px_1.5px_rgba(255,255,255,0.35)]'
           )}
@@ -293,24 +293,24 @@ function TactileRotaryDial({
         >
           {/* Radial indicator tick */}
           <div
-            className="w-1 h-2.5 sm:h-3 rounded-full mb-3 sm:mb-4"
+            className="w-1 h-2.5 sm:h-3 short-land:h-2 rounded-full mb-3 sm:mb-4 short-land:mb-2"
             style={{ backgroundColor: value > 0 ? accentColor : 'rgba(255,255,255,0.4)' }}
           />
         </div>
       </div>
 
       {/* Stepper Buttons (Zero text-wrapping) */}
-      <div className="flex items-center gap-1 sm:gap-1.5 mt-1 sm:mt-2 w-full justify-center">
+      <div className="flex items-center gap-1 sm:gap-1.5 mt-1 sm:mt-2 short-land:mt-0.5 w-full justify-center">
         <button
           onClick={() => step(-1)}
-          className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] active:scale-90 border border-white/10 text-white/70 flex items-center justify-center font-bold text-xs sm:text-sm shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]"
+          className="w-6 h-6 sm:w-7 sm:h-7 short-land:w-5 short-land:h-5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] active:scale-90 border border-white/10 text-white/70 flex items-center justify-center font-bold text-xs sm:text-sm shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]"
         >
           -
         </button>
-        <span className="text-xs sm:text-sm font-mono font-bold text-white min-w-[1.8rem] sm:min-w-[2.2rem] text-center tabular-nums">{value}</span>
+        <span className="text-xs sm:text-sm short-land:text-[11px] font-mono font-bold text-white min-w-[1.8rem] sm:min-w-[2.2rem] text-center tabular-nums">{value}</span>
         <button
           onClick={() => step(1)}
-          className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] active:scale-90 border border-white/10 text-white/70 flex items-center justify-center font-bold text-xs sm:text-sm shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]"
+          className="w-6 h-6 sm:w-7 sm:h-7 short-land:w-5 short-land:h-5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] active:scale-90 border border-white/10 text-white/70 flex items-center justify-center font-bold text-xs sm:text-sm shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]"
         >
           +
         </button>
@@ -471,7 +471,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 short-land:p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
       role="dialog"
       aria-modal="true"
       aria-label="Equalizer"
@@ -483,20 +483,20 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
         onClick={(e) => e.stopPropagation()}
         className={cn(
           'relative z-10 w-full max-w-lg landscape:max-w-4xl md:max-w-4xl bg-[#101014]/95 backdrop-blur-3xl border border-white/20 rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
-          'shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_1.5px_rgba(255,255,255,0.3)] flex flex-col max-h-[92vh] overflow-hidden'
+          'shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_1.5px_rgba(255,255,255,0.3)] flex flex-col max-h-[92vh] short-land:max-h-[95vh] overflow-hidden'
         )}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.05] flex-shrink-0">
+        <div className="flex items-center justify-between px-5 py-4 short-land:px-4 short-land:py-2 border-b border-white/[0.05] flex-shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-[#FA2D48]/15 border border-[#FA2D48]/30 flex items-center justify-center text-[#FA2D48]">
+            <div className="w-8 h-8 short-land:w-7 short-land:h-7 rounded-xl bg-[#FA2D48]/15 border border-[#FA2D48]/30 flex items-center justify-center text-[#FA2D48]">
               <SlidersHorizontal size={17} />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white tracking-tight">
+              <h3 className="text-base short-land:text-sm font-bold text-white tracking-tight">
                 Graphic Equalizer
               </h3>
-              <p className="text-xs text-white/50">Audiophile frequency tuning</p>
+              <p className="text-xs text-white/50 short-land:hidden">Audiophile frequency tuning</p>
             </div>
           </div>
 
@@ -539,11 +539,11 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
         </div>
 
         {/* Content Body: Responsive 2-Column in Landscape & Desktop */}
-        <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain touch-pan-y flex-1 min-h-0 landscape:grid landscape:grid-cols-2 md:grid md:grid-cols-2 gap-4 space-y-4 landscape:space-y-0 md:space-y-0">
+        <div className="p-4 sm:p-5 short-land:p-3 overflow-y-auto overscroll-contain touch-pan-y flex-1 min-h-0 landscape:grid landscape:grid-cols-2 md:grid md:grid-cols-2 gap-4 short-land:gap-3 space-y-4 landscape:space-y-0 md:space-y-0">
           {/* LEFT COLUMN: Response Curve, Presets, Rotary Dials */}
-          <div className="space-y-3.5 flex flex-col justify-between">
+          <div className="space-y-3.5 short-land:space-y-2 flex flex-col justify-between">
             {/* Real-time Response Canvas */}
-            <div className="relative w-full h-20 sm:h-24 rounded-2xl bg-black/50 backdrop-blur-xl border border-white/[0.1] p-2 flex items-center justify-center overflow-hidden shadow-[inset_0_1px_2px_rgba(0,0,0,0.5)]">
+            <div className="relative w-full h-20 sm:h-24 short-land:h-14 rounded-2xl bg-black/50 backdrop-blur-xl border border-white/[0.1] p-2 short-land:p-1 flex items-center justify-center overflow-hidden shadow-[inset_0_1px_2px_rgba(0,0,0,0.5)]">
               <canvas
                 ref={canvasRef}
                 width={380}
@@ -562,11 +562,11 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
             </div>
 
             {/* Preset Buttons Carousel */}
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-bold text-white/40 tracking-wider uppercase">
+            <div className="space-y-1.5 short-land:space-y-0">
+              <span className="text-[10px] font-bold text-white/40 tracking-wider uppercase short-land:hidden">
                 Acoustic Presets
               </span>
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 short-land:pb-0 scrollbar-none">
                 {PRESET_OPTIONS.map((p) => {
                   const isSelected = activePreset === p.id;
                   return (
@@ -574,7 +574,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
                       key={p.id}
                       onClick={() => handleApplyPreset(p)}
                       className={cn(
-                        'px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 active:scale-95',
+                        'px-3.5 py-1.5 short-land:px-2.5 short-land:py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 active:scale-95',
                         isSelected
                           ? 'bg-white text-black shadow-[0_2px_10px_rgba(255,255,255,0.3)] font-bold'
                           : 'bg-white/[0.08] backdrop-blur-2xl text-white/70 border border-white/15 hover:bg-white/15 hover:text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)]'
@@ -615,7 +615,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
 
           {/* RIGHT COLUMN: 6 Band Vertical Faders */}
           <div className="flex flex-col justify-center">
-            <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-2.5 sm:p-4 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)]">
+            <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-2.5 sm:p-4 short-land:p-2 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)]">
               <div className="grid grid-cols-6 gap-0.5 sm:gap-2 md:gap-4 items-center justify-items-center">
                 {FREQ_LABELS.map((freq, idx) => (
                   <TouchFader
@@ -632,7 +632,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 border-t border-white/[0.08] flex items-center justify-between bg-black/40">
+        <div className="px-5 py-3.5 short-land:px-4 short-land:py-2 border-t border-white/[0.08] flex items-center justify-between bg-black/40 flex-shrink-0">
           <button
             onClick={handleReset}
             className="flex items-center gap-1.5 text-xs font-semibold text-white/50 hover:text-white transition-colors"
