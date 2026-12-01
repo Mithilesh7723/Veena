@@ -308,7 +308,15 @@ public class MediaNotificationPlugin extends Plugin {
 
                 Notification notification = builder.build();
                 if (notificationManager != null) {
+                    MediaPlaybackService.setNotification(notification);
                     notificationManager.notify(NOTIFICATION_ID, notification);
+                    if (isPlaying) {
+                        try {
+                            Intent serviceIntent = new Intent(context, MediaPlaybackService.class);
+                            serviceIntent.setAction(MediaPlaybackService.ACTION_START_OR_UPDATE);
+                            androidx.core.content.ContextCompat.startForegroundService(context, serviceIntent);
+                        } catch (Exception ignored) {}
+                    }
                 }
 
                 call.resolve();
@@ -342,6 +350,7 @@ public class MediaNotificationPlugin extends Plugin {
 
         call.resolve();
     }
+
 
     @PluginMethod
     public void openWifiSettings(PluginCall call) {
@@ -542,6 +551,7 @@ public class MediaNotificationPlugin extends Plugin {
         call.resolve();
     }
 
+
     @PluginMethod
     public void getWidgetStatus(PluginCall call) {
         try {
@@ -623,6 +633,14 @@ public class MediaNotificationPlugin extends Plugin {
 
     @PluginMethod
     public void performTick(PluginCall call) {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isPowerSaveMode()) {
+                call.resolve();
+                return;
+            }
+        } catch (Exception ignored) {}
+
         if (getActivity() != null) {
             final int type = call.getInt("type", android.view.HapticFeedbackConstants.KEYBOARD_TAP);
             getActivity().runOnUiThread(() -> {
@@ -640,6 +658,7 @@ public class MediaNotificationPlugin extends Plugin {
         }
         call.resolve();
     }
+
 
     @PluginMethod
     public void setScreenOrientation(PluginCall call) {
@@ -659,6 +678,7 @@ public class MediaNotificationPlugin extends Plugin {
         }
         call.resolve();
     }
+
 
     @PluginMethod
     public void openAppSettings(PluginCall call) {
@@ -723,6 +743,7 @@ public class MediaNotificationPlugin extends Plugin {
         }
         call.resolve();
     }
+
 
     @PluginMethod
     public void getLocalAudioTracks(PluginCall call) {

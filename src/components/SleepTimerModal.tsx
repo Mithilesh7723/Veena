@@ -70,7 +70,7 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
       <div
         onClick={(e) => e.stopPropagation()}
         className={cn(
-          'relative z-10 w-full max-w-sm landscape:max-w-md rounded-t-3xl sm:rounded-3xl',
+          'relative z-10 w-full max-w-sm landscape:max-w-3xl md:max-w-2xl rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
           'bg-[#101014]/90 backdrop-blur-3xl border border-white/20',
           'shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_1.5px_rgba(255,255,255,0.3)]',
           'flex flex-col max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-3'
@@ -107,6 +107,7 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
           </button>
         </div>
 
+        <div className={cn(isTimerRunning ? 'grid grid-cols-1 landscape:grid-cols-2 md:grid-cols-2 gap-4 items-center' : '')}>
         {/* ── Active Timer Display (Pure Dot Matrix, No Ring) ─────────── */}
         {isTimerRunning && (
           <div className="flex flex-col items-center gap-3 py-3">
@@ -182,6 +183,7 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
               </button>
             );
           })}
+        </div>
         </div>
       </div>
     </div>

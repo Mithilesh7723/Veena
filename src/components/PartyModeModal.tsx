@@ -823,8 +823,10 @@ export default function PartyModeModal({
                 </div>
               </div>
             ) : (
-              <>
-                {/* Sync metrics bar */}
+              <div className="grid grid-cols-1 landscape:grid-cols-2 md:grid-cols-2 gap-4 items-start">
+                {/* Left Column: Metrics, Room Code & QR */}
+                <div className="space-y-4">
+                  {/* Sync metrics bar */}
                 <div className="grid grid-cols-3 gap-2">
                   <div className="bg-black/40 backdrop-blur-xl rounded-2xl p-2.5 text-center border border-white/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]">
                     <p className="text-white text-sm font-black">{Math.round(lagMs)}ms</p>
@@ -901,8 +903,10 @@ export default function PartyModeModal({
                     <span>{copiedUrl ? 'Link Copied!' : 'Copy Join Link'}</span>
                   </button>
                 </div>
-              </>
-            )}
+                </div>
+
+                {/* Right Column: V-Lock, DJ Democracy, Participants & End */}
+                <div className="space-y-4">
 
             {/* V-Lock Hardware Latency & Audio Route Card */}
             {renderVLockCard()}
@@ -991,13 +995,18 @@ export default function PartyModeModal({
               <LogOut size={14} />
               <span>End Session</span>
             </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         {/* 3. GUEST SESSION DASHBOARD (When connected as listener) */}
         {mode === 'guest_session' && roomCode && (
-          <div className="space-y-4">
-            {/* Status & Room Badge */}
+          <div className="grid grid-cols-1 landscape:grid-cols-2 md:grid-cols-2 gap-4 items-start">
+            {/* Left Column: Status, Track & Nickname */}
+            <div className="space-y-4">
+              {/* Status & Room Badge */}
             <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-4 border border-white/15 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -1082,7 +1091,10 @@ export default function PartyModeModal({
                 </div>
               )}
             </div>
+            </div>
 
+            {/* Right Column: Participants, V-Lock & Leave */}
+            <div className="space-y-4">
             {/* Connected Participants */}
             {peers.length > 0 && (
               <div className="space-y-1.5">
@@ -1121,6 +1133,7 @@ export default function PartyModeModal({
               <LogOut size={14} />
               <span>Leave Session</span>
             </button>
+            </div>
           </div>
         )}
 
@@ -1305,7 +1318,7 @@ export default function PartyModeModal({
             {/* Numeric Keypad View */}
             {joinTab === 'keypad' && (
               <div className="space-y-4">
-                {/* Code display boxes: Apple-style Frosted Glass Cells with Shake on Error */}
+                {/* Code display boxes: Frosted Glass Cells with Shake on Error */}
                 <div
                   className={cn(
                     'flex items-center justify-center gap-2 transition-transform duration-200',

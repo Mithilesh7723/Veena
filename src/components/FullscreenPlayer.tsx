@@ -319,7 +319,7 @@ export default function FullscreenPlayer({
                   hapticSelection();
                   setIsFlipped((prev) => !prev);
                 }}
-                className="relative w-[min(65vw,240px)] h-[min(65vw,240px)] landscape:w-[min(54vh,260px)] landscape:h-[min(54vh,260px)] sm:w-72 sm:h-72 md:w-80 md:h-80 cursor-pointer select-none"
+                className="relative w-[min(65vw,240px)] h-[min(65vw,240px)] landscape:w-[min(42vh,220px)] landscape:h-[min(42vh,220px)] sm:w-72 sm:h-72 md:w-80 md:h-80 cursor-pointer select-none"
                 style={{ perspective: 1200 }}
               >
                 <div
@@ -329,7 +329,7 @@ export default function FullscreenPlayer({
                   )}
                   style={{ transformStyle: 'preserve-3d' }}
                 >
-                  {/* FRONT: Apple Square Album Art */}
+                  {/* FRONT: Square Album Art */}
                   <div
                     className={cn(
                       'absolute inset-0 rounded-3xl overflow-hidden',
@@ -485,7 +485,7 @@ export default function FullscreenPlayer({
         {/* SWITCHABLE TIMELINE PROGRESS BAR */}
         {/* ========================================================= */}
         <div className="space-y-1.5">
-          {/* Style 1: Classic Apple Pill */}
+          {/* Style 1: Classic Pill */}
           {timelineStyle === 'pill' && (
             <div
               ref={scrubberRef}
@@ -642,7 +642,7 @@ export default function FullscreenPlayer({
               hapticMedium();
               isPlaying ? onPause() : onPlay();
             }}
-            className="w-16 h-16 rounded-full bg-white text-black flex items-center justify-center shadow-[0_4px_24px_rgba(255,255,255,0.3)] active:scale-95 transition-all"
+            className="w-16 h-16 landscape:w-12 landscape:h-12 sm:w-16 sm:h-16 rounded-full bg-white text-black flex items-center justify-center shadow-[0_4px_24px_rgba(255,255,255,0.3)] active:scale-95 transition-all"
             aria-label={isPlaying ? 'Pause' : 'Play'}
           >
             {isPlaying ? (
@@ -807,15 +807,15 @@ export default function FullscreenPlayer({
           )}
         </div>
 
-        {/* Bottom Bar: Lyrics Toggle & Up Next Queue (Apple Liquid Glass Pills) */}
-        <div className="flex items-center justify-between pt-1 px-1 text-white/60">
+        {/* Bottom Bar: Lyrics Toggle & Up Next Queue */}
+        <div className="flex items-center justify-between pt-1 landscape:pt-0 px-1 text-white/60">
           <button
             onClick={() => {
               hapticSelection();
               setShowLyrics((prev) => !prev);
             }}
             className={cn(
-              'flex items-center gap-1.5 px-4 py-2 rounded-full transition-all text-xs font-semibold backdrop-blur-2xl active:scale-95',
+              'flex items-center gap-1.5 px-4 py-2 landscape:py-1.5 rounded-full transition-all text-xs font-semibold backdrop-blur-2xl active:scale-95',
               showLyrics
                 ? 'bg-white text-black shadow-[0_2px_12px_rgba(255,255,255,0.4)] font-bold'
                 : 'bg-black/40 border border-white/20 text-white shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30'
@@ -831,7 +831,7 @@ export default function FullscreenPlayer({
               hapticSelection();
               onOpenQueue();
             }}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-black/40 backdrop-blur-2xl border border-white/20 text-white text-xs font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30 transition-all active:scale-95"
+            className="flex items-center gap-1.5 px-4 py-2 landscape:py-1.5 rounded-full bg-black/40 backdrop-blur-2xl border border-white/20 text-white text-xs font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30 transition-all active:scale-95"
             aria-label="View Queue"
           >
             <ListMusic size={14} />

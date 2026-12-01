@@ -662,10 +662,17 @@ export async function fetchRadioStations(): Promise<RadioStation[]> {
   return LIVE_RADIO_STATIONS;
 }
 
-// ---- InnerTube proxy integration (full-length YouTube Music streams) ----
+// ---- InnerTube proxy integration (embedded in main VEENA server on port 8765) ----
+function getInnerTubeBaseUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.hostname && window.location.hostname !== 'localhost') {
+    return `http://${window.location.hostname}:8765`;
+  }
+  return 'http://localhost:8765';
+}
+
 export async function searchInnerTube(query: string): Promise<SearchResult[]> {
   try {
-    const res = await fetch(`http://localhost:3001/api/innertube/search?q=${encodeURIComponent(query)}`);
+    const res = await fetch(`${getInnerTubeBaseUrl()}/api/innertube/search?q=${encodeURIComponent(query)}`);
     const data = await res.json();
     const items = data?.results ?? [];
     return items.map((v: any, i: number) => {
@@ -682,7 +689,7 @@ export async function searchInnerTube(query: string): Promise<SearchResult[]> {
         artworkUrl: art,
         duration: dur,
         source: 'youtube' as const,
-        streamUrl: `http://localhost:3001/api/innertube/stream?id=${videoId}`,
+        streamUrl: `${getInnerTubeBaseUrl()}/api/innertube/stream?id=${videoId}`,
         ytVideoId: videoId,
       };
     });

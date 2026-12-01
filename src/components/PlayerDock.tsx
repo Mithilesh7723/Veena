@@ -115,15 +115,33 @@ export default function PlayerDock({
   };
 
   const handleCapsulePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (swipeStartY.current === null || hasSwipedUp.current) return;
+    if (swipeStartY.current === null || swipeStartX.current === null || hasSwipedUp.current) return;
     const deltaY = e.clientY - swipeStartY.current;
-    const deltaX = Math.abs(e.clientX - (swipeStartX.current ?? e.clientX));
-    // Upward swipe detected
-    if (deltaY < -24 && deltaX < 36) {
+    const rawDeltaX = e.clientX - swipeStartX.current;
+    const absDeltaX = Math.abs(rawDeltaX);
+    const absDeltaY = Math.abs(deltaY);
+
+    // Upward swipe detected -> expand fullscreen player
+    if (deltaY < -24 && absDeltaX < 36) {
       hasSwipedUp.current = true;
       swipeStartY.current = null;
+      swipeStartX.current = null;
       hapticMedium();
       onExpandPlayer();
+      return;
+    }
+
+    // Horizontal swipe detected -> L->R next track, R->L previous track
+    if (absDeltaX > 48 && absDeltaX > absDeltaY * 1.25) {
+      hasSwipedUp.current = true;
+      swipeStartY.current = null;
+      swipeStartX.current = null;
+      hapticMedium();
+      if (rawDeltaX > 0) {
+        onNext();
+      } else {
+        onPrev();
+      }
     }
   };
 

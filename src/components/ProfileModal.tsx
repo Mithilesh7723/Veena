@@ -923,6 +923,9 @@ export default function ProfileModal({
 
           {/* Curated at Horizon Flare India */}
           <p className="text-white/50 text-xs font-normal tracking-wide">
+            Sound beyond the soul.
+          </p>
+          <p className="text-white/35 text-[11px] font-normal tracking-wide">
             Curated at Horizon Flare India
           </p>
         </div>
@@ -960,7 +963,7 @@ export default function ProfileModal({
             <div className="flex items-center justify-between pb-1">
               <div>
                 <h3 className="text-base font-semibold text-white tracking-tight">Homescreen Widgets</h3>
-                <p className="text-xs text-white/40 mt-0.5">Obsidian Acoustic Glass • Vinyl Disc</p>
+                <p className="text-xs text-white/40 mt-0.5">Control playback from your homescreen</p>
               </div>
               <button
                 onClick={() => {
@@ -1065,7 +1068,7 @@ export default function ProfileModal({
 
             {/* Footnote */}
             <p className="text-[11px] text-white/40 leading-relaxed px-1">
-              Maximum 1 widget per size category. Designed with obsidian acoustic glass.
+              Maximum 1 widget per size category.
             </p>
           </div>
         </div>

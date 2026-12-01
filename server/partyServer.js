@@ -6,6 +6,15 @@
 
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer } from 'http';
+import { Innertube } from 'youtubei.js';
+
+let ytInstance = null;
+async function getInnerTube() {
+  if (!ytInstance) {
+    ytInstance = await Innertube.create();
+  }
+  return ytInstance;
+}
 import { networkInterfaces } from 'os';
 import { readFileSync, existsSync, statSync } from 'fs';
 import { join, extname, dirname } from 'path';
@@ -148,10 +157,52 @@ function roomPeerList(room) {
 
 // ---- HTTP Server ------------------------------------------------------------
 
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   if (req.url === '/ping') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
     res.end(JSON.stringify({ status: 'ok', server: 'veena_party' }));
+    return;
+  }
+
+  // Embedded InnerTube Search API
+  if (req.url.startsWith('/api/innertube/search')) {
+    try {
+      const urlObj = new URL(req.url, 'http://localhost');
+      const q = urlObj.searchParams.get('q') || '';
+      const yt = await getInnerTube();
+      const results = await yt.search(q);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify(results));
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ error: e?.message || 'InnerTube search failed' }));
+    }
+    return;
+  }
+
+  // Embedded InnerTube Stream API
+  if (req.url.startsWith('/api/innertube/stream')) {
+    try {
+      const urlObj = new URL(req.url, 'http://localhost');
+      const id = urlObj.searchParams.get('id') || '';
+      const yt = await getInnerTube();
+      const info = await yt.getInfo(id);
+      const sd = info.streaming_data;
+      const fmt = (sd?.adaptive_formats || sd?.formats || []).find((f) => (f.mime_type || '').includes('audio'));
+      let url = fmt?.url;
+      if (!url && fmt?.decipher) {
+        try {
+          url = await fmt.decipher(info.player || yt.session.player);
+        } catch {
+          url = null;
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ url, mime: fmt?.mime_type }));
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ error: e?.message || 'InnerTube stream failed' }));
+    }
     return;
   }
 

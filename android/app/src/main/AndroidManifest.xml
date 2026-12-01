@@ -74,6 +74,12 @@
                 <action android:name="com.veena.music.widget.ACTION_PREV" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".MediaPlaybackService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 
     <!-- Permissions -->
