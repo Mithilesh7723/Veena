@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, X, Loader2, Music, Play } from 'lucide-react';
+import { Search, X, Loader2, Music, Play, ListPlus, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { searchAll, type SearchResult, APPLE_CATEGORIES } from '@/services/musicApi';
 import type { AudioQuality } from '@/types/music';
@@ -7,18 +7,27 @@ import { CachedImage } from './ui/CachedImage';
 
 interface SearchExploreProps {
   quality: AudioQuality;
-  onSelectTrack: (result: SearchResult) => void;
+  onSelectTrack: (result: SearchResult, results?: SearchResult[]) => void;
+  onAddToQueue?: (result: SearchResult) => void;
+  onPlayNext?: (result: SearchResult) => void;
+  onAddToLiked?: (result: SearchResult) => void;
   className?: string;
 }
 
 export default function SearchExplore({
   quality,
   onSelectTrack,
+  onAddToQueue,
+  onPlayNext,
+  onAddToLiked,
   className,
 }: SearchExploreProps) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
+  const [menu, setMenu] = useState<SearchResult | null>(null);
+  const [menuPos, setMenuPos] = useState<{x:number;y:number}>({x:0,y:0});
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Debounced search
@@ -40,7 +49,7 @@ export default function SearchExplore({
       } finally {
         setIsSearching(false);
       }
-    }, 280);
+    }, 500);
 
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -134,7 +143,11 @@ export default function SearchExplore({
                 Top Result
               </h2>
               <div
-                onClick={() => onSelectTrack(topResult)}
+                onClick={() => onSelectTrack(topResult, results)}
+                onContextMenu={(e) => { e.preventDefault(); setMenu(topResult); }}
+                onTouchStart={(e) => { (window as any).__lp = setTimeout(() => { const t=e.touches[0]; setMenuPos({x:t.clientX,y:t.clientY}); setMenu(topResult); }, 500); }}
+                onTouchEnd={() => { clearTimeout((window as any).__lp); }}
+                onTouchMove={() => { clearTimeout((window as any).__lp); }}
                 className="group relative flex items-center gap-3.5 sm:gap-5 p-3.5 sm:p-5 rounded-2xl bg-black/40 backdrop-blur-2xl border border-white/15 cursor-pointer hover:border-white/30 transition-all shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.25)]"
               >
                 <div className="relative w-20 h-20 sm:w-28 sm:h-28 md:w-32 md:h-32 rounded-xl overflow-hidden flex-shrink-0 bg-black/40 shadow-xl">
@@ -183,7 +196,11 @@ export default function SearchExplore({
                 {songResults.map((result) => (
                   <div
                     key={result.id}
-                    onClick={() => onSelectTrack(result)}
+                    onClick={() => onSelectTrack(result, results)}
+                    onContextMenu={(e) => { e.preventDefault(); setMenuPos({x:e.clientX,y:e.clientY}); setMenu(result); }}
+                    onTouchStart={() => { (window as any).__lp = setTimeout(() => setMenu(result), 500); }}
+                    onTouchEnd={() => { clearTimeout((window as any).__lp); }}
+                    onTouchMove={() => { clearTimeout((window as any).__lp); }}
                     className="flex items-center gap-3.5 p-2.5 rounded-xl hover:bg-white/[0.06] cursor-pointer transition-colors group"
                   >
                     <div className="relative w-11 h-11 rounded-lg overflow-hidden flex-shrink-0 bg-black/40">
@@ -211,6 +228,13 @@ export default function SearchExplore({
                       </p>
                     </div>
 
+                    <button
+                      onClick={(e) => { e.stopPropagation(); setAddedIds(prev => { const n = new Set(prev); if (n.has(result.id)) { n.delete(result.id); } else { n.add(result.id); } return n; }); onAddToQueue?.(result); }}
+                      className={`p-2 rounded-full bg-white/10 hover:bg-white/20 transition-colors flex-shrink-0 active:scale-90 ${addedIds.has(result.id) ? "text-[#FA2D48]" : "text-white/70 hover:text-white"}`}
+                      aria-label="Add to queue"
+                    >
+                      <ListPlus size={14} />
+                    </button>
                     <div className="flex items-center gap-3 text-white/40 font-mono text-xs pr-2 flex-shrink-0">
                       {result.duration > 0 && (
                         <span>
@@ -233,6 +257,16 @@ export default function SearchExplore({
           <p className="text-xs text-white/40 max-w-sm mx-auto">
             Please check the spelling of your keywords or try searching for another artist, song, or album.
           </p>
+        </div>
+      )}
+      {menu && (
+        <div className="fixed inset-0 z-[300] bg-black/30 backdrop-blur-sm" onClick={() => setMenu(null)}>
+          <div className="absolute bg-black/40 backdrop-blur-3xl rounded-2xl p-2 space-y-0.5 w-56 shadow-2xl border border-white/20" style={{left: Math.max(8, Math.min(menuPos.x, (typeof window!=='undefined'?window.innerWidth-232:menuPos.x))), top: (typeof window!=='undefined' && menuPos.y + 180 > window.innerHeight) ? menuPos.y - 180 : menuPos.y}} onClick={(e) => e.stopPropagation()}>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onPlayNext?.(menu); setMenu(null); }}>Play Next</button>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToQueue?.(menu); setMenu(null); }}>Add to Queue (Last)</button>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToLiked?.(menu); setMenu(null); }}>Add to Liked Songs</button>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white/50 text-sm" onClick={() => setMenu(null)}>Cancel</button>
+          </div>
         </div>
       )}
     </div>

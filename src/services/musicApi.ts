@@ -354,6 +354,40 @@ function getTimeoutSignal(ms: number): AbortSignal {
 
 export async function searchAll(query: string, quality: AudioQuality): Promise<SearchResult[]> {
   const q = query.toLowerCase().trim();
+  // Prefer JioSaavn full-length streams
+  try {
+    const res = await fetch(`https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(query)}&limit=30`);
+    if (res.ok) {
+      const data = await res.json();
+      const items = data?.data?.results ?? [];
+      const jsResults: SearchResult[] = items.map((item: any, idx: number) => {
+        const dl = Array.isArray(item.downloadUrl) ? item.downloadUrl : [];
+        const best = dl.length ? dl[dl.length - 1] : null;
+        const streamUrl = best?.url || '';
+        const imgArr = Array.isArray(item.image) ? item.image : [];
+        const artObj = imgArr.find((x: any) => x.quality === '500x500') || imgArr[imgArr.length - 1];
+        const art = artObj?.url || '';
+        return {
+          id: `js_${item.id || idx}`,
+          title: item.name || 'Unknown Title',
+          artist: item.artists?.primary?.[0]?.name || item.artists?.all?.[0]?.name || 'Unknown Artist',
+          album: item.album?.name || 'Single',
+          artworkUrl: art,
+          duration: item.duration ? Number(item.duration) : 210,
+          source: 'youtube' as const,
+          isLossless: false,
+          streamUrl,
+          genre: '',
+          year: item.year ? Number(item.year) : 2024,
+        };
+      }).filter((t: SearchResult) => t.streamUrl);
+      if (jsResults.length > 0) return jsResults;
+    }
+  } catch (err) {
+    console.warn('[VEENA Search] JioSaavn failed:', err);
+  }
+
+
   if (!q) {
     return fetchTrendingTracks();
   }
@@ -626,4 +660,33 @@ export async function fetchRadioStations(): Promise<RadioStation[]> {
     }
   } catch (_) {}
   return LIVE_RADIO_STATIONS;
+}
+
+// ---- InnerTube proxy integration (full-length YouTube Music streams) ----
+export async function searchInnerTube(query: string): Promise<SearchResult[]> {
+  try {
+    const res = await fetch(`http://localhost:3001/api/innertube/search?q=${encodeURIComponent(query)}`);
+    const data = await res.json();
+    const items = data?.results ?? [];
+    return items.map((v: any, i: number) => {
+      const videoId = v?.id || `yt_${i}`;
+      const title = (typeof v?.title === 'string' ? v.title : v?.title?.text) || 'Unknown';
+      const artist = v?.author?.name || v?.author?.text || 'Unknown';
+      const art = v?.thumbnails?.[0]?.url || '';
+      const dur = v?.duration?.seconds || 0;
+      return {
+        id: `yt_${videoId}`,
+        title,
+        artist,
+        album: '',
+        artworkUrl: art,
+        duration: dur,
+        source: 'youtube' as const,
+        streamUrl: `http://localhost:3001/api/innertube/stream?id=${videoId}`,
+        ytVideoId: videoId,
+      };
+    });
+  } catch {
+    return [];
+  }
 }

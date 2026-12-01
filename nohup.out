@@ -1,0 +1,135 @@
+InnerTube proxy on 3001
+[YOUTUBEJS][Parser]: InnertubeError: OfficialCardView not found!
+This is a bug, want to help us fix it? Follow the instructions at https://github.com/LuanRT/YouTube.js/blob/main/docs/updating-the-parser.md or report it at https://github.com/LuanRT/YouTube.js/issues!
+Introspected and JIT generated this class in the meantime:
+class OfficialCardView extends YTNode {
+  static type = 'OfficialCardView';
+
+  header: YTNodes.PageHeaderView | null;
+  contents: ObservedArray<YTNodes.HorizontalShelfView> | null;
+  background_color: {
+    light_theme: number,
+    dark_theme: number
+  };
+  force_dark_theme: boolean;
+  base_background_color: {
+    light_theme: number,
+    dark_theme: number
+  };
+  reduced_height: boolean;
+  renderer_context: {
+    logging_context: {
+      logging_directives: {
+        tracking_params: string,
+        visibility: {
+          types: string
+        }
+      }
+    },
+    command_context: {
+      on_tap: {
+        innertube_command: NavigationEndpoint
+      }
+    }
+  };
+
+  constructor(data: RawNode) {
+    super();
+    this.header = Parser.parseItem(data.header, YTNodes.PageHeaderView);
+    this.contents = Parser.parse(data.contents, true, YTNodes.HorizontalShelfView);
+    this.background_color = {
+      light_theme: data.backgroundColor.lightTheme,
+      dark_theme: data.backgroundColor.darkTheme
+    };
+    this.force_dark_theme = data.forceDarkTheme;
+    this.base_background_color = {
+      light_theme: data.baseBackgroundColor.lightTheme,
+      dark_theme: data.baseBackgroundColor.darkTheme
+    };
+    this.reduced_height = data.reducedHeight;
+    this.renderer_context = {
+      logging_context: {
+        logging_directives: {
+          tracking_params: data.rendererContext.loggingContext.loggingDirectives.trackingParams,
+          visibility: {
+            types: data.rendererContext.loggingContext.loggingDirectives.visibility.types
+          }
+        }
+      },
+      command_context: {
+        on_tap: {
+          innertube_command: new NavigationEndpoint(data.rendererContext.commandContext.onTap.innertubeCommand)
+        }
+      }
+    };
+  }
+}
+
+    at ERROR_HANDLER (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:71:27)
+    at createRuntimeClass (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/generator.js:320:5)
+    at generateRuntimeClass (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/generator.js:371:21)
+    at parseItem (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:427:17)
+    at Module.parseArray (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:470:28)
+    at new ItemSection (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/classes/ItemSection.js:19:32)
+    at parseItem (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:450:28)
+    at Module.parseArray (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:470:28)
+    at new SectionList (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/classes/SectionList.js:12:32)
+    at Module.parseItem (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:450:28) {
+  date: 2026-11-30T09:40:33.849Z,
+  version: '18.3.0',
+  info: undefined
+}
+[YOUTUBEJS][Parser]: InnertubeError: HorizontalShelfView not found!
+This is a bug, want to help us fix it? Follow the instructions at https://github.com/LuanRT/YouTube.js/blob/main/docs/updating-the-parser.md or report it at https://github.com/LuanRT/YouTube.js/issues!
+Introspected and JIT generated this class in the meantime:
+class HorizontalShelfView extends YTNode {
+  static type = 'HorizontalShelfView';
+
+  items: ObservedArray<YTNodes.LockupView> | null;
+  previous_button: YTNodes.ButtonView | null;
+  next_button: YTNodes.ButtonView | null;
+  use_header_chevrons: boolean;
+  renderer_context: {
+    logging_context: {
+      logging_directives: {
+        tracking_params: string,
+        visibility: {
+          types: string
+        }
+      }
+    }
+  };
+
+  constructor(data: RawNode) {
+    super();
+    this.items = Parser.parse(data.items, true, YTNodes.LockupView);
+    this.previous_button = Parser.parseItem(data.previousButton, YTNodes.ButtonView);
+    this.next_button = Parser.parseItem(data.nextButton, YTNodes.ButtonView);
+    this.use_header_chevrons = data.useHeaderChevrons;
+    this.renderer_context = {
+      logging_context: {
+        logging_directives: {
+          tracking_params: data.rendererContext.loggingContext.loggingDirectives.trackingParams,
+          visibility: {
+            types: data.rendererContext.loggingContext.loggingDirectives.visibility.types
+          }
+        }
+      }
+    };
+  }
+}
+
+    at ERROR_HANDLER (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:71:27)
+    at createRuntimeClass (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/generator.js:320:5)
+    at generateRuntimeClass (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/generator.js:371:21)
+    at generateRuntimeClass (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/generator.js:374:9)
+    at parseItem (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:427:17)
+    at Module.parseArray (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:470:28)
+    at new ItemSection (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/classes/ItemSection.js:19:32)
+    at parseItem (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:450:28)
+    at Module.parseArray (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/parser.js:470:28)
+    at new SectionList (file:///home/getepay/Desktop/Skibidi/node_modules/youtubei.js/dist/src/parser/classes/SectionList.js:12:32) {
+  date: 2026-11-30T09:40:33.854Z,
+  version: '18.3.0',
+  info: undefined
+}

@@ -6,6 +6,7 @@ import {
 import { cn } from '@/lib/utils';
 import type { Track } from '@/types/music';
 import { CURATED_TRACKS, CURATED_ALBUMS, APPLE_CATEGORIES } from '@/services/musicApi';
+import { getDynamicTopTracks } from '@/services/recommendationEngine';
 import DiscCascadeCarousel, { type DiscCascadeItem } from '@/components/ui/disc-cascade-carousel';
 import { CachedImage } from './ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
@@ -149,6 +150,8 @@ const VINYL_PRESENTS: Array<DiscCascadeItem & { tracks: Track[] }> = [
 interface HomeExploreProps {
   onPlayTrack: (track: Track) => void;
   onPlayAlbum: (tracks: Track[], title: string, artworkUrl?: string) => void;
+  onAddToQueue?: (track: Track) => void;
+  onAddToLiked?: (track: Track) => void;
   onNavigateTab: (tab: 'home' | 'browse' | 'library' | 'search' | 'persona' | 'vault' | 'radio') => void;
   currentTrackId?: string;
   isPlaying?: boolean;
@@ -160,7 +163,13 @@ export default function HomeExplore({
   onNavigateTab,
   currentTrackId,
   isPlaying,
+  onAddToQueue,
+  onAddToLiked,
 }: HomeExploreProps) {
+  const [menuTrack, setMenuTrack] = React.useState<Track | null>(null);
+  const [topTracks, setTopTracks] = React.useState<Track[]>(CURATED_TRACKS.slice(0,9).map(t=>({...t,source:'lossless' as const,quality:'lossless' as const,isLossless:true} as Track)));
+  React.useEffect(() => { getDynamicTopTracks(9).then(setTopTracks); }, []);
+  const [menuPos, setMenuPos] = React.useState<{x:number;y:number}>({x:0,y:0});
   const [activeHeroIdx, setActiveHeroIdx] = useState(0);
   const [activeVinylIdx, setActiveVinylIdx] = useState(0);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
@@ -542,7 +551,7 @@ export default function HomeExplore({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white">
-              Today’s Hits · Global Top 10
+              Your Top Picks
             </h3>
             <ChevronRight size={18} className="text-white/40" />
           </div>
@@ -563,7 +572,7 @@ export default function HomeExplore({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4 gap-2">
-          {CURATED_TRACKS.slice(0, 9).map((track, idx) => {
+          {topTracks.map((track, idx) => {
             const isCurrent = currentTrackId === track.id;
             return (
               <div
@@ -574,6 +583,10 @@ export default function HomeExplore({
                   quality: 'lossless' as const,
                   isLossless: true,
                 } as Track)}
+                onContextMenu={(e) => { e.preventDefault(); setMenuPos({x:e.clientX,y:e.clientY}); setMenuTrack({ ...track, source: 'lossless' as const, quality: 'lossless' as const, isLossless: true } as Track); }}
+                onTouchStart={() => { (window as any).__lp = setTimeout(() => setMenuTrack({ ...track, source: 'lossless' as const, quality: 'lossless' as const, isLossless: true } as Track), 500); }}
+                onTouchEnd={() => { clearTimeout((window as any).__lp); }}
+                onTouchMove={() => { clearTimeout((window as any).__lp); }}
                 className={cn(
                   'flex items-center gap-2.5 sm:gap-3.5 p-2 sm:p-2.5 rounded-2xl transition-all cursor-pointer group active:scale-[0.98]',
                   isCurrent
@@ -613,7 +626,7 @@ export default function HomeExplore({
                     )}>
                       {track.title}
                     </p>
-                    {track.isExplicit && (
+                    {(track as any).isExplicit && (
                       <span className="apple-badge-explicit">E</span>
                     )}
                   </div>
@@ -679,6 +692,16 @@ export default function HomeExplore({
           ))}
         </div>
       </div>
+      {menuTrack && (
+        <div className="fixed inset-0 z-[300] bg-black/30 backdrop-blur-sm" onClick={() => setMenuTrack(null)}>
+          <div className="absolute bg-black/40 backdrop-blur-3xl rounded-2xl p-2 space-y-0.5 w-56 shadow-2xl border border-white/20" style={{left: Math.max(8, Math.min(menuPos.x, (typeof window!=='undefined'?window.innerWidth-232:menuPos.x))), top: (typeof window!=='undefined' && menuPos.y + 180 > window.innerHeight) ? menuPos.y - 180 : menuPos.y}} onClick={(e) => e.stopPropagation()}>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onPlayTrack(menuTrack); setMenuTrack(null); }}>Play</button>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToQueue?.(menuTrack); setMenuTrack(null); }}>Add to Queue (Last)</button>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToLiked?.(menuTrack); setMenuTrack(null); }}>Add to Liked Songs</button>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white/50 text-sm" onClick={() => setMenuTrack(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

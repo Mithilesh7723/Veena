@@ -626,13 +626,15 @@ export default function App() {
     }
   }, [showPartyToast]);
 
-  const handleSelectSearchResult = useCallback(async (result: SearchResult) => {
+  const handleSelectSearchResult = useCallback(async (result: SearchResult, results?: SearchResult[]) => {
     const seq = ++searchSelectSeq.current;
     updateState({ isBuffering: true });
     try {
-      const track = await buildTrack(result, playerState.quality);
+      const list = results && results.length ? results : [result];
+      const tracks = await Promise.all(list.map(r => buildTrack(r, playerState.quality)));
+      const idx = Math.max(0, list.findIndex(r => r.id === result.id));
       if (seq !== searchSelectSeq.current) return;
-      engine.setQueue([track], 0);
+      engine.setQueue(tracks, idx);
     } catch (err) {
       if (seq === searchSelectSeq.current) {
         console.error('[Apple Music] Failed to load track:', err);
@@ -1142,6 +1144,19 @@ export default function App() {
               }}
               currentTrackId={playerState.currentTrack?.id}
               isPlaying={playerState.isPlaying}
+              onAddToQueue={async (track) => {
+                try {
+                  if (engine.queue.some(t => t.id === track.id)) return;
+                  engine.appendToQueue(track);
+                  showPartyToast('Added to queue', 'info');
+                } catch (e) { console.error(e); }
+              }}
+              onAddToLiked={async (track) => {
+                try {
+                  const liked = await toggleLikeTrack(track);
+                  showPartyToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs', 'info');
+                } catch (e) { console.error(e); }
+              }}
             />
           )}
 
@@ -1157,6 +1172,32 @@ export default function App() {
             <MemoSearchExplore
               quality={playerState.quality}
               onSelectTrack={handleSelectSearchResult}
+              onAddToQueue={async (result) => {
+                try {
+                  if (engine.queue.some(t => t.id === result.id)) {
+                    const idx = engine.queue.findIndex(t => t.id === result.id);
+                    if (idx >= 0) engine.removeFromQueue(idx);
+                    showPartyToast('Removed from queue', 'info');
+                    return;
+                  }
+                  const t = await buildTrack(result, playerState.quality);
+                  engine.appendToQueue(t);
+                  showPartyToast('Added to queue', 'info');
+                } catch (e) { console.error(e); }
+              }}
+              onPlayNext={async (result) => {
+                try {
+                  const t = await buildTrack(result, playerState.quality);
+                  engine.queue.splice(engine.queueIndex + 1, 0, t);
+                } catch (e) { console.error(e); }
+              }}
+              onAddToLiked={async (result) => {
+                try {
+                  const t = await buildTrack(result, playerState.quality);
+                  const liked = await toggleLikeTrack(t);
+                  showPartyToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs', 'info');
+                } catch (e) { console.error(e); }
+              }}
               className="h-full"
             />
           )}
