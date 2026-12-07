@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VEENA — High-Fidelity Music Player &amp; Synced Party Audio</title>
-  <meta name="description" content="Download VEENA signed Android APK: Flare Acoustic Engine 6-band EQ, 24-bit playback telemetry, local audio vault, and sub-millisecond Veena Sync rooms.">
+  <title>VEENA — Flare Acoustic Engine Music Player &amp; Party Sync</title>
+  <meta name="description" content="Download VEENA v1.0.0 signed Android APK: Flare Acoustic Engine 6-band EQ, Bass Boost +, Spatial audio, -1 dBFS limiter, local vault, and sample-accurate LAN Party Sync.">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="site.css">
 </head>
@@ -18,10 +18,10 @@
       <nav aria-label="Primary navigation">
         <ul class="nav-list">
           <li><a href="./" aria-current="page">Download</a></li>
-          <li><a href="#features">Features</a></li>
+          <li><a href="#engine">Flare Engine</a></li>
+          <li><a href="#screenshots">Screenshots</a></li>
           <li><a href="#verify">Verify APK</a></li>
-          <li><a href="privacy.html">Privacy Policy</a></li>
-          <li><a href="https://github.com/Mithilesh7723/Veena">GitHub</a></li>
+          <li><a href="privacy.html">Privacy</a></li>
         </ul>
       </nav>
     </div>
@@ -37,84 +37,84 @@
         height="112"
         fetchpriority="high"
       >
-      <p class="eyebrow">Horizon Flare India</p>
+      <p class="eyebrow">Horizon Flare India · v1.0.0</p>
       <h1 id="hero-title">Sound beyond the soul.</h1>
       <p class="subtitle">
-        Obsidian-glass high-fidelity audio player with the Flare Acoustic Engine™ 6-band DSP equalizer, local device audio vault, and sample-accurate Veena Sync multi-phone playback.
+        Android music player and local LAN room sync powered end-to-end by the Flare Acoustic Engine—one shared audio pipeline for 6-band EQ, Bass Boost, spatial width, peak limiting, and per-phone latency alignment.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/latest">
-          Download Android APK (v1.0.0)
+        <a class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.0.0/Veena-v1.0.0-release.apk">
+          Download Signed APK (3.7 MB)
         </a>
-        <a class="btn btn-secondary" href="privacy.html">
-          Privacy &amp; Legal Notice
+        <a class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.0.0">
+          Release Notes
         </a>
       </div>
       <div class="meta-pills">
-        <span class="pill pill-emerald">Signed v1/v2/v3 APK · 3.7 MB</span>
+        <span class="pill pill-emerald">v1/v2/v3 Signed APK · RSA-4096</span>
         <span class="pill">Android 6.0+ (API 23–35)</span>
-        <span class="pill">Zero Telemetry &amp; Zero Ads</span>
+        <span class="pill">No Ads · No Analytics</span>
       </div>
     </section>
 
-    <section id="features" class="section" aria-labelledby="features-heading">
-      <h2 id="features-heading">Visual Showcase</h2>
+    <section id="engine" class="section" aria-labelledby="engine-heading">
+      <h2 id="engine-heading">Flare Acoustic Engine: One Brain for Sound &amp; Sync</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>DSP Pipeline</h3>
+          <p class="subtitle">Audio passes cleanly through a 6-band biquad EQ (32 Hz to 16 kHz), Bass Boost +, Spatial width stage, and a −1 dBFS limiter so cumulative EQ boost never clips.</p>
+        </article>
+        <article class="card">
+          <h3>Independent Sync &amp; V-Lock</h3>
+          <p class="subtitle">V-Clock Kalman NTP alignment, V-Phase drift tracking, and a 500 ms Web Audio <code>DelayNode</code> buffer let each phone compensate speaker or Bluetooth latency locally without shifting anyone else in the party.</p>
+        </article>
+        <article class="card">
+          <h3>Local Files &amp; Sandbox Privacy</h3>
+          <p class="subtitle">Scans on-device FLAC/WAV/AAC/MP3 via a strict loopback server (<code>127.0.0.1:8767</code>). Playlists, likes, history, and EQ curves never leave your phone.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="screenshots" class="section" aria-labelledby="screenshots-heading">
+      <h2 id="screenshots-heading">App Screens</h2>
       <div class="shot-grid">
         <figure class="shot">
-          <img src="screenshots/fullscreen-player.png" alt="VEENA Fullscreen Now Playing turntable UI" width="540" height="1140" loading="lazy">
+          <img src="screenshots/fullscreen-player.png" alt="VEENA Fullscreen Now Playing UI" width="540" height="1140" loading="lazy">
           <figcaption>
             <strong>Fullscreen Player</strong>
-            3D Vinyl flip, lossless format badges &amp; switchable scrubber styles.
+            Vinyl toggle, lossless format badge &amp; timeline styles.
           </figcaption>
         </figure>
         <figure class="shot">
           <img src="screenshots/graphic-equalizer.png" alt="Flare Acoustic Engine 6-band equalizer" width="540" height="1140" loading="lazy">
           <figcaption>
-            <strong>Flare Acoustic Engine™</strong>
-            6-band EQ, Bass Boost +, Spatial soundstage &amp; −1 dBFS peak limiter.
+            <strong>Flare Equalizer</strong>
+            6-band faders, Bass Boost +, Spatial stage &amp; live response curve.
           </figcaption>
         </figure>
         <figure class="shot">
           <img src="screenshots/veena-sync.png" alt="Veena Sync multi-device room UI" width="540" height="1140" loading="lazy">
           <figcaption>
             <strong>Veena Sync</strong>
-            QR &amp; PIN LAN party rooms with per-device DelayNode V-Lock trim.
+            QR/PIN room join, peer latency readout &amp; per-device V-Lock slider.
           </figcaption>
         </figure>
         <figure class="shot wide">
-          <img src="screenshots/homescreen-widget.png" alt="VEENA Obsidian Glass Android homescreen widget" width="960" height="540" loading="lazy">
+          <img src="screenshots/homescreen-widget.png" alt="VEENA Android homescreen widget" width="960" height="540" loading="lazy">
           <figcaption>
-            <strong>Obsidian Glass Widgets</strong>
-            4×2 and 2×2 homescreen widgets with live artwork &amp; instant controls.
+            <strong>Android Widgets</strong>
+            4×2 and 2×2 homescreen controls with live artwork &amp; track progress.
           </figcaption>
         </figure>
-      </div>
-    </section>
-
-    <section class="section" aria-labelledby="arch-heading">
-      <h2 id="arch-heading">Core Capabilities</h2>
-      <div class="grid">
-        <article class="card">
-          <h3>Sample-Accurate Party Sync</h3>
-          <p class="subtitle">Authoritative room clock + Web Audio <code>DelayNode</code> trim lets every device adjust <code>+/-</code> speaker/Bluetooth latency independently without disturbing the party.</p>
-        </article>
-        <article class="card">
-          <h3>Flare Acoustic Engine™</h3>
-          <p class="subtitle">32 Hz–16 kHz parametric EQ, Bass Boost +, Spatial widening, and persistent −1 dBFS limiter backed by native Android hardware audio routing.</p>
-        </article>
-        <article class="card">
-          <h3>Zero-Telemetry Vault</h3>
-          <p class="subtitle">Offline FLAC/WAV/AAC/MP3 device scanning, playlists, lyrics, and portable JSON backups stay 100% locally in your app sandbox.</p>
-        </article>
       </div>
     </section>
 
     <section id="verify" class="section" aria-labelledby="verify-heading">
       <div class="card verify-box">
-        <h2 id="verify-heading">APK Signature Verification</h2>
-        <p class="subtitle">Every official release is signed with our persistent 4,096-bit RSA key (`SHA384withRSA`) so future releases upgrade seamlessly in place.</p>
+        <h2 id="verify-heading">Verify APK Signature</h2>
+        <p class="subtitle">Every release is signed with the same persistent 4,096-bit RSA key (<code>SHA384withRSA</code>) so updates install in place without losing local playlists or EQ presets.</p>
         <div class="copy-row">
-          <strong>Signer SHA-256 Digest:</strong>
+          <strong>Certificate SHA-256 Digest:</strong>
           <div>
             <button id="copy-sha-btn" type="button" class="btn btn-secondary btn-compact">Copy SHA-256</button>
             <span id="copy-sha-status" class="copy-status" aria-live="polite"></span>
@@ -128,11 +128,11 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Copyright © 2026 Horizon Flare India · support@horizonflare.in</span>
+      <span>Horizon Flare India · Copyright © 2026 · support@horizonflare.in</span>
       <div class="footer-links">
         <a href="https://github.com/Mithilesh7723/Veena/releases">Releases</a>
-        <a href="privacy.html">Privacy &amp; Copyright</a>
-        <a href="https://github.com/Mithilesh7723/Veena">Source Repository</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="https://github.com/Mithilesh7723/Veena">GitHub</a>
       </div>
     </div>
   </footer>
@@ -145,10 +145,10 @@
       copyBtn.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(digestEl.textContent.trim());
-          if (copyStatus) copyStatus.textContent = 'Copied!';
+          if (copyStatus) copyStatus.textContent = 'Copied';
           setTimeout(() => { if (copyStatus) copyStatus.textContent = ''; }, 2000);
         } catch {
-          if (copyStatus) copyStatus.textContent = 'Select digest to copy';
+          if (copyStatus) copyStatus.textContent = 'Select text to copy';
         }
       });
     }

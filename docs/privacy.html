@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Privacy Policy, Terms &amp; Copyright — VEENA</title>
-  <meta name="description" content="Official Privacy Policy, Android permission disclosures, copyright disclaimer, and legal terms for VEENA by Horizon Flare India.">
+  <title>Privacy Policy &amp; Terms — VEENA</title>
+  <meta name="description" content="VEENA privacy policy, Android permissions disclosure, and copyright notice by Horizon Flare India.">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="site.css">
 </head>
@@ -18,7 +18,7 @@
       <nav aria-label="Primary navigation">
         <ul class="nav-list">
           <li><a href="./">Download</a></li>
-          <li><a href="privacy.html" aria-current="page">Privacy Policy</a></li>
+          <li><a href="privacy.html" aria-current="page">Privacy</a></li>
           <li><a href="https://github.com/Mithilesh7723/Veena/releases">Releases</a></li>
           <li><a href="https://github.com/Mithilesh7723/Veena">GitHub</a></li>
         </ul>
@@ -29,47 +29,47 @@
   <main class="container section">
     <div class="legal-section">
       <div>
-        <p class="eyebrow">Horizon Flare India · Effective Dec 7, 2026</p>
-        <h1>Privacy Policy, Terms &amp; Copyright</h1>
-        <p class="subtitle">Official privacy disclosures, Android permission rationale, and copyright terms for VEENA.</p>
+        <p class="eyebrow">Horizon Flare India · Updated Dec 7, 2026</p>
+        <h1>Privacy Policy &amp; Terms</h1>
+        <p class="subtitle">What data VEENA keeps on your device, why each Android permission is requested, and copyright terms.</p>
       </div>
 
       <article class="legal-card">
-        <h2>1. Zero Telemetry &amp; Local-First Storage</h2>
-        <p>VEENA is engineered with strict privacy by design. We do not collect usage telemetry, run third-party advertising SDKs, deploy behavioral analytics beacons, or require user accounts.</p>
-        <p>Your listening history, liked tracks, custom playlists, cached offline files, and Flare Acoustic Engine™ equalizer curves live exclusively in your device sandbox (IndexedDB / localStorage) and are erased whenever you clear app data or uninstall the app.</p>
+        <h2>1. Local Data Only</h2>
+        <p>VEENA does not require an account and contains no analytics trackers or ad SDKs.</p>
+        <p>Playback history, favorites, custom playlists, offline cached audio, and Flare Acoustic Engine EQ settings remain inside your local app sandbox (IndexedDB / localStorage). Clearing app storage or uninstalling deletes everything unless you export a backup JSON manually.</p>
       </article>
 
       <article class="legal-card">
-        <h2>2. Android Permissions Explained</h2>
+        <h2>2. Android Permissions</h2>
         <div class="table-wrap">
           <table class="perms">
             <thead>
               <tr>
                 <th scope="col">Permission</th>
-                <th scope="col">Why VEENA Requests It</th>
+                <th scope="col">Purpose</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td><code>CAMERA</code></td>
-                <td>Used strictly when you open the Party Mode QR scanner to join a friend's LAN listening room. No camera frames leave your device.</td>
+                <td>Scans Party Mode QR codes to join a friend's room. Camera frames stay local and are never stored.</td>
               </tr>
               <tr>
                 <td><code>READ_MEDIA_AUDIO</code> / <code>READ_EXTERNAL_STORAGE</code></td>
-                <td>Scans music stored on your phone for <strong>On This Device</strong> playback.</td>
+                <td>Lists local audio files on your phone inside <strong>On This Device</strong>.</td>
               </tr>
               <tr>
-                <td><code>INTERNET</code> / <code>ACCESS_WIFI_STATE</code> / <code>CHANGE_WIFI_STATE</code></td>
-                <td>Streams online audio, artwork, and lyrics, and hosts/joins <strong>Veena Sync</strong> rooms on your local Wi-Fi or Hotspot (`0.0.0.0:8765`), while device audio loopback stays bound to `127.0.0.1:8767`.</td>
+                <td><code>INTERNET</code>, <code>ACCESS_WIFI_STATE</code>, <code>CHANGE_WIFI_STATE</code></td>
+                <td>Streams online tracks/lyrics and runs LAN Party Mode (<code>0.0.0.0:8765</code>) while keeping personal device files bound to <code>127.0.0.1:8767</code>.</td>
               </tr>
               <tr>
-                <td><code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code> &amp; <code>POST_NOTIFICATIONS</code></td>
-                <td>Powers uninterrupted background playback, lockscreen controls, and Obsidian Glass home-screen widgets.</td>
+                <td><code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code>, <code>POST_NOTIFICATIONS</code></td>
+                <td>Keeps audio playing in the background with lockscreen controls and homescreen widget state updates.</td>
               </tr>
               <tr>
-                <td><code>MODIFY_AUDIO_SETTINGS</code>, <code>WAKE_LOCK</code> &amp; <code>VIBRATE</code></td>
-                <td>Configures native Android hardware audio EQ effects, prevents clock sleep during Party Sync, and runs battery-aware haptics.</td>
+                <td><code>MODIFY_AUDIO_SETTINGS</code>, <code>WAKE_LOCK</code>, <code>VIBRATE</code></td>
+                <td>Controls native Android hardware EQ effects, keeps sync timers accurate during playback, and drives battery-aware haptics.</td>
               </tr>
             </tbody>
           </table>
@@ -77,26 +77,26 @@
       </article>
 
       <article class="legal-card">
-        <h2>3. Zero Content Hosting &amp; Ownership Disclaimer</h2>
+        <h2>3. Third-Party Media &amp; Copyright</h2>
         <blockquote class="disclaimer">
-          VEENA does not host, store, upload, distribute, modify, or claim ownership over any third-party music, albums, artwork, or streams accessed through the app. All tracks and visuals remain the exclusive property of their respective copyright holders.
+          VEENA does not host, upload, store, or claim ownership over any music, albums, lyrics, or artwork accessed from external services. All recordings and visuals belong to their respective copyright owners.
         </blockquote>
       </article>
 
       <article class="legal-card">
-        <h2>4. End-User Responsibility &amp; Contact</h2>
-        <p>VEENA operates strictly as a client playback tool for personal, non-commercial use. By using VEENA, you assume full responsibility for ensuring your access and playback of any media complies with all applicable laws.</p>
-        <p><strong>Proprietary Software:</strong> VEENA and Flare Acoustic Engine™ are intellectual property of Horizon Flare India (Copyright © 2026). Governed by the laws of India. Contact: <strong>support@horizonflare.in</strong>.</p>
+        <h2>4. Ownership &amp; Contact</h2>
+        <p>VEENA functions solely as a personal, non-commercial client player. End users are responsible for complying with local copyright laws and source terms.</p>
+        <p>VEENA and Flare Acoustic Engine™ are proprietary software of Horizon Flare India (Copyright © 2026, governed by the laws of India). Contact: <strong>support@horizonflare.in</strong>.</p>
       </article>
     </div>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Copyright © 2026 Horizon Flare India · support@horizonflare.in</span>
+      <span>Horizon Flare India · Copyright © 2026 · support@horizonflare.in</span>
       <div class="footer-links">
         <a href="./">Back to Download</a>
-        <a href="https://github.com/Mithilesh7723/Veena">GitHub Repository</a>
+        <a href="https://github.com/Mithilesh7723/Veena">GitHub</a>
       </div>
     </div>
   </footer>
