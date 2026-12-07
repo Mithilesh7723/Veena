@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VEENA — High-Fidelity Music Player &amp; Synced Party Audio</title>
+  <meta name="description" content="Download VEENA signed Android APK: Flare Acoustic Engine 6-band EQ, 24-bit playback telemetry, local audio vault, and sub-millisecond Veena Sync rooms.">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="assets/icon-512.png" alt="" width="34" height="34">
+        <span>VEENA</span>
+      </a>
+      <nav aria-label="Primary navigation">
+        <ul class="nav-list">
+          <li><a href="./" aria-current="page">Download</a></li>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#verify">Verify APK</a></li>
+          <li><a href="privacy.html">Privacy Policy</a></li>
+          <li><a href="https://github.com/Mithilesh7723/Veena">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" aria-labelledby="hero-title">
+      <img
+        class="hero-icon"
+        src="assets/icon-512.png"
+        alt="VEENA app icon"
+        width="112"
+        height="112"
+        fetchpriority="high"
+      >
+      <p class="eyebrow">Horizon Flare India</p>
+      <h1 id="hero-title">Sound beyond the soul.</h1>
+      <p class="subtitle">
+        Obsidian-glass high-fidelity audio player with the Flare Acoustic Engine™ 6-band DSP equalizer, local device audio vault, and sample-accurate Veena Sync multi-phone playback.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/latest">
+          Download Android APK (v1.0.0)
+        </a>
+        <a class="btn btn-secondary" href="privacy.html">
+          Privacy &amp; Legal Notice
+        </a>
+      </div>
+      <div class="meta-pills">
+        <span class="pill pill-emerald">Signed v1/v2/v3 APK · 3.7 MB</span>
+        <span class="pill">Android 6.0+ (API 23–35)</span>
+        <span class="pill">Zero Telemetry &amp; Zero Ads</span>
+      </div>
+    </section>
+
+    <section id="features" class="section" aria-labelledby="features-heading">
+      <h2 id="features-heading">Visual Showcase</h2>
+      <div class="shot-grid">
+        <figure class="shot">
+          <img src="screenshots/fullscreen-player.png" alt="VEENA Fullscreen Now Playing turntable UI" width="540" height="1140" loading="lazy">
+          <figcaption>
+            <strong>Fullscreen Player</strong>
+            3D Vinyl flip, lossless format badges &amp; switchable scrubber styles.
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="screenshots/graphic-equalizer.png" alt="Flare Acoustic Engine 6-band equalizer" width="540" height="1140" loading="lazy">
+          <figcaption>
+            <strong>Flare Acoustic Engine™</strong>
+            6-band EQ, Bass Boost +, Spatial soundstage &amp; −1 dBFS peak limiter.
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="screenshots/veena-sync.png" alt="Veena Sync multi-device room UI" width="540" height="1140" loading="lazy">
+          <figcaption>
+            <strong>Veena Sync</strong>
+            QR &amp; PIN LAN party rooms with per-device DelayNode V-Lock trim.
+          </figcaption>
+        </figure>
+        <figure class="shot wide">
+          <img src="screenshots/homescreen-widget.png" alt="VEENA Obsidian Glass Android homescreen widget" width="960" height="540" loading="lazy">
+          <figcaption>
+            <strong>Obsidian Glass Widgets</strong>
+            4×2 and 2×2 homescreen widgets with live artwork &amp; instant controls.
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="arch-heading">
+      <h2 id="arch-heading">Core Capabilities</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Sample-Accurate Party Sync</h3>
+          <p class="subtitle">Authoritative room clock + Web Audio <code>DelayNode</code> trim lets every device adjust <code>+/-</code> speaker/Bluetooth latency independently without disturbing the party.</p>
+        </article>
+        <article class="card">
+          <h3>Flare Acoustic Engine™</h3>
+          <p class="subtitle">32 Hz–16 kHz parametric EQ, Bass Boost +, Spatial widening, and persistent −1 dBFS limiter backed by native Android hardware audio routing.</p>
+        </article>
+        <article class="card">
+          <h3>Zero-Telemetry Vault</h3>
+          <p class="subtitle">Offline FLAC/WAV/AAC/MP3 device scanning, playlists, lyrics, and portable JSON backups stay 100% locally in your app sandbox.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="verify" class="section" aria-labelledby="verify-heading">
+      <div class="card verify-box">
+        <h2 id="verify-heading">APK Signature Verification</h2>
+        <p class="subtitle">Every official release is signed with our persistent 4,096-bit RSA key (`SHA384withRSA`) so future releases upgrade seamlessly in place.</p>
+        <div class="copy-row">
+          <strong>Signer SHA-256 Digest:</strong>
+          <div>
+            <button id="copy-sha-btn" type="button" class="btn btn-secondary btn-compact">Copy SHA-256</button>
+            <span id="copy-sha-status" class="copy-status" aria-live="polite"></span>
+          </div>
+        </div>
+        <pre role="region" aria-label="Signing certificate SHA-256 digest" tabindex="0"><code id="sha-digest">1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe</code></pre>
+        <pre role="region" aria-label="apksigner verification command" tabindex="0"><code>apksigner verify --verbose --print-certs Veena-v1.0.0-release.apk</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Copyright © 2026 Horizon Flare India · support@horizonflare.in</span>
+      <div class="footer-links">
+        <a href="https://github.com/Mithilesh7723/Veena/releases">Releases</a>
+        <a href="privacy.html">Privacy &amp; Copyright</a>
+        <a href="https://github.com/Mithilesh7723/Veena">Source Repository</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const copyBtn = document.getElementById('copy-sha-btn');
+    const copyStatus = document.getElementById('copy-sha-status');
+    const digestEl = document.getElementById('sha-digest');
+    if (copyBtn && digestEl) {
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(digestEl.textContent.trim());
+          if (copyStatus) copyStatus.textContent = 'Copied!';
+          setTimeout(() => { if (copyStatus) copyStatus.textContent = ''; }, 2000);
+        } catch {
+          if (copyStatus) copyStatus.textContent = 'Select digest to copy';
+        }
+      });
+    }
+  </script>
+</body>
+</html>
