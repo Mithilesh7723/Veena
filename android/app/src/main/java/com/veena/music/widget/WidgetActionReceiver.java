@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.util.Log;
 
+import com.veena.music.MainActivity;
 import com.veena.music.MediaNotificationPlugin;
 
 public class WidgetActionReceiver extends BroadcastReceiver {
@@ -36,16 +37,39 @@ public class WidgetActionReceiver extends BroadcastReceiver {
             String mediaAction = newPlayingState ? "play" : "pause";
             String broadcastAction = newPlayingState ? MediaNotificationPlugin.ACTION_PLAY : MediaNotificationPlugin.ACTION_PAUSE;
 
-            MediaNotificationPlugin.dispatchMediaAction(mediaAction);
-            context.sendBroadcast(new Intent(broadcastAction).setPackage(context.getPackageName()));
+            if (MediaNotificationPlugin.hasPluginInstance()) {
+                MediaNotificationPlugin.dispatchMediaAction(mediaAction);
+            } else {
+                launchActivityWithAction(context, mediaAction);
+                context.sendBroadcast(new Intent(broadcastAction).setPackage(context.getPackageName()));
+            }
 
         } else if (ACTION_NEXT.equals(action)) {
-            MediaNotificationPlugin.dispatchMediaAction("next");
-            context.sendBroadcast(new Intent(MediaNotificationPlugin.ACTION_NEXT).setPackage(context.getPackageName()));
+            if (MediaNotificationPlugin.hasPluginInstance()) {
+                MediaNotificationPlugin.dispatchMediaAction("next");
+            } else {
+                launchActivityWithAction(context, "next");
+                context.sendBroadcast(new Intent(MediaNotificationPlugin.ACTION_NEXT).setPackage(context.getPackageName()));
+            }
 
         } else if (ACTION_PREV.equals(action)) {
-            MediaNotificationPlugin.dispatchMediaAction("prev");
-            context.sendBroadcast(new Intent(MediaNotificationPlugin.ACTION_PREV).setPackage(context.getPackageName()));
+            if (MediaNotificationPlugin.hasPluginInstance()) {
+                MediaNotificationPlugin.dispatchMediaAction("prev");
+            } else {
+                launchActivityWithAction(context, "prev");
+                context.sendBroadcast(new Intent(MediaNotificationPlugin.ACTION_PREV).setPackage(context.getPackageName()));
+            }
+        }
+    }
+
+    private void launchActivityWithAction(Context context, String widgetAction) {
+        try {
+            Intent launchIntent = new Intent(context, MainActivity.class);
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            launchIntent.putExtra("widget_action", widgetAction);
+            context.startActivity(launchIntent);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not launch MainActivity for cold widget action: " + e.getMessage());
         }
     }
 }

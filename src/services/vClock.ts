@@ -13,9 +13,13 @@ export interface VClockSample {
 export interface VClockStats {
   offsetMs: number;
   driftPpm: number;
+  olsSkewPpm: number;
   rttMs: number;
+  minRttMs: number;
+  jitterMs: number;
   confidence: number; // 0 to 1
   sampleCount: number;
+  rejectedOutliers: number;
 }
 
 export class VClock {
@@ -35,8 +39,14 @@ export class VClock {
   private q11 = 1e-8;  // Drift change variance
 
   private _lastRtt = 0;
+  private _minRtt = Infinity;
+  private _jitterMs = 0;
+  private _olsSkewPpm = 0;
   private _sampleCount = 0;
+  private _rejectedOutliers = 0;
+  private _needsRecalibration = false;
   private _recentSamples: { offset: number; rtt: number; time: number }[] = [];
+  private _cleanWindow: { offset: number; rtt: number; time: number }[] = [];
 
   constructor() {
     this.reset();
@@ -54,8 +64,20 @@ export class VClock {
     this.p10 = 0.0;
     this.p11 = 1e-4;
     this._lastRtt = 0;
+    this._minRtt = Infinity;
+    this._jitterMs = 0;
+    this._olsSkewPpm = 0;
     this._sampleCount = 0;
+    this._rejectedOutliers = 0;
+    this._needsRecalibration = false;
     this._recentSamples = [];
+    this._cleanWindow = [];
+  }
+
+  public consumeRecalibrationNeeded(): boolean {
+    const val = this._needsRecalibration;
+    this._needsRecalibration = false;
+    return val;
   }
 
   /**
@@ -63,6 +85,9 @@ export class VClock {
    * Completely immune to OS wall-clock time shifts or DST adjustments.
    */
   public monotonicNow(): number {
+    if (typeof performance !== 'undefined' && typeof performance.timeOrigin === 'number' && performance.timeOrigin > 0) {
+      return performance.timeOrigin + performance.now();
+    }
     return Date.now();
   }
 
@@ -104,12 +129,49 @@ export class VClock {
     const measuredOffset = ((t1 - t0) + (t2 - t3)) / 2;
 
     this._lastRtt = rtt;
+
+    // IEEE 1588-style rolling min-RTT outlier rejection after warm-up:
+    // Discard/defer Wi-Fi spike pings > 2.0x rolling min RTT so asymmetric queuing delay
+    // doesn't corrupt offset or crystal drift, unless 4 consecutive high-RTT pings show
+    // a genuine baseline latency shift.
+    if (this._recentSamples.length >= 4) {
+      let rollingMinRtt = Infinity;
+      for (let i = 0; i < this._recentSamples.length; i++) {
+        if (this._recentSamples[i].rtt < rollingMinRtt) {
+          rollingMinRtt = this._recentSamples[i].rtt;
+        }
+      }
+      if (rtt > Math.max(30, rollingMinRtt * 2.0)) {
+        this._rejectedOutliers++;
+        if (this._rejectedOutliers < 4) {
+          return;
+        }
+        // Baseline shifted persistently — reset rolling min window and accept sample
+        this._recentSamples = [];
+        this._rejectedOutliers = 0;
+      } else {
+        this._rejectedOutliers = 0;
+      }
+    }
+
     this._sampleCount++;
 
-    // Track in rolling window of recent samples (up to 30)
+    // Track in rolling window of recent clean samples (up to 30) & OLS clock-skew window (up to 48)
     this._recentSamples.push({ offset: measuredOffset, rtt, time: t3 });
     if (this._recentSamples.length > 30) {
       this._recentSamples.shift();
+    }
+    this._cleanWindow.push({ offset: measuredOffset, rtt, time: t3 });
+    if (this._cleanWindow.length > 48) {
+      this._cleanWindow.shift();
+    }
+    if (rtt < this._minRtt) this._minRtt = rtt;
+
+    // Update rolling RTT jitter (stddev over clean recent samples)
+    if (this._recentSamples.length >= 2) {
+      const meanRtt = this._recentSamples.reduce((s, x) => s + x.rtt, 0) / this._recentSamples.length;
+      const varRtt = this._recentSamples.reduce((s, x) => s + (x.rtt - meanRtt) ** 2, 0) / this._recentSamples.length;
+      this._jitterMs = Math.sqrt(varRtt);
     }
 
     // Dynamic measurement noise R proportional to RTT^2
@@ -117,6 +179,43 @@ export class VClock {
     const r = Math.max(0.25, Math.pow(rtt / 2, 1.8));
 
     this._kalmanUpdate(measuredOffset, r, t3);
+    this._updateOlsSkewCrossCheck();
+  }
+
+  /**
+   * Sliding-window min-RTT OLS linear regression to validate crystal oscillator skew (ppm)
+   * without router queue bloat distorting slope.
+   */
+  private _updateOlsSkewCrossCheck(): void {
+    if (this._cleanWindow.length < 8) return;
+    const sorted = [...this._cleanWindow].sort((a, b) => a.rtt - b.rtt);
+    const keepCount = Math.max(6, Math.floor(sorted.length * 0.6));
+    const lowRttPts = sorted.slice(0, keepCount).sort((a, b) => a.time - b.time);
+    const spanMs = lowRttPts[lowRttPts.length - 1].time - lowRttPts[0].time;
+    if (spanMs < 6000) return;
+
+    const n = lowRttPts.length;
+    const tBase = lowRttPts[0].time;
+    let sumT = 0;
+    let sumO = 0;
+    for (let i = 0; i < n; i++) {
+      sumT += lowRttPts[i].time - tBase;
+      sumO += lowRttPts[i].offset;
+    }
+    const meanT = sumT / n;
+    const meanO = sumO / n;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < n; i++) {
+      const dt = (lowRttPts[i].time - tBase) - meanT;
+      num += dt * (lowRttPts[i].offset - meanO);
+      den += dt * dt;
+    }
+    if (den <= 1e-3) return;
+    const olsSlope = Math.max(-5e-4, Math.min(5e-4, num / den));
+    this._olsSkewPpm = Math.round(olsSlope * 1e6 * 10) / 10;
+    // Gently cross-stabilize Kalman driftEst using low-RTT OLS regression
+    this.driftEst = Math.max(-5e-4, Math.min(5e-4, this.driftEst * 0.8 + olsSlope * 0.2));
   }
 
   /**
@@ -146,28 +245,58 @@ export class VClock {
    * 1-Dimensional Kalman filter update step.
    */
   private _kalmanUpdate(measurement: number, measurementNoise: number, measurementTime: number): void {
+    // Initialize offset cleanly on sample #1 instead of letting initial error torque driftEst
+    if (this._sampleCount <= 1 || this.lastUpdateTime === 0) {
+      this.offsetEst = measurement;
+      this.driftEst = 0;
+      this.lastUpdateTime = measurementTime;
+      this.p00 = Math.max(1, measurementNoise);
+      this.p01 = 0;
+      this.p10 = 0;
+      this.p11 = 1e-6;
+      return;
+    }
+
     const dt = Math.max(0, measurementTime - this.lastUpdateTime);
+
+    // Detect OS deep sleep / monotonic stall jump (>10s gap or sudden clean step >250ms)
+    if (dt > 10_000) {
+      this._needsRecalibration = true;
+    }
 
     // 1. Predict state and covariance forward
     const predOffset = this.offsetEst + this.driftEst * dt;
     const predDrift = this.driftEst;
+
+    // 2. Innovation (measurement residual)
+    const innovation = measurement - predOffset;
+
+    if (dt > 10_000 || (Math.abs(innovation) > 250 && measurementNoise < 1600)) {
+      this.offsetEst = measurement;
+      this.driftEst = 0;
+      this.lastUpdateTime = measurementTime;
+      this.p00 = Math.max(4, measurementNoise);
+      this.p01 = 0;
+      this.p10 = 0;
+      this.p11 = 1e-6;
+      return;
+    }
 
     const p00_pred = this.p00 + dt * (this.p10 + this.p01) + dt * dt * this.p11 + this.q00;
     const p01_pred = this.p01 + dt * this.p11;
     const p10_pred = this.p10 + dt * this.p11;
     const p11_pred = this.p11 + this.q11;
 
-    // 2. Innovation (measurement residual)
-    const innovation = measurement - predOffset;
     const s = p00_pred + measurementNoise; // Innovation covariance
 
     // 3. Kalman Gain
     const k0 = p00_pred / s;
     const k1 = p10_pred / s;
 
-    // 4. Update state estimate
+    // 4. Update state estimate + clamp drift to physical crystal bounds (±500 ppm)
     this.offsetEst = predOffset + k0 * innovation;
-    this.driftEst = predDrift + k1 * innovation;
+    const rawDrift = predDrift + k1 * innovation;
+    this.driftEst = Math.max(-5e-4, Math.min(5e-4, rawDrift));
     this.lastUpdateTime = measurementTime;
 
     // 5. Update covariance matrix
@@ -188,9 +317,13 @@ export class VClock {
     return {
       offsetMs: this.offsetEst,
       driftPpm: Math.round(driftPpm * 10) / 10,
+      olsSkewPpm: this._olsSkewPpm,
       rttMs: Math.round(this._lastRtt * 10) / 10,
+      minRttMs: Number.isFinite(this._minRtt) ? Math.round(this._minRtt * 10) / 10 : Math.round(this._lastRtt * 10) / 10,
+      jitterMs: Math.round(this._jitterMs * 10) / 10,
       confidence: Math.round(confidence * 100) / 100,
       sampleCount: this._sampleCount,
+      rejectedOutliers: this._rejectedOutliers,
     };
   }
 

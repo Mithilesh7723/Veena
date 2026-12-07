@@ -10,10 +10,12 @@ import { localMusicService, type LocalScanResult } from '@/services/localMusicSe
 import { hapticSelection, hapticMedium, hapticSuccess, hapticImpact } from '@/services/haptics';
 import { registerBackHandler } from '@/services/backHandler';
 import { CachedImage } from './ui/CachedImage';
+import MarqueeText from './ui/MarqueeText';
 
 interface LocalMusicViewProps {
   onBack: () => void;
   onPlayTracks: (tracks: Track[], title: string) => void;
+  currentTrackId?: string;
   className?: string;
 }
 
@@ -26,35 +28,19 @@ function LocalTrackArtwork({
   src?: string;
   title: string;
 }) {
-  const [imgLoaded, setImgLoaded] = useState(false);
-  const [imgError, setImgError] = useState(false);
-
   return (
-    <div className="w-11 h-11 rounded-xl bg-white/[0.05] border border-white/10 overflow-hidden flex-shrink-0 relative shadow-sm flex items-center justify-center select-none">
-      {/* Clean monochrome Apple Music fallback */}
-      <div className="absolute inset-0 flex items-center justify-center bg-white/[0.04]">
-        <Music2 size={18} className="text-white/35" />
-      </div>
-
-      {/* Actual Album Artwork if available */}
-      {src && !imgError && (
-        <img
-          src={src}
-          alt={title}
-          loading="lazy"
-          onLoad={() => setImgLoaded(true)}
-          onError={() => setImgError(true)}
-          className={cn(
-            'absolute inset-0 w-full h-full object-cover transition-opacity duration-200',
-            imgLoaded ? 'opacity-100' : 'opacity-0'
-          )}
-        />
-      )}
+    <div className="w-11 h-11 rounded-xl bg-[#09090D] border border-white/10 overflow-hidden flex-shrink-0 relative shadow-sm flex items-center justify-center select-none">
+      <CachedImage
+        src={src}
+        alt={title}
+        fallbackIconSize={16}
+        className="w-full h-full object-cover"
+      />
     </div>
   );
 }
 
-export default function LocalMusicView({ onBack, onPlayTracks, className }: LocalMusicViewProps) {
+export default function LocalMusicView({ onBack, onPlayTracks, currentTrackId, className }: LocalMusicViewProps) {
   const [tracks, setTracks] = useState<Track[]>(() => localMusicService.getCachedTracks());
   const [isScanning, setIsScanning] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
@@ -64,13 +50,19 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
   const [showSortMenu, setShowSortMenu] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [includeAllAudio, setIncludeAllAudio] = useState(false);
+
   // Register Android back gesture
   useEffect(() => {
     return registerBackHandler(() => {
+      if (showSortMenu) {
+        setShowSortMenu(false);
+        return true;
+      }
       onBack();
       return true;
     });
-  }, [onBack]);
+  }, [onBack, showSortMenu]);
 
   // Initial load: fetch cached immediately, then trigger auto-scan if empty
   useEffect(() => {
@@ -82,11 +74,12 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
     }
   }, []);
 
-  const handleScan = async () => {
+  const handleScan = async (overrideIncludeAll?: boolean) => {
     setIsScanning(true);
     hapticMedium();
     try {
-      const result: LocalScanResult = await localMusicService.scanDevice();
+      const nextIncludeAll = overrideIncludeAll ?? includeAllAudio;
+      const result: LocalScanResult = await localMusicService.scanDevice(nextIncludeAll);
       setPermissionDenied(result.permissionDenied);
       if (!result.permissionDenied) {
         setTracks(result.tracks);
@@ -103,11 +96,10 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
 
   const handleRequestPermission = async () => {
     hapticImpact('medium');
-    await localMusicService.requestPermissions();
-    // Rescan after requesting permission
-    setTimeout(() => {
-      handleScan();
-    }, 500);
+    const granted = await localMusicService.requestPermissions();
+    if (granted) {
+      await handleScan();
+    }
   };
 
   const handleWebFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -200,11 +192,11 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
           >
             <ArrowLeft size={18} />
           </button>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-white font-extrabold text-xl tracking-tight">On This Device</h1>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-white font-extrabold text-lg sm:text-xl tracking-tight truncate">On This Device</h1>
               {stats.flacCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold tracking-wider uppercase bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#D4AF37]">
+                <span className="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold tracking-wider uppercase bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#D4AF37] whitespace-nowrap flex-shrink-0">
                   {stats.flacCount} Hi-Res
                 </span>
               )}
@@ -215,20 +207,44 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
           </div>
         </div>
 
-        {/* Rescan Button */}
-        <button
-          onClick={handleScan}
-          disabled={isScanning}
-          className={cn(
-            'px-3.5 py-1.5 rounded-full flex items-center gap-1.5 text-xs font-semibold border transition-all active:scale-95',
-            isScanning
-              ? 'bg-white/10 border-white/15 text-white/50 cursor-not-allowed'
-              : 'bg-white/[0.08] hover:bg-white/[0.15] border-white/20 text-white hover:border-white/40 shadow-sm'
-          )}
-        >
-          <RefreshCw size={13} className={cn(isScanning && 'animate-spin text-[#FA2D48]')} />
-          <span>{isScanning ? 'Scanning...' : 'Rescan'}</span>
-        </button>
+        {/* Header Actions */}
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+          <button
+            onClick={() => {
+              const next = !includeAllAudio;
+              setIncludeAllAudio(next);
+              handleScan(next);
+            }}
+            className={cn(
+              'px-2.5 py-1.5 rounded-full text-[11px] font-semibold border transition-all active:scale-95 whitespace-nowrap',
+              includeAllAudio
+                ? 'bg-[#FA2D48]/15 border-[#FA2D48]/40 text-[#FA2D48]'
+                : 'bg-white/[0.06] border-white/15 text-white/60 hover:text-white'
+            )}
+            title="Toggle call/voice recordings & short clips (<20s)"
+          >
+            {includeAllAudio ? 'All Audio' : 'Music Only'}
+          </button>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="hidden sm:inline-flex px-3 py-1.5 rounded-full text-xs font-semibold bg-white/[0.08] hover:bg-white/[0.15] border border-white/20 text-white active:scale-95 whitespace-nowrap"
+          >
+            + Add Files
+          </button>
+          <button
+            onClick={() => handleScan()}
+            disabled={isScanning}
+            className={cn(
+              'px-3 sm:px-3.5 py-1.5 rounded-full flex items-center gap-1.5 text-xs font-semibold border transition-all active:scale-95 whitespace-nowrap',
+              isScanning
+                ? 'bg-white/10 border-white/15 text-white/50 cursor-not-allowed'
+                : 'bg-white/[0.08] hover:bg-white/[0.15] border-white/20 text-white hover:border-white/40 shadow-sm'
+            )}
+          >
+            <RefreshCw size={13} className={cn(isScanning && 'animate-spin text-[#FA2D48]')} />
+            <span>{isScanning ? 'Scanning...' : 'Rescan'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Permission Denied Banner */}
@@ -315,7 +331,9 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
 
           {/* Sort Dropdown */}
           {showSortMenu && (
-            <div className="absolute right-0 top-12 w-44 bg-black/90 backdrop-blur-2xl border border-white/20 rounded-2xl p-2 shadow-2xl z-50 space-y-1">
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setShowSortMenu(false)} />
+              <div className="absolute right-0 top-12 w-44 veena-liquid-sheet veena-sheet-in rounded-2xl p-2 shadow-2xl z-50 space-y-1">
               {(['title', 'artist', 'dateAdded', 'duration', 'size'] as SortField[]).map((f) => (
                 <button
                   key={f}
@@ -344,14 +362,15 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
                   )}
                 </button>
               ))}
-            </div>
+              </div>
+            </>
           )}
         </div>
       </div>
       </div>
 
       {/* Tracks List (multi-column grid on foldables/tablets/desktop & short-landscape) */}
-      <div className="flex-1 overflow-y-auto space-y-1.5 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-2.5 md:auto-rows-max short-land:space-y-0 short-land:grid short-land:grid-cols-2 short-land:gap-2 short-land:auto-rows-max pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
+      <div className="flex-1 overflow-y-auto space-y-1.5 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-2.5 md:auto-rows-max short-land:space-y-0 short-land:grid short-land:grid-cols-2 short-land:gap-2 short-land:auto-rows-max pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
         {tracks.length === 0 ? (
           <div className="col-span-full flex flex-col items-center justify-center h-64 gap-3 text-center px-4">
             <div className="w-16 h-16 rounded-full bg-white/[0.05] border border-white/10 flex items-center justify-center text-white/30">
@@ -363,7 +382,7 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
             </p>
             <div className="flex items-center gap-2 mt-2">
               <button
-                onClick={handleScan}
+                onClick={() => handleScan()}
                 disabled={isScanning}
                 className="px-4 py-2 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-white text-xs font-bold active:scale-95 shadow-md flex items-center gap-1.5"
               >
@@ -402,9 +421,14 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
               <div
                 key={tr.id}
                 onClick={() => handleTrackClick(idx)}
-                className="bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/[0.12] border border-white/5 rounded-2xl p-2.5 flex items-center justify-between cursor-pointer transition-all group"
+                className={cn(
+                  'border rounded-2xl p-2.5 flex items-center justify-between cursor-pointer transition-all group',
+                  currentTrackId === tr.id
+                    ? 'bg-[#FA2D48]/10 border-[#FA2D48]/35'
+                    : 'bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/[0.12] border-white/5'
+                )}
               >
-                <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
                   <span className="text-xs font-mono text-white/30 w-5 text-center flex-shrink-0">
                     {idx + 1}
                   </span>
@@ -416,19 +440,22 @@ export default function LocalMusicView({ onBack, onPlayTracks, className }: Loca
                   />
 
                   {/* Title & Artist */}
-                  <div className="min-w-0">
-                    <p className="text-white font-semibold text-xs truncate group-hover:text-white transition-colors">
-                      {tr.title}
-                    </p>
-                    <div className="flex items-center gap-2 text-[11px] text-white/40 truncate">
-                      <span className="truncate">{tr.artist}</span>
-                      {tr.album && tr.album !== 'Local Storage' && (
-                        <>
-                          <span>·</span>
-                          <span className="truncate text-white/30">{tr.album}</span>
-                        </>
+                  <div className="min-w-0 flex-1">
+                    <MarqueeText
+                      as="p"
+                      text={tr.title}
+                      active={currentTrackId === tr.id}
+                      className={cn(
+                        'font-semibold text-xs transition-colors',
+                        currentTrackId === tr.id ? 'text-[#FA2D48]' : 'text-white'
                       )}
-                    </div>
+                    />
+                    <MarqueeText
+                      as="p"
+                      text={tr.album && tr.album !== 'Local Storage' ? `${tr.artist} · ${tr.album}` : tr.artist}
+                      active={currentTrackId === tr.id}
+                      className="text-[11px] text-white/40"
+                    />
                   </div>
                 </div>
 

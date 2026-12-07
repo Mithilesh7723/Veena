@@ -4,6 +4,7 @@
 // =========================================================
 
 import type { Track, Playlist, AetheriaLibrary, AetheriaSettings, PersonaVector, ListeningSession } from '@/types/music';
+import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 
 const DB_NAME = 'veena_db';
 const DB_VERSION = 1;
@@ -32,10 +33,12 @@ type ProgressCallback = (p: DownloadProgress) => void;
 // ---- DB Init ---------------------------------------------------------------
 
 let _db: IDBDatabase | null = null;
+let _dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
   if (_db) return Promise.resolve(_db);
-  return new Promise((resolve, reject) => {
+  if (_dbPromise) return _dbPromise;
+  _dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -45,13 +48,33 @@ function openDb(): Promise<IDBDatabase> {
         }
       }
     };
-    req.onsuccess = () => { _db = req.result; resolve(_db); };
-    req.onerror = () => reject(req.error);
+    req.onblocked = () => {
+      _dbPromise = null;
+      reject(new Error('IndexedDB open blocked'));
+    };
+    req.onsuccess = () => {
+      _db = req.result;
+      _db.onclose = () => { _db = null; _dbPromise = null; };
+      _db.onversionchange = () => {
+        try { _db?.close(); } catch {}
+        _db = null;
+        _dbPromise = null;
+      };
+      resolve(_db);
+    };
+    req.onerror = () => {
+      _dbPromise = null;
+      reject(req.error);
+    };
   });
+  return _dbPromise;
 }
 
 function tx(storeName: string, mode: IDBTransactionMode = 'readonly') {
-  return openDb().then(db => db.transaction(storeName, mode).objectStore(storeName));
+  return openDb().then(db => {
+    const transaction = db.transaction(storeName, mode);
+    return transaction.objectStore(storeName);
+  });
 }
 
 function idbGet<T>(store: string, key: string): Promise<T | undefined> {
@@ -109,64 +132,115 @@ function notifyDownloads() {
   });
 }
 
+const inFlightDownloads = new Map<string, Promise<void>>();
+const inFlightControllers = new Map<string, AbortController>();
+
+export function cancelDownload(trackId: string): void {
+  const ac = inFlightControllers.get(trackId);
+  if (ac) {
+    try { ac.abort(); } catch {}
+  }
+}
+
 export async function downloadTrack(
   track: Track,
   onProgress?: ProgressCallback
 ): Promise<void> {
-  if (!track.streamUrl) throw new Error('No stream URL');
+  const existing = inFlightDownloads.get(track.id);
+  if (existing) return existing;
 
-  activeDownloadsMap.set(track.id, {
-    trackId: track.id,
-    trackTitle: track.title,
-    loaded: 0,
-    total: 0,
-    percent: 0,
-    done: false,
-  });
-  notifyDownloads();
+  const job = (async () => {
+    if (!track.streamUrl) throw new Error('No stream URL');
 
-  try {
-    const response = await fetch(track.streamUrl);
-    if (!response.ok) throw new Error('Fetch failed: ' + response.status);
-
-    const total = Number(response.headers.get('content-length') ?? 0);
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error('Stream unavailable');
-
-    const chunks: Uint8Array[] = [];
-    let loaded = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.length;
-      const percent = total ? Math.min(99, Math.round((loaded / total) * 100)) : Math.min(99, Math.round((loaded / (4 * 1024 * 1024)) * 100));
-      const prog: DownloadProgress = {
-        trackId: track.id,
-        trackTitle: track.title,
-        loaded,
-        total,
-        percent,
-        done: false,
-      };
-      activeDownloadsMap.set(track.id, prog);
-      notifyDownloads();
-      onProgress?.(prog);
-    }
-
-    const blob = new Blob(chunks, { type: 'audio/mpeg' });
-    const objectUrl = URL.createObjectURL(blob);
-
-    // Store the blob reference and metadata
-    await idbPut(STORES.TRACKS, { ...track, offlineBlob: objectUrl, downloadedAt: Date.now() });
-    await idbPut(STORES.BLOBS, { id: track.id, blob, downloadedAt: Date.now() });
-
-    onProgress?.({ trackId: track.id, trackTitle: track.title, loaded, total, percent: 100, done: true });
-  } finally {
-    activeDownloadsMap.delete(track.id);
+    activeDownloadsMap.set(track.id, {
+      trackId: track.id,
+      trackTitle: track.title,
+      loaded: 0,
+      total: 0,
+      percent: 0,
+      done: false,
+    });
     notifyDownloads();
-  }
+
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    if (ac) inFlightControllers.set(track.id, ac);
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    const armTimeout = () => {
+      if (!ac) return;
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => ac.abort(), 30000);
+    };
+    armTimeout();
+
+    try {
+      const response = await fetch(track.streamUrl, { signal: ac?.signal });
+      if (!response.ok) throw new Error('Fetch failed: ' + response.status);
+
+      const contentType = response.headers.get('content-type') || 'audio/mp4';
+      const total = Number(response.headers.get('content-length') ?? 0);
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('Stream unavailable');
+
+      const chunks: Uint8Array[] = [];
+      let loaded = 0;
+
+      while (true) {
+        armTimeout();
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.length;
+        const percent = total ? Math.min(99, Math.round((loaded / total) * 100)) : Math.min(99, Math.round((loaded / (4 * 1024 * 1024)) * 100));
+        const prog: DownloadProgress = {
+          trackId: track.id,
+          trackTitle: track.title,
+          loaded,
+          total,
+          percent,
+          done: false,
+        };
+        activeDownloadsMap.set(track.id, prog);
+        notifyDownloads();
+        onProgress?.(prog);
+      }
+
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+
+      const blob = new Blob(chunks, { type: contentType });
+      const objectUrl = URL.createObjectURL(blob);
+      setOfflineBlobCache(track.id, objectUrl);
+
+      // Atomic multi-store transaction (do not store ephemeral session blob URL in persistent metadata)
+      const db = await openDb();
+      await new Promise<void>((resolve, reject) => {
+        const t = db.transaction([STORES.TRACKS, STORES.BLOBS], 'readwrite');
+        const now = Date.now();
+        const { offlineBlob: _omit, ...cleanTrack } = track as Track & { offlineBlob?: string };
+        t.objectStore(STORES.TRACKS).put({ ...cleanTrack, downloadedAt: now });
+        t.objectStore(STORES.BLOBS).put({ id: track.id, blob, downloadedAt: now });
+        t.oncomplete = () => {
+          invalidateOfflineIndexCache();
+          resolve();
+        };
+        t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error);
+      });
+
+      onProgress?.({ trackId: track.id, trackTitle: track.title, loaded, total, percent: 100, done: true });
+    } finally {
+      if (stallTimer) clearTimeout(stallTimer);
+      inFlightControllers.delete(track.id);
+      activeDownloadsMap.delete(track.id);
+      notifyDownloads();
+      inFlightDownloads.delete(track.id);
+    }
+  })();
+
+  inFlightDownloads.set(track.id, job);
+  return job;
 }
 
 export async function downloadPlaylist(
@@ -174,14 +248,14 @@ export async function downloadPlaylist(
   onProgress?: (trackProgress: DownloadProgress, overall: number) => void
 ): Promise<void> {
   let done = 0;
+  let failed = 0;
   for (const track of playlist.tracks) {
     await downloadTrack(track, (p) => {
-      onProgress?.(p, Math.round((done + p.percent / 100) / playlist.tracks.length * 100));
-    }).catch(() => {});
+      onProgress?.(p, Math.round((done + p.percent / 100) / Math.max(1, playlist.tracks.length) * 100));
+    }).catch(() => { failed++; });
     done++;
   }
-  // Mark playlist as offline-ready
-  await savePlaylist({ ...playlist, isOfflineReady: true });
+  await savePlaylist({ ...playlist, isOfflineReady: failed === 0 && playlist.tracks.length > 0 });
 }
 
 export async function isTrackDownloaded(trackId: string): Promise<boolean> {
@@ -193,13 +267,96 @@ export async function getOfflineTrack(trackId: string): Promise<Track | undefine
   return idbGet<Track>(STORES.TRACKS, trackId);
 }
 
-export async function getAllOfflineTracks(): Promise<Track[]> {
-  return idbGetAll<Track>(STORES.TRACKS);
+const MAX_OFFLINE_BLOB_URLS = 40;
+const offlineBlobUrlCache = new Map<string, string>();
+let knownOfflineCount: number | null = null;
+let knownOfflineIds: Set<string> | null = null;
+
+function setOfflineBlobCache(trackId: string, objectUrl: string): void {
+  const prev = offlineBlobUrlCache.get(trackId);
+  if (prev && prev !== objectUrl) {
+    setTimeout(() => { try { URL.revokeObjectURL(prev); } catch {} }, 4000);
+  }
+  offlineBlobUrlCache.delete(trackId);
+  offlineBlobUrlCache.set(trackId, objectUrl);
+  while (offlineBlobUrlCache.size > MAX_OFFLINE_BLOB_URLS) {
+    const oldestKey = offlineBlobUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestUrl = offlineBlobUrlCache.get(oldestKey);
+    offlineBlobUrlCache.delete(oldestKey);
+    if (oldestUrl) {
+      setTimeout(() => { try { URL.revokeObjectURL(oldestUrl); } catch {} }, 4000);
+    }
+  }
 }
 
-export async function deleteOfflineTrack(trackId: string): Promise<void> {
+export async function hasAnyOfflineTrackFast(): Promise<boolean> {
+  if (knownOfflineCount !== null) return knownOfflineCount > 0;
+  try {
+    const all = await getAllOfflineTracks();
+    knownOfflineIds = new Set(all.map((t) => t.id));
+    knownOfflineCount = all.length;
+    return knownOfflineCount > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function hasOfflineTrackByIdFast(trackId: string): Promise<boolean> {
+  if (!trackId) return false;
+  if (offlineBlobUrlCache.has(trackId)) return true;
+  if (knownOfflineIds === null) {
+    await hasAnyOfflineTrackFast();
+  }
+  const idSet = knownOfflineIds as Set<string> | null;
+  return idSet ? idSet.has(trackId) : false;
+}
+
+export function invalidateOfflineIndexCache() {
+  knownOfflineCount = null;
+  knownOfflineIds = null;
+}
+
+export async function getOfflineAudioUrl(trackId: string): Promise<string | null> {
+  if (!trackId) return null;
+  const cached = offlineBlobUrlCache.get(trackId);
+  if (cached) return cached;
+  if (knownOfflineIds !== null && !knownOfflineIds.has(trackId)) return null;
+  try {
+    const rec = await idbGet<{ id: string; blob?: Blob }>(STORES.BLOBS, trackId);
+    if (rec?.blob instanceof Blob && rec.blob.size > 0) {
+      const url = URL.createObjectURL(rec.blob);
+      setOfflineBlobCache(trackId, url);
+      if (knownOfflineIds) knownOfflineIds.add(trackId);
+      return url;
+    }
+  } catch {}
+  return null;
+}
+
+export async function getAllOfflineTracks(): Promise<Track[]> {
+  const rows = await idbGetAll<Track>(STORES.TRACKS);
+  knownOfflineIds = new Set(rows.map((t) => t.id));
+  knownOfflineCount = rows.length;
+  return rows;
+}
+
+export function evictOfflineBlobUrl(trackId: string, activeAudioSrc?: string): void {
+  const cached = offlineBlobUrlCache.get(trackId);
+  if (!cached) return;
+  offlineBlobUrlCache.delete(trackId);
+  if (activeAudioSrc && activeAudioSrc === cached) {
+    setTimeout(() => { try { URL.revokeObjectURL(cached); } catch {} }, 4000);
+  } else {
+    try { URL.revokeObjectURL(cached); } catch {}
+  }
+}
+
+export async function deleteOfflineTrack(trackId: string, activeAudioSrc?: string): Promise<void> {
+  evictOfflineBlobUrl(trackId, activeAudioSrc);
   await idbDelete(STORES.TRACKS, trackId);
   await idbDelete(STORES.BLOBS, trackId);
+  invalidateOfflineIndexCache();
 }
 
 export async function toggleDownloadTrack(
@@ -261,7 +418,7 @@ export async function getLikedPlaylist(): Promise<Playlist> {
     id: LIKED_PLAYLIST_ID,
     title: 'Liked Songs',
     description: 'Favorite saved tracks',
-    artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&fit=crop&q=80',
+    artworkUrl: VEENA_DEFAULT_ARTWORK,
     tracks: [],
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -271,24 +428,52 @@ export async function getLikedPlaylist(): Promise<Playlist> {
 }
 
 export async function toggleLikeTrack(track: Track): Promise<boolean> {
-  const pl = await getLikedPlaylist();
-  const exists = pl.tracks.some(t => t.id === track.id);
-  let updatedTracks: Track[];
-  let isNowLiked: boolean;
-  if (exists) {
-    updatedTracks = pl.tracks.filter(t => t.id !== track.id);
-    isNowLiked = false;
-  } else {
-    updatedTracks = [track, ...pl.tracks];
-    isNowLiked = true;
-  }
-  await savePlaylist({
-    ...pl,
-    tracks: updatedTracks,
-    artworkUrl: track.artworkUrl || pl.artworkUrl,
-    updatedAt: Date.now(),
+  const db = await openDb();
+  const isNowLiked = await new Promise<boolean>((resolve, reject) => {
+    const t = db.transaction(STORES.PLAYLISTS, 'readwrite');
+    const store = t.objectStore(STORES.PLAYLISTS);
+    const req = store.get(LIKED_PLAYLIST_ID);
+    let liked = false;
+    req.onsuccess = () => {
+      const now = Date.now();
+      const pl: Playlist = (req.result as Playlist) || {
+        id: LIKED_PLAYLIST_ID,
+        title: 'Liked Songs',
+        description: 'Favorite saved tracks',
+        artworkUrl: VEENA_DEFAULT_ARTWORK,
+        tracks: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      const exists = pl.tracks.some(x => x.id === track.id);
+      const updatedTracks = exists ? pl.tracks.filter(x => x.id !== track.id) : [track, ...pl.tracks];
+      liked = !exists;
+      const isFallbackArt = !pl.artworkUrl || pl.artworkUrl.includes('images.unsplash.com') || pl.artworkUrl === VEENA_DEFAULT_ARTWORK;
+      const nextArt = (liked && track.artworkUrl)
+        ? track.artworkUrl
+        : (isFallbackArt ? (updatedTracks.find(tr => tr.artworkUrl)?.artworkUrl || VEENA_DEFAULT_ARTWORK) : pl.artworkUrl);
+      store.put({
+        ...pl,
+        tracks: updatedTracks,
+        artworkUrl: nextArt,
+        updatedAt: now,
+      });
+    };
+    t.oncomplete = () => resolve(liked);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
   });
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('veena_taste_updated'));
+    }
+  } catch {}
   return isNowLiked;
+}
+
+export async function getAllLikedTracks(): Promise<Track[]> {
+  const pl = await getLikedPlaylist();
+  return pl.tracks || [];
 }
 
 export async function getAllLikedTrackIds(): Promise<Set<string>> {
@@ -297,23 +482,44 @@ export async function getAllLikedTrackIds(): Promise<Set<string>> {
 }
 
 export async function addTrackToPlaylist(playlistId: string, track: Track): Promise<void> {
-  const pl = await getPlaylist(playlistId);
-  if (!pl) return;
-  if (pl.tracks.some(t => t.id === track.id)) return;
-  await savePlaylist({
-    ...pl,
-    tracks: [...pl.tracks, track],
-    updatedAt: Date.now(),
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const t = db.transaction(STORES.PLAYLISTS, 'readwrite');
+    const store = t.objectStore(STORES.PLAYLISTS);
+    const req = store.get(playlistId);
+    req.onsuccess = () => {
+      const pl = req.result as Playlist | undefined;
+      if (!pl || pl.tracks.some(x => x.id === track.id)) return;
+      store.put({
+        ...pl,
+        tracks: [...pl.tracks, track],
+        updatedAt: Date.now(),
+      });
+    };
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
   });
 }
 
 export async function removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<void> {
-  const pl = await getPlaylist(playlistId);
-  if (!pl) return;
-  await savePlaylist({
-    ...pl,
-    tracks: pl.tracks.filter(t => t.id !== trackId),
-    updatedAt: Date.now(),
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const t = db.transaction(STORES.PLAYLISTS, 'readwrite');
+    const store = t.objectStore(STORES.PLAYLISTS);
+    const req = store.get(playlistId);
+    req.onsuccess = () => {
+      const pl = req.result as Playlist | undefined;
+      if (!pl) return;
+      store.put({
+        ...pl,
+        tracks: pl.tracks.filter(x => x.id !== trackId),
+        updatedAt: Date.now(),
+      });
+    };
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
   });
 }
 
@@ -343,6 +549,11 @@ export async function saveSettings(s: AetheriaSettings): Promise<void> {
 export async function appendHistory(session: ListeningSession): Promise<void> {
   const id = session.trackId + '_' + session.startedAt;
   await idbPut(STORES.HISTORY, { ...session, id });
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('veena_taste_updated'));
+    }
+  } catch {}
 }
 
 export async function getHistory(limit = 500): Promise<ListeningSession[]> {

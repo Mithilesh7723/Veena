@@ -4,11 +4,11 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "NODE_OPTIONS='--max-http-header-size=65536' vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "server": "node server/partyServer.js"
+    "server": "node --max-http-header-size=65536 server/partyServer.js"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",

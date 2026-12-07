@@ -53,11 +53,13 @@ function playMechanicalTick(freq = 900, duration = 0.008, vol = 0.04) {
 }
 
 let lastVibeTime = 0;
+let lastExplicitHapticTime = 0;
 const VIBE_DEBOUNCE_MS = 35;
 
 export async function hapticLight(): Promise<void> {
   if (!isHapticsEnabled()) return;
   const now = Date.now();
+  lastExplicitHapticTime = now;
   if (now - lastVibeTime < VIBE_DEBOUNCE_MS) return;
   lastVibeTime = now;
 
@@ -82,6 +84,7 @@ export async function hapticLight(): Promise<void> {
 export async function hapticKeyTick(): Promise<void> {
   if (!isHapticsEnabled()) return;
   const now = Date.now();
+  lastExplicitHapticTime = now;
   if (now - lastVibeTime < 20) return;
   lastVibeTime = now;
 
@@ -100,6 +103,7 @@ export async function hapticKeyTick(): Promise<void> {
 export async function hapticMedium(): Promise<void> {
   if (!isHapticsEnabled()) return;
   const now = Date.now();
+  lastExplicitHapticTime = now;
   if (now - lastVibeTime < VIBE_DEBOUNCE_MS) return;
   lastVibeTime = now;
 
@@ -118,6 +122,7 @@ export async function hapticMedium(): Promise<void> {
 export async function hapticHeavy(): Promise<void> {
   if (!isHapticsEnabled()) return;
   const now = Date.now();
+  lastExplicitHapticTime = now;
   if (now - lastVibeTime < VIBE_DEBOUNCE_MS) return;
   lastVibeTime = now;
 
@@ -139,7 +144,9 @@ export async function hapticSelection(): Promise<void> {
 
 export async function hapticSuccess(): Promise<void> {
   if (!isHapticsEnabled()) return;
-  lastVibeTime = Date.now();
+  const now = Date.now();
+  lastExplicitHapticTime = now;
+  lastVibeTime = now;
 
   if (Capacitor.isNativePlatform()) {
     try {
@@ -158,7 +165,9 @@ export async function hapticSuccess(): Promise<void> {
 
 export async function hapticError(): Promise<void> {
   if (!isHapticsEnabled()) return;
-  lastVibeTime = Date.now();
+  const now = Date.now();
+  lastExplicitHapticTime = now;
+  lastVibeTime = now;
 
   if (Capacitor.isNativePlatform()) {
     try {
@@ -272,30 +281,28 @@ export function initGlobalHaptics(): void {
 
   function findInteractiveElement(target: HTMLElement | null): HTMLElement | null {
     if (!target) return null;
+    if (target.closest('[data-no-global-haptic="true"]')) return null;
     const interactive = target.closest<HTMLElement>(
-      'button, [role="button"], a, input[type="range"], input[type="checkbox"], input[type="radio"], input[type="button"], input[type="submit"], [data-haptic], .cursor-pointer'
+      'button, [role="button"], a, input[type="checkbox"], input[type="radio"], input[type="button"], input[type="submit"], [data-haptic], .cursor-pointer'
     );
     if (interactive) {
       if (
         (interactive as HTMLButtonElement).disabled ||
         interactive.getAttribute('aria-disabled') === 'true' ||
+        interactive.getAttribute('data-no-global-haptic') === 'true' ||
         (interactive.tagName === 'INPUT' && (interactive as HTMLInputElement).type === 'text')
       ) {
         return null;
       }
       return interactive;
     }
-    try {
-      const style = window.getComputedStyle(target);
-      if (style.cursor === 'pointer' && target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA') {
-        return target;
-      }
-    } catch {}
     return null;
   }
 
   function triggerElementHaptic(el: HTMLElement) {
     if (!isHapticsEnabled()) return;
+    // Skip global fallback haptic when component already fired its own explicit haptic on this gesture
+    if (Date.now() - lastExplicitHapticTime < 160) return;
     const customStyle = el.getAttribute('data-haptic');
     if (customStyle === 'heavy') {
       hapticHeavy();
@@ -395,76 +402,108 @@ export function initGlobalHaptics(): void {
     { passive: true, capture: true }
   );
 
-  // 7. Overscroll & Page End Tactile Bumps
+  // 7. Instant Overscroll & Page End Tactile Bumps with cached scroll bounds
+  // Measures scrollHeight/clientHeight at most once per gesture (~600ms TTL) so 120Hz scroll frames only read scrollTop.
   interface ScrollBoundaryState {
     atTop: boolean;
     atBottom: boolean;
     lastEdgeTime: number;
+    maxScroll: number;
+    measuredAt: number;
   }
   const scrollStates = new WeakMap<Element, ScrollBoundaryState>();
+  const pendingScrollTargets = new Set<Element>();
+  let scrollRafId: number | null = null;
   let lastGlobalEdgeHaptic = 0;
 
-  const checkScrollEdge = (target: Element) => {
+  const checkScrollEdge = (target: Element, forceMeasure = false) => {
     if (!isHapticsEnabled()) return;
 
+    const now = Date.now();
     const isDoc = target === document.documentElement || target === document.body;
     const scrollTop = isDoc ? (window.scrollY || document.documentElement.scrollTop) : target.scrollTop;
-    const scrollHeight = isDoc ? document.documentElement.scrollHeight : target.scrollHeight;
-    const clientHeight = isDoc ? window.innerHeight : target.clientHeight;
-
-    // Only monitor elements with meaningful scrollable room (> 40px)
-    if (scrollHeight <= clientHeight + 40) return;
 
     let state = scrollStates.get(target);
-    if (!state) {
-      state = {
-        atTop: scrollTop <= 3,
-        atBottom: scrollTop + clientHeight >= scrollHeight - 6,
-        lastEdgeTime: 0,
-      };
-      scrollStates.set(target, state);
-      return;
+    if (!state || forceMeasure || now - state.measuredAt > 600) {
+      const scrollHeight = isDoc ? document.documentElement.scrollHeight : target.scrollHeight;
+      const clientHeight = isDoc ? window.innerHeight : target.clientHeight;
+      const maxScroll = Math.max(0, scrollHeight - clientHeight);
+      if (!state) {
+        state = {
+          atTop: scrollTop <= 3,
+          atBottom: maxScroll > 40 ? scrollTop >= maxScroll - 6 : true,
+          lastEdgeTime: 0,
+          maxScroll,
+          measuredAt: now,
+        };
+        scrollStates.set(target, state);
+        return;
+      }
+      state.maxScroll = maxScroll;
+      state.measuredAt = now;
     }
 
-    const now = Date.now();
-    const isAtTop = scrollTop <= 3;
-    const isAtBottom = scrollTop + clientHeight >= scrollHeight - 6;
+    // Only monitor elements with meaningful scrollable room (> 40px)
+    if (state.maxScroll <= 40) return;
 
-    // Hit top edge of page or container
+    const isAtTop = scrollTop <= 3;
+    const isAtBottom = scrollTop >= state.maxScroll - 6;
+
+    // Hit top edge of page or container immediately
     if (isAtTop) {
-      if (!state.atTop && now - state.lastEdgeTime > 350 && now - lastGlobalEdgeHaptic > 350) {
+      if (!state.atTop && now - state.lastEdgeTime > 320 && now - lastGlobalEdgeHaptic > 320) {
         state.atTop = true;
         state.lastEdgeTime = now;
         lastGlobalEdgeHaptic = now;
         hapticLight();
       }
-    } else if (scrollTop > 25) {
-      state.atTop = false; // Reset latch once pulled away from top
+    } else if (scrollTop > 20) {
+      state.atTop = false;
     }
 
-    // Hit bottom edge of page or container (page end)
+    // Hit bottom edge of page or container immediately
     if (isAtBottom) {
-      if (!state.atBottom && now - state.lastEdgeTime > 350 && now - lastGlobalEdgeHaptic > 350) {
+      if (!state.atBottom && now - state.lastEdgeTime > 320 && now - lastGlobalEdgeHaptic > 320) {
         state.atBottom = true;
         state.lastEdgeTime = now;
         lastGlobalEdgeHaptic = now;
         hapticLight();
       }
-    } else if (scrollTop + clientHeight < scrollHeight - 25) {
-      state.atBottom = false; // Reset latch once pulled away from bottom
+    } else if (scrollTop < state.maxScroll - 20) {
+      state.atBottom = false;
     }
   };
 
-  window.addEventListener(
+  (window as Window).addEventListener(
     'scroll',
     (e: Event) => {
+      if (!isHapticsEnabled()) return;
       const target = (e.target === document ? document.documentElement : e.target) as Element;
-      if (target && (target instanceof HTMLElement || target === document.documentElement)) {
-        checkScrollEdge(target);
+      if (!target || !(target instanceof HTMLElement || target === document.documentElement)) return;
+      pendingScrollTargets.add(target);
+      if (scrollRafId === null) {
+        scrollRafId = window.requestAnimationFrame(() => {
+          scrollRafId = null;
+          pendingScrollTargets.forEach((el) => checkScrollEdge(el, false));
+          pendingScrollTargets.clear();
+        });
       }
     },
     { passive: true, capture: true }
   );
+
+  if ('onscrollend' in window) {
+    (window as Window).addEventListener(
+      'scrollend',
+      (e: Event) => {
+        if (!isHapticsEnabled()) return;
+        const target = (e.target === document ? document.documentElement : e.target) as Element;
+        if (!target || !(target instanceof HTMLElement || target === document.documentElement)) return;
+        checkScrollEdge(target, true);
+      },
+      { passive: true, capture: true }
+    );
+  }
 }
 
 // Auto-initialize when module is loaded in browser/WebView environment

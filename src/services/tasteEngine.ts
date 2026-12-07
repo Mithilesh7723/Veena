@@ -70,9 +70,11 @@ export function computePersona(history: ListeningSession[]): PersonaVector {
     };
   }
 
-  // Weight sessions by completion ratio
-  const totalWeight = history.reduce((s, h) => s + h.completionRatio, 0);
-  const w = (n: number) => n / totalWeight;
+  // Weight sessions by completion ratio (guard against zero totalWeight when all entries are 0)
+  const rawTotalWeight = history.reduce((s, h) => s + (Number.isFinite(h.completionRatio) ? Math.max(0, h.completionRatio) : 0), 0);
+  const useUniform = rawTotalWeight <= 0;
+  const totalWeight = useUniform ? history.length : rawTotalWeight;
+  const w = (n: number) => (useUniform ? 1 / totalWeight : Math.max(0, n) / totalWeight);
 
   // Simulate feature extraction from track metadata signals
   // (In production these come from audio analysis APIs; here we derive from duration + source)

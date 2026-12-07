@@ -27,7 +27,7 @@ class SleepTimerService {
   getRemainingSeconds(): number | null {
     if (this.option === 'end_of_track') return -1;
     if (!this.targetTimestamp) return null;
-    const diff = Math.max(0, Math.round((this.targetTimestamp - Date.now()) / 1000));
+    const diff = Math.max(0, Math.ceil((this.targetTimestamp - Date.now()) / 1000));
     return diff;
   }
 
@@ -72,13 +72,15 @@ class SleepTimerService {
     }, 1000);
   }
 
-  onTrackEnded() {
+  onTrackEnded(): boolean {
     if (this.option === 'end_of_track') {
       this.clearTimer();
       if (this.onTriggerCallback) {
         this.onTriggerCallback();
       }
+      return true;
     }
+    return false;
   }
 
   clearTimer() {

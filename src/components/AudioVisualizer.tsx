@@ -183,42 +183,60 @@ export default function AudioVisualizer({
     if (!ctx) return;
 
     let tick = 0;
+    let cachedW = Math.max(1, Math.round(canvas.clientWidth * window.devicePixelRatio));
+    let cachedH = Math.max(1, Math.round(canvas.clientHeight * window.devicePixelRatio));
+    canvas.width = cachedW;
+    canvas.height = cachedH;
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect;
+        if (!rect) return;
+        const dpr = window.devicePixelRatio || 1;
+        cachedW = Math.max(1, Math.round(rect.width * dpr));
+        cachedH = Math.max(1, Math.round(rect.height * dpr));
+        if (canvas.width !== cachedW || canvas.height !== cachedH) {
+          canvas.width = cachedW;
+          canvas.height = cachedH;
+        }
+      });
+      ro.observe(canvas);
+    }
+
+    const binCount = analyser?.frequencyBinCount ?? 256;
+    const dataBuf = new Uint8Array(binCount);
 
     const draw = () => {
-      const W = canvas.offsetWidth * window.devicePixelRatio;
-      const H = canvas.offsetHeight * window.devicePixelRatio;
-      if (canvas.width !== W || canvas.height !== H) {
-        canvas.width = W;
-        canvas.height = H;
-      }
-      ctx.scale(1, 1);
+      const W = cachedW;
+      const H = cachedH;
 
-      let data: Uint8Array;
       if (analyser && isPlaying) {
-        data = new Uint8Array(analyser.frequencyBinCount);
         if (mode === 'wave') {
-          analyser.getByteTimeDomainData(data);
+          analyser.getByteTimeDomainData(dataBuf);
         } else {
-          analyser.getByteFrequencyData(data);
+          analyser.getByteFrequencyData(dataBuf);
         }
       } else {
         // Idle animation — gentle breathing sine
-        data = new Uint8Array(analyser?.frequencyBinCount ?? 256);
-        for (let i = 0; i < data.length; i++) {
-          data[i] = 128 + Math.sin((i / data.length) * Math.PI * 4 + tick * 0.04) * (isPlaying ? 30 : 8);
+        for (let i = 0; i < dataBuf.length; i++) {
+          dataBuf[i] = 128 + Math.sin((i / dataBuf.length) * Math.PI * 4 + tick * 0.04) * (isPlaying ? 30 : 8);
         }
       }
 
-      if (mode === 'wave') drawWave(ctx, data, W, H);
-      else if (mode === 'spectrum') drawSpectrum(ctx, data, W, H);
-      else drawOrb(ctx, data, W, H, tick);
+      if (mode === 'wave') drawWave(ctx, dataBuf, W, H);
+      else if (mode === 'spectrum') drawSpectrum(ctx, dataBuf, W, H);
+      else drawOrb(ctx, dataBuf, W, H, tick);
 
       tick++;
       rafRef.current = requestAnimationFrame(draw);
     };
 
     draw();
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      if (ro) ro.disconnect();
+    };
   }, [analyser, mode, isPlaying, drawWave, drawSpectrum, drawOrb]);
 
   return (

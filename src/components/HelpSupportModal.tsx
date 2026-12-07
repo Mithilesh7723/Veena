@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Mail, Copy, Check, Send, LifeBuoy, Lightbulb, Bug, HelpCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { hapticLight, hapticSelection, hapticSuccess } from '@/services/haptics';
+import { registerBackHandler } from '@/services/backHandler';
 
 interface HelpSupportModalProps {
   onClose: () => void;
@@ -44,6 +45,13 @@ export default function HelpSupportModal({
   const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [copiedMessage, setCopiedMessage] = useState(false);
+
+  useEffect(() => {
+    return registerBackHandler(() => {
+      onClose();
+      return true;
+    }, 100);
+  }, [onClose]);
 
   const presets = category === 'help' ? HELP_PRESETS : SUGGESTION_PRESETS;
 
@@ -104,7 +112,14 @@ export default function HelpSupportModal({
     hapticSuccess();
     const { subject, body } = buildEmailContent();
     const mailtoUrl = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    window.location.href = mailtoUrl;
+    try {
+      const link = document.createElement('a');
+      link.href = mailtoUrl;
+      link.rel = 'noopener noreferrer';
+      link.click();
+    } catch (_) {
+      handleCopyFormattedMessage();
+    }
   };
 
   const handleCopyFormattedMessage = () => {
@@ -118,14 +133,14 @@ export default function HelpSupportModal({
 
   return (
     <div
-      className="fixed inset-0 z-[220] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 select-none animate-in fade-in duration-200"
+      className="fixed inset-0 z-[220] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 select-none veena-fade-in"
       role="dialog"
       aria-modal="true"
       aria-label="Help and Suggestions"
     >
       {/* Translucent Backdrop */}
       <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-xl"
+        className="absolute inset-0 bg-black/70 backdrop-blur-xl"
         onClick={() => {
           hapticLight();
           onClose();
@@ -137,8 +152,7 @@ export default function HelpSupportModal({
         onClick={(e) => e.stopPropagation()}
         className={cn(
           'relative z-10 w-full max-w-md landscape:max-w-xl max-h-[92vh] overflow-y-auto rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
-          'bg-[#0B0B0E]/90 backdrop-blur-3xl border border-white/20',
-          'shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1.5px_2px_rgba(255,255,255,0.3)]',
+          'veena-liquid-sheet veena-sheet-in',
           'flex flex-col p-4 sm:p-6 space-y-4'
         )}
       >

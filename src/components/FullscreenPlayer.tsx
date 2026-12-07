@@ -4,20 +4,23 @@ import {
   Shuffle, Repeat, Repeat1, Volume2, VolumeX, Heart,
   ListMusic, Quote, Radio, SlidersHorizontal, Sparkles, X,
   Disc3, Layers, Download, CheckCircle2, Moon, FolderPlus,
-  Clock,
+  Clock, Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { PlayerState, LyricLine } from '@/types/music';
-import { hapticMedium, hapticLight, hapticSuccess, hapticSelection, hapticImpact, hapticMilestone, hapticVolumeTick } from '@/services/haptics';
+import { getQualityPillLabel, type PlayerState, type LyricLine } from '@/types/music';
+import { hapticMedium, hapticLight, hapticSuccess, hapticSelection, hapticVolumeTick } from '@/services/haptics';
 import { sleepTimerService, type SleepTimerOption } from '@/services/sleepTimer';
+import { usePlaybackProgress } from '@/services/playbackProgress';
 import CachedImage from '@/components/ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
+import MarqueeText from '@/components/ui/MarqueeText';
 
 interface FullscreenPlayerProps {
   state: PlayerState;
   analyser: AnalyserNode | null;
   lyrics: LyricLine[];
   isLiked?: boolean;
+  occluded?: boolean;
   onClose: () => void;
   onPlay: () => void;
   onPause: () => void;
@@ -33,6 +36,7 @@ interface FullscreenPlayerProps {
   onOpenQuality: () => void;
   onOpenEqualizer?: () => void;
   onOpenParty?: () => void;
+  isPartyActive?: boolean;
   onOpenSleepTimer?: () => void;
   onOpenAddToPlaylist?: () => void;
   onOpenStandBy?: () => void;
@@ -52,6 +56,7 @@ export default function FullscreenPlayer({
   state,
   lyrics,
   isLiked = false,
+  occluded = false,
   onClose,
   onPlay,
   onPause,
@@ -67,6 +72,7 @@ export default function FullscreenPlayer({
   onOpenQuality,
   onOpenEqualizer,
   onOpenParty,
+  isPartyActive = false,
   onOpenSleepTimer,
   onOpenAddToPlaylist,
   onOpenStandBy,
@@ -74,12 +80,25 @@ export default function FullscreenPlayer({
   isDownloaded = false,
   downloadProgress,
 }: FullscreenPlayerProps) {
-  const { currentTrack, isPlaying, progress, volume, isMuted, shuffle, repeat, quality, losslessHz } = state;
+  const { currentTrack, isPlaying, isBuffering, progress: stateProgress, volume, isMuted, shuffle, repeat, quality, losslessHz } = state;
+  const liveProgress = usePlaybackProgress();
+  const progress = liveProgress || stateProgress;
   const [showLyrics, setShowLyrics] = useState(false);
   const [isFlipped, setIsFlipped] = useState(false);
-  const [timelineStyle, setTimelineStyle] = useState<TimelineStyle>('pill');
-  const [touchStartX, setTouchStartX] = useState<number | null>(null);
-  const [touchStartY, setTouchStartY] = useState<number | null>(null);
+  const [timelineStyle, setTimelineStyle] = useState<TimelineStyle>(() => {
+    try {
+      const saved = localStorage.getItem('veena_timeline_style_v3') as TimelineStyle | null;
+      if (saved === 'minimal' || saved === 'neon' || saved === 'pill' || saved === 'waveform') {
+        return saved;
+      }
+    } catch (_) {}
+    return 'minimal';
+  });
+  const touchStartRef = useRef<{ x: number; y: number; t: number; onArtwork: boolean } | null>(null);
+  const gestureModeRef = useRef<'none' | 'down' | 'queue'>('none');
+  const fullscreenRootRef = useRef<HTMLDivElement>(null);
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [sleepRemaining, setSleepRemaining] = useState<number | null>(null);
   const [sleepOption, setSleepOption] = useState<SleepTimerOption>(null);
@@ -99,11 +118,31 @@ export default function FullscreenPlayer({
       : null;
 
   const lyricsRef = useRef<HTMLDivElement>(null);
+  const lyricsUserScrollUntilRef = useRef<number>(0);
   const scrubberRef = useRef<HTMLDivElement>(null);
 
-  // Interactive hold-and-slide scrubbing state
+  // Interactive tap & slide scrubbing state (GPU-composited 120Hz + anti-snapback hold)
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [isTapSeeking, setIsTapSeeking] = useState(false);
   const [previewProgress, setPreviewProgress] = useState<number | null>(null);
+  const scrubStartXRef = useRef(0);
+  const hasDraggedRef = useRef(false);
+  const seekHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchOnInteractiveRef = useRef(false);
+
+  useEffect(() => {
+    if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
+    setPreviewProgress(null);
+    setIsTapSeeking(false);
+    setIsScrubbing(false);
+  }, [currentTrack?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
+      if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
+    };
+  }, []);
 
   const duration = currentTrack?.duration ?? 0;
   const currentDisplayProgress = previewProgress !== null ? previewProgress : progress;
@@ -122,9 +161,12 @@ export default function FullscreenPlayer({
   // Smooth auto-scroll for kinetic lyrics
   useEffect(() => {
     if (!showLyrics || activeLyricIdx < 0) return;
+    if (Date.now() < lyricsUserScrollUntilRef.current) return;
     const container = lyricsRef.current;
     const activeEl = container?.children[activeLyricIdx] as HTMLElement | undefined;
-    activeEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!container || !activeEl) return;
+    const targetTop = Math.max(0, activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2);
+    container.scrollTo({ top: targetTop, behavior: 'smooth' });
   }, [activeLyricIdx, showLyrics]);
 
   const calcScrubRatio = (clientX: number): number => {
@@ -134,46 +176,172 @@ export default function FullscreenPlayer({
   };
 
   const handlePointerDownScrub = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.stopPropagation();
+    if (seekHoldTimerRef.current) {
+      clearTimeout(seekHoldTimerRef.current);
+      seekHoldTimerRef.current = null;
+    }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch (_) {}
+    scrubStartXRef.current = e.clientX;
+    hasDraggedRef.current = false;
+    setIsTapSeeking(true);
     setIsScrubbing(true);
     const ratio = calcScrubRatio(e.clientX);
     setPreviewProgress(ratio);
     hapticLight();
-    onSeek(ratio);
   };
 
   const handlePointerMoveScrub = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isScrubbing) return;
+    e.stopPropagation();
+    if (!hasDraggedRef.current && Math.abs(e.clientX - scrubStartXRef.current) > 4) {
+      hasDraggedRef.current = true;
+      setIsTapSeeking(false);
+    }
     const ratio = calcScrubRatio(e.clientX);
     setPreviewProgress(ratio);
-    hapticMilestone(ratio * 100, 0, 100, 5, 'fs_scrubber');
-    onSeek(ratio);
   };
 
   const handlePointerUpScrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch (_) {}
     if (isScrubbing) {
+      if (e.type === 'pointercancel') {
+        setIsScrubbing(false);
+        setPreviewProgress(null);
+        setIsTapSeeking(false);
+        return;
+      }
       const ratio = calcScrubRatio(e.clientX);
-      onSeek(ratio);
       setIsScrubbing(false);
-      setPreviewProgress(null);
+      setPreviewProgress(ratio);
+      onSeek(ratio);
+      if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
+      seekHoldTimerRef.current = setTimeout(() => {
+        setPreviewProgress(null);
+        setIsTapSeeking(false);
+        seekHoldTimerRef.current = null;
+      }, 260);
     }
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    setTouchStartX(e.touches[0].clientX);
-    setTouchStartY(e.touches[0].clientY);
+    const target = e.target as HTMLElement | null;
+    touchOnInteractiveRef.current = !!target?.closest('[data-no-global-haptic="true"], input[type="range"], button');
+    gestureModeRef.current = 'none';
+    if (touchOnInteractiveRef.current || e.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    touchStartRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      t: performance.now(),
+      onArtwork: !!target?.closest('[data-artwork-swipe="true"]'),
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (touchOnInteractiveRef.current || !touchStartRef.current || e.touches.length !== 1) return;
+    const start = touchStartRef.current;
+    const touch = e.touches[0];
+    const dx = touch.clientX - start.x;
+    const dyUp = start.y - touch.clientY; // positive = finger moving UP
+
+    if (gestureModeRef.current === 'none') {
+      if (Math.abs(dyUp) > 14 && Math.abs(dyUp) > Math.abs(dx) * 1.25) {
+        const body = scrollBodyRef.current;
+        const canPullUp = !body || body.scrollHeight <= body.clientHeight + 6 || body.scrollTop + body.clientHeight >= body.scrollHeight - 8;
+        const canPullDown = !body || body.scrollTop <= 2;
+
+        if (dyUp > 0 && canPullUp) {
+          gestureModeRef.current = 'queue';
+          (window as any).__veenaQueueGestureActive = { startUpPx: dyUp };
+          onOpenQueue();
+          window.dispatchEvent(new CustomEvent('veena:queue_gesture_move', { detail: { upPx: dyUp } }));
+        } else if (dyUp < 0 && canPullDown) {
+          gestureModeRef.current = 'down';
+        }
+      }
+    }
+
+    if (gestureModeRef.current === 'queue') {
+      window.dispatchEvent(new CustomEvent('veena:queue_gesture_move', { detail: { upPx: Math.max(0, dyUp) } }));
+    } else if (gestureModeRef.current === 'down') {
+      const downPx = Math.max(0, -dyUp);
+      const root = fullscreenRootRef.current;
+      if (root) {
+        root.style.transition = 'none';
+        root.style.transform = `translate3d(0, ${downPx}px, 0)`;
+        root.style.opacity = String(Math.max(0.55, 1 - downPx / 420));
+      }
+    }
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX === null || touchStartY === null) return;
-    const deltaX = touchStartX - e.changedTouches[0].clientX;
-    const deltaY = touchStartY - e.changedTouches[0].clientY;
+    if (touchOnInteractiveRef.current) {
+      touchOnInteractiveRef.current = false;
+      touchStartRef.current = null;
+      gestureModeRef.current = 'none';
+      return;
+    }
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const mode = gestureModeRef.current;
+    gestureModeRef.current = 'none';
+    if (!start) return;
 
-    // Horizontal swipe for next/prev track
-    if (Math.abs(deltaX) > 60 && Math.abs(deltaY) < 40) {
+    const endTouch = e.changedTouches[0];
+    const deltaX = start.x - endTouch.clientX;
+    const dyUp = start.y - endTouch.clientY;
+    const dtMs = Math.max(16, performance.now() - start.t);
+    const vyUp = dyUp / dtMs;
+
+    if (mode === 'queue') {
+      delete (window as any).__veenaQueueGestureActive;
+      window.dispatchEvent(
+        new CustomEvent('veena:queue_gesture_end', {
+          detail: {
+            upPx: Math.max(0, dyUp),
+            velocityY: vyUp,
+            cancelled: e.type === 'touchcancel',
+          },
+        })
+      );
+      return;
+    }
+
+    if (mode === 'down') {
+      const downPx = Math.max(0, -dyUp);
+      const root = fullscreenRootRef.current;
+      if (e.type !== 'touchcancel' && (downPx > 90 || vyUp < -0.45)) {
+        hapticLight();
+        if (root) {
+          root.style.transition = 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease-out';
+          root.style.transform = 'translate3d(0, 100%, 0)';
+          root.style.opacity = '0.2';
+          dismissTimerRef.current = setTimeout(() => {
+            dismissTimerRef.current = null;
+            onClose();
+          }, 160);
+        } else {
+          onClose();
+        }
+      } else if (root) {
+        root.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease-out';
+        root.style.transform = '';
+        root.style.opacity = '';
+      }
+      return;
+    }
+
+    // Horizontal swipe for next/prev track (scoped strictly to artwork/upper pane)
+    if (start.onArtwork && Math.abs(deltaX) > 60 && Math.abs(dyUp) < 40) {
       if (deltaX > 0) {
         hapticLight();
         onNext();
@@ -181,51 +349,56 @@ export default function FullscreenPlayer({
         hapticLight();
         onPrev();
       }
+      return;
     }
 
-    // Upward swipe to open Up Next / Queue
-    if (deltaY > 60 && Math.abs(deltaX) < 50) {
+    // Fallback quick upward/downward flick if touchMove didn't enter gesture mode
+    if (dyUp > 60 && Math.abs(deltaX) < 50) {
       hapticLight();
       onOpenQueue();
-    }
-
-    // Downward swipe to collapse player
-    if (deltaY < -70 && Math.abs(deltaX) < 50) {
+    } else if (dyUp < -70 && Math.abs(deltaX) < 50) {
       hapticLight();
       onClose();
     }
-
-    setTouchStartX(null);
-    setTouchStartY(null);
   };
 
   const cycleTimelineStyle = () => {
     hapticSelection();
-    const styles: TimelineStyle[] = ['pill', 'waveform', 'neon', 'minimal'];
+    const styles: TimelineStyle[] = ['minimal', 'neon', 'pill', 'waveform'];
     const idx = styles.indexOf(timelineStyle);
-    setTimelineStyle(styles[(idx + 1) % styles.length]);
+    const next = styles[(idx + 1) % styles.length];
+    setTimelineStyle(next);
+    try {
+      localStorage.setItem('veena_timeline_style_v3', next);
+    } catch (_) {}
   };
 
   if (!currentTrack) return null;
 
   return (
     <div
+      ref={fullscreenRootRef}
       onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
-      className="fixed inset-0 z-[100] flex flex-col bg-[#050507] overflow-hidden select-none animate-in fade-in duration-300"
+      onTouchCancel={handleTouchEnd}
+      className={cn(
+        'fixed inset-0 z-[100] flex flex-col bg-[#050507] overflow-hidden select-none veena-fade-in transform-gpu will-change-transform',
+        occluded && 'veena-occluded'
+      )}
     >
       {/* ========================================================= */}
-      {/* 1. DYNAMIC AMBIENT ARTWORK GLOW */}
+      {/* 1. DYNAMIC AMBIENT ARTWORK GLOW (GPU-promoted light blur) */}
       {/* ========================================================= */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
+      <div className="absolute inset-0 overflow-hidden pointer-events-none transform-gpu">
         <CachedImage
           src={currentTrack.artworkUrl}
           alt=""
           aria-hidden="true"
-          className="w-full h-full object-cover scale-150 blur-[110px] opacity-35 brightness-75 transition-all duration-1000"
+          className="w-full h-full object-cover scale-125 blur-3xl opacity-30 brightness-75 transition-opacity duration-500 will-change-transform"
         />
-        <div className="absolute -top-[25%] -left-[15%] w-[85vw] h-[85vw] rounded-full bg-[#FA2D48]/25 blur-[140px]" />
-        <div className="absolute -bottom-[25%] -right-[15%] w-[90vw] h-[90vw] rounded-full bg-[#D4AF37]/15 blur-[150px]" />
+        <div className="absolute -top-[20%] -left-[15%] w-[80vw] h-[80vw] rounded-full bg-[radial-gradient(circle,rgba(250,45,72,0.22)_0%,transparent_70%)] pointer-events-none" />
+        <div className="absolute -bottom-[20%] -right-[15%] w-[85vw] h-[85vw] rounded-full bg-[radial-gradient(circle,rgba(212,175,55,0.14)_0%,transparent_70%)] pointer-events-none" />
         <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/20 to-black/90" />
       </div>
 
@@ -276,10 +449,11 @@ export default function FullscreenPlayer({
                 hapticSelection();
                 onOpenParty();
               }}
-              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 backdrop-blur-md active:scale-95 transition-all"
-              title="Veena Sync (Party)"
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 backdrop-blur-md active:scale-95 transition-all"
+              title={isPartyActive ? 'Veena Sync Live' : 'Veena Sync'}
+              aria-label={isPartyActive ? 'Veena Sync Live' : 'Veena Sync'}
             >
-              <Radio size={14} className="text-[#FA2D48]" />
+              <Radio size={14} className={isPartyActive ? 'veena-sync-text-glow' : 'text-[#FA2D48]/85'} />
             </button>
           )}
 
@@ -315,9 +489,15 @@ export default function FullscreenPlayer({
       {/* ========================================================= */}
       {/* 3. MAIN PLAYER BODY: RESPONSIVE DUAL-PANE (PORTRAIT: STACKED, LANDSCAPE/FOLD: 2-COLUMN) */}
       {/* ========================================================= */}
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col landscape:flex-row items-center justify-center landscape:justify-between px-4 sm:px-6 md:px-10 max-w-5xl mx-auto w-full gap-2 sm:gap-4 landscape:gap-8 overflow-y-auto landscape:overflow-hidden">
+      <div
+        ref={scrollBodyRef}
+        className="relative z-10 flex-1 min-h-0 flex flex-col landscape:flex-row items-center justify-center landscape:justify-between px-4 sm:px-6 md:px-10 max-w-5xl mx-auto w-full gap-2 sm:gap-4 landscape:gap-8 overflow-y-auto overflow-x-hidden overscroll-x-none touch-pan-y landscape:overflow-hidden"
+      >
         {/* LEFT PANE: 3D Flippable Artwork / Vinyl OR Synced Kinetic Lyrics */}
-        <div className="flex-1 short-land:flex-none short-land:w-[42%] short-land:h-full landscape:w-1/2 landscape:h-full flex flex-col items-center justify-center min-h-0 w-full max-w-md landscape:max-w-none">
+        <div
+          data-artwork-swipe="true"
+          className="flex-1 short-land:flex-none short-land:w-[42%] short-land:h-full landscape:w-1/2 landscape:h-full flex flex-col items-center justify-center min-h-0 w-full max-w-md landscape:max-w-none"
+        >
           {!showLyrics ? (
             <div className="flex-1 flex flex-col items-center justify-center py-2 short-land:py-0">
               {/* 3D Card Container with Flip Animation */}
@@ -411,7 +591,14 @@ export default function FullscreenPlayer({
             /* Synced Kinetic Lyrics View */
             <div
               ref={lyricsRef}
-              className="flex-1 overflow-y-auto py-4 sm:py-8 space-y-4 sm:space-y-6 scroll-smooth scrollbar-none text-left w-full max-h-[50vh] landscape:max-h-full"
+              data-lyrics-scroll="true"
+              onScroll={() => { lyricsUserScrollUntilRef.current = Date.now() + 3500; }}
+              onTouchStart={(e) => {
+                lyricsUserScrollUntilRef.current = Date.now() + 3500;
+                e.stopPropagation();
+              }}
+              onTouchEnd={(e) => e.stopPropagation()}
+              className="relative flex-1 overflow-y-auto py-4 sm:py-8 space-y-4 sm:space-y-6 scroll-smooth scrollbar-none text-left w-full max-h-[50vh] landscape:max-h-full"
             >
               {lyrics.length > 0 ? (
                 lyrics.map((line, idx) => {
@@ -420,6 +607,7 @@ export default function FullscreenPlayer({
                     <p
                       key={idx}
                       onClick={() => {
+                        if (!duration || duration <= 0) return;
                         hapticSelection();
                         onSeek(line.time / duration);
                       }}
@@ -446,17 +634,24 @@ export default function FullscreenPlayer({
         </div>
 
         {/* RIGHT PANE: Track details, scrubber timeline, controls, and volume */}
-        <div className="landscape:w-1/2 short-land:w-[56%] landscape:h-full flex flex-col justify-center px-1 sm:px-4 md:px-6 pb-safe pb-4 landscape:pb-0 short-land:pb-1 space-y-1.5 sm:space-y-4 short-land:space-y-1.5 max-w-xl landscape:max-w-none w-full flex-shrink-0 landscape:flex-shrink">
+        <div className="landscape:w-1/2 short-land:w-[56%] landscape:h-full short-land:overflow-y-auto overflow-x-hidden flex flex-col justify-center short-land:justify-start px-1 sm:px-4 md:px-6 pb-safe pb-4 landscape:pb-safe short-land:py-2 space-y-1.5 sm:space-y-4 short-land:space-y-1.5 max-w-xl landscape:max-w-none w-full flex-shrink-0 landscape:flex-shrink">
         {/* Track Title, Artist & Like */}
-        <div className="flex items-center justify-between">
-          <div className="min-w-0 pr-4 space-y-1 short-land:space-y-0.5">
-            <h2 className="text-xl sm:text-2xl short-land:text-base font-extrabold text-white truncate tracking-tight">
-              {currentTrack.title}
-            </h2>
-            <div className="flex items-center gap-2">
-              <p className="text-sm font-semibold text-white/60 truncate">
-                {currentTrack.artist}
-              </p>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 pr-2 space-y-1 short-land:space-y-0.5">
+            <MarqueeText
+              as="h2"
+              text={currentTrack.title}
+              active
+              className="text-xl sm:text-2xl short-land:text-base font-extrabold text-white tracking-tight"
+            />
+            <div className="flex items-center gap-2 min-w-0">
+              <MarqueeText
+                as="p"
+                text={currentTrack.artist}
+                active
+                containerClassName="min-w-0 w-fit max-w-full flex-initial"
+                className="text-sm font-semibold text-white/60"
+              />
               <button
                 onClick={() => {
                   hapticSelection();
@@ -464,7 +659,7 @@ export default function FullscreenPlayer({
                 }}
                 className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#FA2D48]/15 hover:bg-[#FA2D48]/25 text-[#FA2D48] text-[9px] font-extrabold border border-[#FA2D48]/30 tracking-wider uppercase backdrop-blur-md transition-all active:scale-95 flex-shrink-0"
               >
-                <span>{quality === 'lossless' ? 'LOSSLESS' : 'HIGH'}</span>
+                <span>{getQualityPillLabel(quality, currentTrack.formatBadge)}</span>
                 {isPlaying && (
                   <MusicalWaves isPlaying={isPlaying} size="xs" color="#FA2D48" barCount={3} />
                 )}
@@ -489,24 +684,28 @@ export default function FullscreenPlayer({
         </div>
 
         {/* ========================================================= */}
-        {/* SWITCHABLE TIMELINE PROGRESS BAR */}
+        {/* SWITCHABLE TIMELINE PROGRESS BAR (GPU 120Hz SEEKER) */}
         {/* ========================================================= */}
         <div className="space-y-1.5">
           {/* Style 1: Classic Pill */}
           {timelineStyle === 'pill' && (
             <div
               ref={scrubberRef}
+              data-no-global-haptic="true"
               onPointerDown={handlePointerDownScrub}
               onPointerMove={handlePointerMoveScrub}
               onPointerUp={handlePointerUpScrub}
               onPointerCancel={handlePointerUpScrub}
-              className="relative py-2 flex items-center cursor-pointer transition-all group touch-none"
-              title="Hold and slide to seek"
+              className="relative py-2.5 flex items-center cursor-pointer group touch-none"
+              title="Tap or slide to seek"
             >
-              <div className="relative w-full h-2 group-hover:h-2.5 bg-white/15 rounded-full overflow-hidden transition-all">
+              <div className="relative w-full h-2 group-hover:h-2.5 bg-white/15 rounded-full overflow-hidden">
                 <div
-                  className="absolute left-0 top-0 h-full bg-white rounded-full transition-all"
-                  style={{ width: `${currentDisplayProgress * 100}%` }}
+                  className={cn(
+                    'absolute inset-0 bg-white rounded-full origin-left will-change-transform',
+                    isTapSeeking && !isScrubbing ? 'transition-transform duration-150 ease-out' : 'transition-none'
+                  )}
+                  style={{ transform: `scaleX(${currentDisplayProgress})` }}
                 />
               </div>
             </div>
@@ -516,23 +715,23 @@ export default function FullscreenPlayer({
           {timelineStyle === 'waveform' && (
             <div
               ref={scrubberRef}
+              data-no-global-haptic="true"
               onPointerDown={handlePointerDownScrub}
               onPointerMove={handlePointerMoveScrub}
               onPointerUp={handlePointerUpScrub}
               onPointerCancel={handlePointerUpScrub}
-              className="relative h-7 flex items-center justify-between gap-1 cursor-pointer group py-1 touch-none"
-              title="Hold and slide to seek"
+              className="relative h-7 flex items-center justify-between gap-1 cursor-pointer group py-1 touch-none overflow-hidden"
+              title="Tap or slide to seek"
             >
               {Array.from({ length: 36 }).map((_, i) => {
                 const ratio = i / 36;
                 const isPassed = ratio <= currentDisplayProgress;
-                // Generate synthetic responsive wave heights
                 const heightPercent = 25 + Math.sin(i * 0.45) * 45 + ((i % 4) * 8);
                 return (
                   <div
                     key={i}
                     className={cn(
-                      'flex-1 rounded-full transition-all duration-150',
+                      'flex-1 rounded-full transition-colors duration-100',
                       isPassed
                         ? 'bg-[#FA2D48] shadow-[0_0_8px_rgba(250,45,72,0.5)]'
                         : 'bg-white/15 group-hover:bg-white/25'
@@ -546,24 +745,36 @@ export default function FullscreenPlayer({
             </div>
           )}
 
-          {/* Style 3: Glowing Laser Neon */}
+          {/* Style 3 (Default): Glowing Laser Neon Dot Slider */}
           {timelineStyle === 'neon' && (
             <div
               ref={scrubberRef}
+              data-no-global-haptic="true"
               onPointerDown={handlePointerDownScrub}
               onPointerMove={handlePointerMoveScrub}
               onPointerUp={handlePointerUpScrub}
               onPointerCancel={handlePointerUpScrub}
               className="relative py-2.5 flex items-center cursor-pointer group touch-none"
-              title="Hold and slide to seek"
+              title="Tap or slide to seek"
             >
-              <div className="relative w-full h-2 rounded-full bg-white/10 flex items-center">
-                <div
-                  className="h-full bg-gradient-to-r from-[#D4AF37] to-[#FA2D48] rounded-full shadow-[0_0_14px_#FA2D48] transition-all relative"
-                  style={{ width: `${currentDisplayProgress * 100}%` }}
-                >
-                  <div className="absolute right-0 top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_12px_#FA2D48] ring-2 ring-[#FA2D48]" />
+              <div className="relative w-full h-2 rounded-full bg-white/15 flex items-center">
+                <div className="absolute inset-0 rounded-full overflow-hidden pointer-events-none">
+                  <div
+                    className={cn(
+                      'w-full h-full bg-gradient-to-r from-[#D4AF37] to-[#FA2D48] rounded-full origin-left will-change-transform',
+                      isTapSeeking && !isScrubbing ? 'transition-transform duration-150 ease-out' : 'transition-none'
+                    )}
+                    style={{ transform: `scaleX(${currentDisplayProgress})` }}
+                  />
                 </div>
+                <div
+                  className={cn(
+                    'pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_12px_#FA2D48] ring-2 ring-[#FA2D48]',
+                    isTapSeeking && !isScrubbing ? 'transition-[left,transform] duration-150 ease-out' : 'transition-transform duration-100',
+                    isScrubbing ? 'w-4 h-4 scale-110' : 'w-3.5 h-3.5'
+                  )}
+                  style={{ left: `${currentDisplayProgress * 100}%` }}
+                />
               </div>
             </div>
           )}
@@ -572,21 +783,28 @@ export default function FullscreenPlayer({
           {timelineStyle === 'minimal' && (
             <div
               ref={scrubberRef}
+              data-no-global-haptic="true"
               onPointerDown={handlePointerDownScrub}
               onPointerMove={handlePointerMoveScrub}
               onPointerUp={handlePointerUpScrub}
               onPointerCancel={handlePointerUpScrub}
-              className="relative py-2 flex items-center cursor-pointer group touch-none"
-              title="Hold and slide to seek"
+              className="relative py-2.5 flex items-center cursor-pointer group touch-none"
+              title="Tap or slide to seek"
             >
               <div className="relative w-full h-1.5 flex items-center">
-                <div className="w-full h-[1px] bg-white/20" />
+                <div className="w-full h-[1.5px] bg-white/20" />
                 <div
-                  className="absolute left-0 h-[1.5px] bg-[#D4AF37]"
-                  style={{ width: `${currentDisplayProgress * 100}%` }}
+                  className={cn(
+                    'absolute left-0 right-0 h-[2px] bg-[#D4AF37] origin-left will-change-transform',
+                    isTapSeeking && !isScrubbing ? 'transition-transform duration-150 ease-out' : 'transition-none'
+                  )}
+                  style={{ transform: `scaleX(${currentDisplayProgress})` }}
                 />
                 <div
-                  className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#D4AF37] shadow-[0_0_8px_#D4AF37]"
+                  className={cn(
+                    'pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#D4AF37] shadow-[0_0_8px_#D4AF37]',
+                    isTapSeeking && !isScrubbing ? 'transition-[left] duration-150 ease-out' : ''
+                  )}
                   style={{ left: `${currentDisplayProgress * 100}%` }}
                 />
               </div>
@@ -650,9 +868,11 @@ export default function FullscreenPlayer({
               isPlaying ? onPause() : onPlay();
             }}
             className="w-16 h-16 sm:w-16 sm:h-16 short-land:w-11 short-land:h-11 rounded-full bg-white text-black flex items-center justify-center shadow-[0_4px_24px_rgba(255,255,255,0.3)] active:scale-95 transition-all"
-            aria-label={isPlaying ? 'Pause' : 'Play'}
+            aria-label={isBuffering ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
           >
-            {isPlaying ? (
+            {isBuffering ? (
+              <Loader2 size={28} className="animate-spin text-[#FA2D48]" />
+            ) : isPlaying ? (
               <Pause size={28} fill="black" />
             ) : (
               <Play size={28} fill="black" className="ml-1" />
@@ -696,7 +916,7 @@ export default function FullscreenPlayer({
             {isMuted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
           </button>
 
-          <div className="relative flex-1 flex items-center">
+          <div className="relative flex-1 flex items-center touch-none">
             <input
               type="range"
               min="0"
@@ -713,7 +933,7 @@ export default function FullscreenPlayer({
                 onVolumeChange(nextVol);
               }}
               className={cn(
-                'w-full h-1 rounded-full appearance-none cursor-pointer',
+                'w-full h-1 rounded-full appearance-none cursor-pointer touch-none',
                 'bg-white/20 accent-[#FA2D48] focus:outline-none'
               )}
               aria-label="Volume slider"
@@ -753,8 +973,9 @@ export default function FullscreenPlayer({
           {/* Download (With Real Streaming Circular Progress Ring) */}
           {onDownloadTrack && (
             <button
+              disabled={downloadProgress?.isDownloading}
               onClick={() => {
-                hapticSelection();
+                if (downloadProgress?.isDownloading) return;
                 onDownloadTrack();
               }}
               className={cn(
@@ -822,7 +1043,7 @@ export default function FullscreenPlayer({
               setShowLyrics((prev) => !prev);
             }}
             className={cn(
-              'flex items-center gap-1.5 px-4 py-2 short-land:py-1.5 rounded-full transition-all text-xs font-semibold backdrop-blur-2xl active:scale-95',
+              'flex items-center gap-1.5 px-4 py-2 short-land:py-1.5 rounded-full transition-all text-xs font-semibold backdrop-blur-2xl active:scale-95 whitespace-nowrap shrink-0',
               showLyrics
                 ? 'bg-white text-black shadow-[0_2px_12px_rgba(255,255,255,0.4)] font-bold'
                 : 'bg-black/40 border border-white/20 text-white shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30'
@@ -838,7 +1059,7 @@ export default function FullscreenPlayer({
               hapticSelection();
               onOpenQueue();
             }}
-            className="flex items-center gap-1.5 px-4 py-2 landscape:py-1.5 rounded-full bg-black/40 backdrop-blur-2xl border border-white/20 text-white text-xs font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30 transition-all active:scale-95"
+            className="flex items-center gap-1.5 px-4 py-2 landscape:py-1.5 rounded-full bg-black/40 backdrop-blur-2xl border border-white/20 text-white text-xs font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30 transition-all active:scale-95 whitespace-nowrap shrink-0"
             aria-label="View Queue"
           >
             <ListMusic size={14} />

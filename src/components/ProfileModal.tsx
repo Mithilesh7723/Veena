@@ -2,18 +2,25 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   X, Copy, Check, Edit3, Download, Upload,
   Bell, RefreshCw, Info, ImagePlus, Vibrate, LayoutGrid, Disc3,
-  HelpCircle, Mail, Send, ShieldCheck, ChevronRight, MonitorDown
+  HelpCircle, Mail, Send, ShieldCheck, ChevronRight, MonitorDown, Languages
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { pwaInstallService } from '@/services/pwaInstall';
+import {
+  MUSIC_LANGUAGE_OPTIONS,
+  getSelectedMusicLanguages,
+  setSelectedMusicLanguages,
+} from '@/services/saavnApi';
 import HelpSupportModal from '@/components/HelpSupportModal';
 import PrivacyPolicyModal from '@/components/PrivacyPolicyModal';
 import { cn } from '@/lib/utils';
-import { getAllPlaylists, getHistory, getSettings, savePlaylist, saveLibrary } from '@/services/offlineStorage';
+import { getAllPlaylists, getHistory, getSettings, savePlaylist, saveLibrary, saveSettings } from '@/services/offlineStorage';
 import type { AetheriaLibrary } from '@/types/music';
 import { hapticSelection, hapticSuccess, hapticLight, hapticMedium, isHapticsEnabled, setHapticsEnabled } from '@/services/haptics';
+import { registerBackHandler } from '@/services/backHandler';
 import { partyClient } from '@/services/partySync';
-import { NativeMediaNotification } from '@/services/mediaNotification';
+import { engine } from '@/services/audioEngine';
+import { NativeMediaNotification, mediaNotificationService } from '@/services/mediaNotification';
 import AvatarIcon, {
   AVATAR_PRESETS,
   getUserAvatar,
@@ -73,6 +80,19 @@ export default function ProfileModal({
     }
   });
 
+  const [musicLangs, setMusicLangs] = useState<string[]>(() => getSelectedMusicLanguages());
+
+  const handleToggleMusicLang = (id: string) => {
+    hapticSelection();
+    setMusicLangs((prev) => {
+      const exists = prev.includes(id);
+      if (exists && prev.length === 1) return prev; // Keep at least 1 active
+      const next = exists ? prev.filter((x) => x !== id) : [...prev, id];
+      setSelectedMusicLanguages(next);
+      return next;
+    });
+  };
+
   // Haptics & Vibration toggle
   const [hapticsEnabled, setHapticsLocal] = useState(() => isHapticsEnabled());
 
@@ -122,10 +142,6 @@ export default function ProfileModal({
       hapticSuccess();
     }
   };
-
-  // Homescreen widget active toggles (default both OFF per user instruction)
-  const [toggle4x2, setToggle4x2] = useState(false);
-  const [toggle2x2, setToggle2x2] = useState(false);
 
   const refreshWidgetStatus = useCallback(async () => {
     if (!isNative) return;
@@ -230,6 +246,14 @@ export default function ProfileModal({
     e.target.value = '';
   };
 
+  useEffect(() => {
+    if (!showWidgetSheet) return;
+    return registerBackHandler(() => {
+      setShowWidgetSheet(false);
+      return true;
+    }, 100);
+  }, [showWidgetSheet]);
+
   const handleSaveName = () => {
     const trimmed = nameInput.trim();
     if (trimmed) {
@@ -237,6 +261,7 @@ export default function ProfileModal({
       try {
         localStorage.setItem('veena_party_user_name', trimmed);
         window.dispatchEvent(new Event('storage'));
+        window.dispatchEvent(new CustomEvent('veena_profile_name_changed'));
       } catch (_) {}
       partyClient.updateName(trimmed);
       onNameChange?.(trimmed);
@@ -249,9 +274,7 @@ export default function ProfileModal({
     hapticSelection();
     setNotificationsEnabled((prev) => {
       const next = !prev;
-      try {
-        localStorage.setItem('veena_notifications_enabled', String(next));
-      } catch (_) {}
+      mediaNotificationService.setNotificationsEnabled(next);
       return next;
     });
   };
@@ -277,54 +300,61 @@ export default function ProfileModal({
     });
   };
 
-  const handleToggleWidget = async (type: '4x2' | '2x2') => {
+  const handlePinWidget = async (type: '4x2' | '2x2') => {
     hapticSelection();
-    const isCurrentlyActive = type === '4x2' ? toggle4x2 : toggle2x2;
-
-    if (isCurrentlyActive) {
-      // User toggles OFF
-      if (type === '4x2') setToggle4x2(false);
-      else setToggle2x2(false);
-      hapticLight();
-      setWidgetActionAlert(
-        `Widget deactivated. To remove it from your homescreen, touch and hold the ${type === '4x2' ? '4 × 2' : '2 × 2'} widget and tap Remove.`
-      );
-      return;
-    }
-
-    // User toggles ON
     try {
       const res = await NativeMediaNotification.requestPinWidget({ type });
-      if (type === '4x2') setToggle4x2(true);
-      else setToggle2x2(true);
-
+      await refreshWidgetStatus();
       if (res?.alreadyExists) {
         hapticLight();
-        setWidgetActionAlert(`Only one ${type === '4x2' ? '4 × 2' : '2 × 2'} widget is allowed on your homescreen.`);
+        setWidgetActionAlert(`A ${type === '4x2' ? '4 × 2' : '2 × 2'} widget is already active on your homescreen.`);
         return;
       }
       if (res?.requested) {
         hapticSuccess();
+        setWidgetActionAlert(`Pin prompt sent for the ${type === '4x2' ? '4 × 2' : '2 × 2'} widget.`);
       } else if (!res?.supported) {
         setWidgetActionAlert(
           'Your launcher does not support one-tap pinning. Touch and hold an empty space on your homescreen, choose Widgets, and select Veena.'
         );
       }
     } catch (e) {
-      console.warn('handleToggleWidget error:', e);
+      console.warn('handlePinWidget error:', e);
     }
   };
 
-  const handleCheckUpdates = () => {
+  const handleCheckUpdates = async () => {
     hapticSelection();
     setCheckingUpdates(true);
     setUpdateMessage(null);
-    setTimeout(() => {
-      setCheckingUpdates(false);
-      setUpdateMessage('You are on the latest version.');
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tid = ac ? setTimeout(() => ac.abort(), 4000) : null;
+    try {
+      const res = await fetch('https://api.github.com/repos/horizonflare/veena-music/releases/latest', {
+        signal: ac?.signal,
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const remoteTag = String(data?.tag_name || '').replace(/^v/i, '').trim();
+        const localTag = APP_VERSION.replace(/^v/i, '').trim();
+        if (remoteTag && remoteTag !== localTag) {
+          setUpdateMessage(`Update v${remoteTag} available (current v${localTag}).`);
+        } else {
+          setUpdateMessage(`You are up to date (v${localTag}).`);
+        }
+      } else {
+        setUpdateMessage(`Current build ${APP_VERSION} • remote release check unavailable (${res.status}).`);
+      }
       hapticLight();
-      setTimeout(() => setUpdateMessage(null), 3500);
-    }, 1200);
+    } catch {
+      setUpdateMessage(`Current build ${APP_VERSION} • connect to check remote releases.`);
+      hapticLight();
+    } finally {
+      if (tid) clearTimeout(tid);
+      setCheckingUpdates(false);
+      setTimeout(() => setUpdateMessage(null), 4000);
+    }
   };
 
   const buildBackupPayload = async (): Promise<AetheriaLibrary> => {
@@ -393,7 +423,14 @@ export default function ProfileModal({
         }
       }
       if (data.settings) {
+        await saveSettings(data.settings);
         await saveLibrary(data);
+        if (data.settings.quality) engine.setQuality(data.settings.quality);
+        if (data.settings.losslessHz) engine.setLosslessHz(data.settings.losslessHz);
+        if (data.settings.eqEnabled !== undefined) engine.setEqualizerEnabled(data.settings.eqEnabled);
+        if (data.settings.eqPreset || Array.isArray(data.settings.eqBands)) {
+          engine.applyEqPreset(data.settings.eqPreset || 'custom', data.settings.eqBands);
+        }
       }
 
       hapticSuccess();
@@ -409,14 +446,14 @@ export default function ProfileModal({
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 select-none animate-in fade-in duration-200"
+      className="fixed inset-0 z-[200] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 select-none veena-fade-in"
       role="dialog"
       aria-modal="true"
       aria-label="Profile"
     >
       {/* Translucent Backdrop */}
       <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-xl"
+        className="absolute inset-0 bg-black/70 backdrop-blur-xl"
         onClick={() => {
           hapticLight();
           onClose();
@@ -428,8 +465,7 @@ export default function ProfileModal({
         onClick={(e) => e.stopPropagation()}
         className={cn(
           'relative z-10 w-full max-w-md landscape:max-w-4xl md:max-w-3xl max-h-[92vh] rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
-          'bg-[#0C0C10]/95 backdrop-blur-3xl border border-white/20',
-          'shadow-[0_24px_80px_rgba(0,0,0,0.95),inset_0_1.5px_2px_rgba(255,255,255,0.3)]',
+          'veena-liquid-sheet veena-sheet-in',
           'flex flex-col overflow-hidden'
         )}
       >
@@ -461,10 +497,10 @@ export default function ProfileModal({
           {/* ── LEFT COLUMN: Identity, Avatar & Backup ── */}
           <div className="space-y-4">
             {/* ── 1. USER IDENTITY & MONOCHROME AVATAR ──────────────────── */}
-        <div className="rounded-2xl bg-white/[0.05] border border-white/15 p-4 space-y-3.5">
+        <div className="rounded-2xl veena-liquid-panel p-4 space-y-3.5">
           <div className="flex items-center gap-4">
             {/* Minimalist Avatar Frame */}
-            <div className="relative w-14 h-14 rounded-2xl bg-white/[0.08] border border-white/20 shadow-sm flex items-center justify-center flex-shrink-0 overflow-hidden">
+            <div className="relative w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.12] shadow-sm flex items-center justify-center flex-shrink-0 overflow-hidden">
               <AvatarIcon id={selectedAvatar} size={24} />
             </div>
 
@@ -590,9 +626,9 @@ export default function ProfileModal({
             <button
               onClick={handleExportFile}
               disabled={loading}
-              className="flex items-center gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 active:scale-95 transition-all text-left"
+              className="flex items-center gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-2xl veena-liquid-panel hover:bg-white/[0.05] active:scale-95 transition-all text-left"
             >
-              <div className="w-7 h-7 rounded-lg bg-white/[0.08] border border-white/15 flex items-center justify-center text-white/80 flex-shrink-0">
+              <div className="w-7 h-7 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-white/80 flex-shrink-0">
                 <Download size={13} />
               </div>
               <div className="min-w-0">
@@ -607,9 +643,9 @@ export default function ProfileModal({
                 fileInputRef.current?.click();
               }}
               disabled={loading}
-              className="flex items-center gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 active:scale-95 transition-all text-left"
+              className="flex items-center gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-2xl veena-liquid-panel hover:bg-white/[0.05] active:scale-95 transition-all text-left"
             >
-              <div className="w-7 h-7 rounded-lg bg-white/[0.08] border border-white/15 flex items-center justify-center text-white/80 flex-shrink-0">
+              <div className="w-7 h-7 rounded-lg bg-white/[0.04] border border-white/10 flex items-center justify-center text-white/80 flex-shrink-0">
                 <Upload size={13} />
               </div>
               <div className="min-w-0">
@@ -635,11 +671,11 @@ export default function ProfileModal({
               System & Playback
             </p>
 
-            <div className="rounded-2xl bg-white/[0.05] border border-white/15 overflow-hidden divide-y divide-white/[0.08]">
+            <div className="rounded-2xl veena-liquid-panel overflow-hidden divide-y divide-white/[0.06]">
               {/* Notifications */}
               <div className="flex items-center justify-between p-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/70">
+                  <div className="w-7 h-7 rounded-lg bg-white/[0.04] flex items-center justify-center text-white/70">
                     <Bell size={13} />
                   </div>
                   <div>
@@ -789,6 +825,38 @@ export default function ProfileModal({
                 </div>
               )}
 
+              {/* Music Languages Preference */}
+              <div className="p-3 border-t border-white/[0.04] space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-[#FA2D48]">
+                    <Languages size={13} />
+                  </div>
+                  <div>
+                    <p className="text-white font-semibold text-xs">Music Languages</p>
+                    <p className="text-white/40 text-[10px]">Personalizes charts, mixes & discovery feeds</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {MUSIC_LANGUAGE_OPTIONS.map((lang) => {
+                    const active = musicLangs.includes(lang.id);
+                    return (
+                      <button
+                        key={lang.id}
+                        onClick={() => handleToggleMusicLang(lang.id)}
+                        className={cn(
+                          'px-2.5 py-1 rounded-full text-[11px] font-semibold transition-all active:scale-95 border',
+                          active
+                            ? 'bg-[#FA2D48]/20 border-[#FA2D48]/50 text-white shadow-sm'
+                            : 'bg-white/[0.05] border-white/10 text-white/55 hover:text-white'
+                        )}
+                      >
+                        {lang.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
             {/* App Version */}
             <div className="flex items-center justify-between p-3 border-t border-white/[0.04]">
               <div className="flex items-center gap-2.5">
@@ -813,7 +881,7 @@ export default function ProfileModal({
           </div>
 
           {updateMessage && (
-            <p className="text-center text-xs text-white/80 font-medium animate-in fade-in">
+            <p className="text-center text-xs text-white/80 font-medium veena-fade-in">
               {updateMessage}
             </p>
           )}
@@ -825,7 +893,7 @@ export default function ProfileModal({
             Help & Support
           </p>
 
-          <div className="rounded-2xl bg-white/[0.05] border border-white/15 overflow-hidden divide-y divide-white/[0.08]">
+          <div className="rounded-2xl veena-liquid-panel overflow-hidden divide-y divide-white/[0.06]">
             {/* Help / Suggestion Interactive Sheet Trigger */}
             <button
               onClick={() => {
@@ -951,12 +1019,15 @@ export default function ProfileModal({
 
       {/* Homescreen Widget Configuration Sheet */}
       {showWidgetSheet && (
-        <div 
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200"
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Homescreen Widgets"
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-md flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 veena-fade-in"
           onClick={() => setShowWidgetSheet(false)}
         >
           <div 
-            className="w-full sm:max-w-md bg-[#131318]/95 backdrop-blur-2xl border border-white/10 rounded-t-[32px] sm:rounded-[32px] p-6 shadow-[0_-12px_40px_rgba(0,0,0,0.8),inset_0_1px_1px_rgba(255,255,255,0.15)] flex flex-col gap-5 max-h-[85vh] overflow-y-auto animate-in slide-in-from-bottom duration-300"
+            className="w-full sm:max-w-md veena-liquid-sheet veena-sheet-in rounded-t-[32px] landscape:rounded-[32px] sm:rounded-[32px] p-6 flex flex-col gap-5 max-h-[85vh] overflow-y-auto relative"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -984,9 +1055,9 @@ export default function ProfileModal({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="text-white text-sm font-semibold">4 × 2 Panoramic</span>
-                    {toggle4x2 && (
+                    {widgetStatus.has4x2 && (
                       <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-mono font-medium tracking-tight">
-                        ACTIVE
+                        {widgetStatus.count4x2 > 1 ? `ACTIVE (${widgetStatus.count4x2})` : 'ACTIVE'}
                       </span>
                     )}
                   </div>
@@ -995,22 +1066,17 @@ export default function ProfileModal({
                   </p>
                 </div>
 
-                {/* ON / OFF Switch */}
                 <button
                   type="button"
-                  onClick={() => handleToggleWidget('4x2')}
+                  onClick={() => handlePinWidget('4x2')}
                   className={cn(
-                    'w-12 h-7 rounded-full transition-colors relative flex items-center px-0.5 flex-shrink-0 cursor-pointer shadow-inner',
-                    toggle4x2 ? 'bg-[#34C759]' : 'bg-white/20'
+                    'px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 flex-shrink-0 border',
+                    widgetStatus.has4x2
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                      : 'bg-[#FA2D48] border-[#FA2D48]/50 text-white shadow-sm'
                   )}
-                  aria-label="Toggle 4x2 widget"
                 >
-                  <div
-                    className={cn(
-                      'w-6 h-6 rounded-full bg-white shadow-md transition-transform duration-200',
-                      toggle4x2 ? 'translate-x-5' : 'translate-x-0'
-                    )}
-                  />
+                  {widgetStatus.has4x2 ? 'Pinned' : 'Add Widget'}
                 </button>
               </div>
 
@@ -1019,9 +1085,9 @@ export default function ProfileModal({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="text-white text-sm font-semibold">2 × 2 Compact</span>
-                    {toggle2x2 && (
+                    {widgetStatus.has2x2 && (
                       <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-mono font-medium tracking-tight">
-                        ACTIVE
+                        {widgetStatus.count2x2 > 1 ? `ACTIVE (${widgetStatus.count2x2})` : 'ACTIVE'}
                       </span>
                     )}
                   </div>
@@ -1030,29 +1096,24 @@ export default function ProfileModal({
                   </p>
                 </div>
 
-                {/* ON / OFF Switch */}
                 <button
                   type="button"
-                  onClick={() => handleToggleWidget('2x2')}
+                  onClick={() => handlePinWidget('2x2')}
                   className={cn(
-                    'w-12 h-7 rounded-full transition-colors relative flex items-center px-0.5 flex-shrink-0 cursor-pointer shadow-inner',
-                    toggle2x2 ? 'bg-[#34C759]' : 'bg-white/20'
+                    'px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 flex-shrink-0 border',
+                    widgetStatus.has2x2
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                      : 'bg-[#FA2D48] border-[#FA2D48]/50 text-white shadow-sm'
                   )}
-                  aria-label="Toggle 2x2 widget"
                 >
-                  <div
-                    className={cn(
-                      'w-6 h-6 rounded-full bg-white shadow-md transition-transform duration-200',
-                      toggle2x2 ? 'translate-x-5' : 'translate-x-0'
-                    )}
-                  />
+                  {widgetStatus.has2x2 ? 'Pinned' : 'Add Widget'}
                 </button>
               </div>
             </div>
 
             {/* Status Notice */}
             {widgetActionAlert && (
-              <div className="p-3.5 rounded-2xl bg-white/[0.06] border border-white/15 flex items-start gap-3 animate-in fade-in duration-200">
+              <div className="p-3.5 rounded-2xl bg-white/[0.06] border border-white/15 flex items-start gap-3 veena-fade-in">
                 <Info size={15} className="text-amber-400 shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-white/85 leading-relaxed">{widgetActionAlert}</p>

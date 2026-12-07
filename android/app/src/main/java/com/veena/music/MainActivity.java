@@ -79,6 +79,11 @@ public class MainActivity extends BridgeActivity {
             getBridge().getWebView().setBackgroundColor(android.graphics.Color.parseColor("#050507"));
             getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
             getBridge().getWebView().getSettings().setOffscreenPreRaster(true);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                try {
+                    getBridge().getWebView().setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                } catch (Exception ignored) {}
+            }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
                 getBridge().getWebView().getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             }
@@ -103,24 +108,50 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onPause() {
+        super.onPause();
+        // Keep Chromium WebView timers active in background while a media session is loaded
+        // so notification Play/Pause/Next controls execute immediately without opening the app.
+        if (MediaNotificationPlugin.hasActiveSession() && getBridge() != null && getBridge().getWebView() != null) {
+            try {
+                getBridge().getWebView().resumeTimers();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            try {
+                getBridge().getWebView().resumeTimers();
+            } catch (Exception ignored) {}
+        }
         checkFullscreenIntent(getIntent());
     }
 
     private void checkFullscreenIntent(android.content.Intent intent) {
-        if (intent != null && intent.getBooleanExtra("open_fullscreen", false)) {
-            intent.removeExtra("open_fullscreen");
-            if (getBridge() != null && getBridge().getWebView() != null) {
-                getBridge().getWebView().postDelayed(() -> {
-                    try {
-                        getBridge().getWebView().evaluateJavascript(
-                                "window.dispatchEvent(new CustomEvent('veena:open_fullscreen'));",
-                                null
-                        );
-                    } catch (Exception ignored) {}
-                }, 400);
+        if (intent == null) return;
+        boolean openFs = intent.getBooleanExtra("open_fullscreen", false);
+        String widgetAct = intent.getStringExtra("widget_action");
+        if (!openFs && (widgetAct == null || widgetAct.isEmpty())) return;
+
+        if (openFs) intent.removeExtra("open_fullscreen");
+        if (widgetAct != null) intent.removeExtra("widget_action");
+
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            final String js;
+            if (openFs) {
+                js = "window.__veenaPendingFullscreen = true; window.dispatchEvent(new CustomEvent('veena:open_fullscreen'));";
+            } else {
+                js = "window.__veenaPendingWidgetAction = " + org.json.JSONObject.quote(widgetAct) + "; window.dispatchEvent(new CustomEvent('veena:widget_action', { detail: " + org.json.JSONObject.quote(widgetAct) + " }));";
             }
+            getBridge().getWebView().post(() -> {
+                try { getBridge().getWebView().evaluateJavascript(js, null); } catch (Exception ignored) {}
+            });
+            getBridge().getWebView().postDelayed(() -> {
+                try { getBridge().getWebView().evaluateJavascript(js, null); } catch (Exception ignored) {}
+            }, 600);
         }
     }
 }

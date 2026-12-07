@@ -19,7 +19,7 @@ export default function MusicalWaves({
   const heightClass = {
     xs: 'h-2.5 gap-[1.5px]',
     sm: 'h-3.5 gap-[2px]',
-    md: 'h-4.5 gap-[2.5px]',
+    md: 'h-[18px] gap-[2.5px]',
     lg: 'h-6 gap-1',
   }[size];
 
@@ -59,28 +59,6 @@ export default function MusicalWaves({
           }}
         />
       ))}
-      <style>{`
-        @keyframes veena-wave-0 {
-          0% { transform: scaleY(0.25); }
-          50% { transform: scaleY(0.92); }
-          100% { transform: scaleY(0.42); }
-        }
-        @keyframes veena-wave-1 {
-          0% { transform: scaleY(0.85); }
-          50% { transform: scaleY(0.28); }
-          100% { transform: scaleY(1); }
-        }
-        @keyframes veena-wave-2 {
-          0% { transform: scaleY(0.35); }
-          50% { transform: scaleY(0.95); }
-          100% { transform: scaleY(0.22); }
-        }
-        @keyframes veena-wave-3 {
-          0% { transform: scaleY(0.9); }
-          50% { transform: scaleY(0.22); }
-          100% { transform: scaleY(0.78); }
-        }
-      `}</style>
     </div>
   );
 }

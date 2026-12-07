@@ -13,7 +13,6 @@ import HomeExplore from '@/components/HomeExplore';
 import BrowseView from '@/components/BrowseView';
 import SearchExplore from '@/components/SearchExplore';
 import PlaylistView from '@/components/PlaylistView';
-import PersonaRadar from '@/components/PersonaRadar';
 import PlayerDock from '@/components/PlayerDock';
 import FullscreenPlayer from '@/components/FullscreenPlayer';
 import QualitySelectorModal from '@/components/QualitySelectorModal';
@@ -26,19 +25,21 @@ import SleepTimerModal from '@/components/SleepTimerModal';
 import AddToPlaylistModal from '@/components/AddToPlaylistModal';
 import LoadingScreen from '@/components/LoadingScreen';
 import AvatarIcon, { getUserAvatar } from '@/components/ui/AvatarIcon';
+import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 
 // Memoized views to avoid re-rendering entire screen during high-frequency audio playback
 const MemoHomeExplore = React.memo(HomeExplore);
 const MemoBrowseView = React.memo(BrowseView);
 const MemoSearchExplore = React.memo(SearchExplore);
 const MemoPlaylistView = React.memo(PlaylistView);
-const MemoPersonaRadar = React.memo(PersonaRadar);
 
 import { engine } from '@/services/audioEngine';
-import { buildTrack, fetchLyrics, CURATED_TRACKS, type SearchResult } from '@/services/musicApi';
+import { publishPlaybackProgress } from '@/services/playbackProgress';
+import { buildTrack, fetchLyrics, saavnGetRecommendations, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
 import { hapticSelection, hapticLight, hapticSuccess } from '@/services/haptics';
 import { mediaNotificationService } from '@/services/mediaNotification';
 import { partyClient, type PartyConnectionState } from '@/services/partySync';
+import { vLock } from '@/services/vLock';
 import {
   appendHistory, getAllLikedTrackIds, toggleLikeTrack,
   downloadTrack, isTrackDownloaded, toggleDownloadTrack,
@@ -46,14 +47,37 @@ import {
 } from '@/services/offlineStorage';
 import { precacheAppImages } from '@/services/imageOfflineCache';
 import { sleepTimerService } from '@/services/sleepTimer';
-import { handleBackGesture } from '@/services/backHandler';
+import { handleBackGesture, subscribeBackHandlerCount } from '@/services/backHandler';
 import type { PlayerState, Track, LyricLine, AudioQuality, PartyPeer, Playlist } from '@/types/music';
 
-type NavTab = 'home' | 'browse' | 'library' | 'search' | 'persona';
+type NavTab = 'home' | 'browse' | 'library' | 'search';
+
+function readSavedQuality(): AudioQuality {
+  try {
+    const q = localStorage.getItem('veena_audio_quality');
+    if (q === 'low' || q === 'medium' || q === 'high' || q === 'lossless') return q;
+    const raw = localStorage.getItem('veena_state');
+    if (raw) {
+      const s = JSON.parse(raw);
+      if (s?.quality === 'low' || s?.quality === 'medium' || s?.quality === 'high' || s?.quality === 'lossless') {
+        return s.quality;
+      }
+    }
+  } catch (_) {}
+  return 'lossless';
+}
+
+function readSavedLosslessHz(): 48000 | 96000 | 192000 {
+  try {
+    const hz = Number(localStorage.getItem('veena_lossless_hz'));
+    if (hz === 48000 || hz === 96000 || hz === 192000) return hz;
+  } catch (_) {}
+  return 192000;
+}
 
 const DEFAULT_STATE: PlayerState = {
-  currentTrack: CURATED_TRACKS[0] as Track,
-  queue: CURATED_TRACKS as Track[],
+  currentTrack: null,
+  queue: [],
   queueIndex: 0,
   isPlaying: false,
   progress: 0,
@@ -61,8 +85,8 @@ const DEFAULT_STATE: PlayerState = {
   isMuted: false,
   shuffle: false,
   repeat: 'none',
-  quality: 'lossless',
-  losslessHz: 192000,
+  quality: readSavedQuality(),
+  losslessHz: readSavedLosslessHz(),
   isBuffering: false,
 };
 
@@ -118,11 +142,24 @@ export default function App() {
 
   const partyCodeRef = useRef(partyCode);
   const isPartyHostRef = useRef(isPartyHost);
+  const guestPersonalPauseRef = useRef(false);
+  const partyEventSeqRef = useRef(0);
+  const autoplayRecoSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (partyToastTimer.current) clearTimeout(partyToastTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     partyCodeRef.current = partyCode;
     isPartyHostRef.current = isPartyHost;
     engine.isPartyGuest = !!(partyCode && !isPartyHost);
+    engine.setPartySyncMode(Boolean(partyCode));
+    if (!partyCode) {
+      guestPersonalPauseRef.current = false;
+    }
   }, [partyCode, isPartyHost]);
 
   useEffect(() => {
@@ -140,6 +177,14 @@ export default function App() {
       return true;
     }
   });
+  const [autoplayRadio, setAutoplayRadio] = useState(() => {
+    try {
+      return localStorage.getItem('veena_autoplay_radio') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const lastAutoRecoTrackRef = useRef<string | null>(null);
 
   useEffect(() => {
     const onAutoStandByChanged = (e: Event) => {
@@ -147,49 +192,139 @@ export default function App() {
       setAutoStandByEnabled(custom.detail?.enabled ?? true);
     };
     window.addEventListener('veena_auto_standby_changed', onAutoStandByChanged);
-    return () => window.removeEventListener('veena_auto_standby_changed', onAutoStandByChanged);
-  }, []);
 
-  // Listen for native Android widget open_fullscreen intent and app url open
-  useEffect(() => {
-    const handleOpenFullscreen = () => {
+    // Handle widget / notification cold-start fullscreen & deep link intents
+    if ((window as any).__veenaPendingFullscreen) {
+      delete (window as any).__veenaPendingFullscreen;
       setFullscreen(true);
-    };
-    window.addEventListener('veena:open_fullscreen', handleOpenFullscreen);
-
+    }
     if (typeof window !== 'undefined' && (window.location.search.includes('open_fullscreen=true') || window.location.hash.includes('open_fullscreen=true'))) {
       setFullscreen(true);
     }
+    const openFs = () => {
+      delete (window as any).__veenaPendingFullscreen;
+      setFullscreen(true);
+    };
+    window.addEventListener('veena:open_fullscreen', openFs);
 
+    let cleanedUp = false;
     let urlListenerSub: any = null;
     CapApp.addListener('appUrlOpen', (event) => {
-      if (event?.url && (event.url.includes('open_fullscreen=true') || event.url.includes('fullscreen=true'))) {
+      if (!event?.url) return;
+      if (event.url.includes('open_fullscreen=true') || event.url.includes('fullscreen=true')) {
         setFullscreen(true);
       }
+      try {
+        const parsed = new URL(event.url);
+        const party = parsed.searchParams.get('party');
+        const hostIp = parsed.searchParams.get('ip') || parsed.searchParams.get('host') || '';
+        const port = parsed.searchParams.get('port') || '';
+        if (party && /^\d{6}$/.test(party)) {
+          const targetHost = hostIp && port && !hostIp.includes(':') ? `${hostIp}:${port}` : hostIp;
+          window.dispatchEvent(new CustomEvent('veena:join_party_url', { detail: { code: party, hostIp: targetHost || undefined } }));
+          setShowParty(true);
+        }
+      } catch {}
     }).then(sub => {
-      urlListenerSub = sub;
+      if (cleanedUp) {
+        try { sub?.remove?.(); } catch {}
+      } else {
+        urlListenerSub = sub;
+      }
+    }).catch(() => {});
+
+    let stateListenerSub: any = null;
+    CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (!isActive) {
+        engine.saveState();
+      }
+    }).then(sub => {
+      if (cleanedUp) {
+        try { sub?.remove?.(); } catch {}
+      } else {
+        stateListenerSub = sub;
+      }
     }).catch(() => {});
 
     return () => {
-      window.removeEventListener('veena:open_fullscreen', handleOpenFullscreen);
+      cleanedUp = true;
+      window.removeEventListener('veena_auto_standby_changed', onAutoStandByChanged);
+      window.removeEventListener('veena:open_fullscreen', openFs);
       if (urlListenerSub && typeof urlListenerSub.remove === 'function') {
         urlListenerSub.remove();
+      }
+      if (stateListenerSub && typeof stateListenerSub.remove === 'function') {
+        stateListenerSub.remove();
       }
     };
   }, []);
 
+  const [inputFocused, setInputFocused] = useState(false);
+  const [sidebarDisplayName, setSidebarDisplayName] = useState(() => {
+    try { return localStorage.getItem('veena_party_user_name') || 'Listener'; } catch { return 'Listener'; }
+  });
+  const [supportedSampleRates, setSupportedSampleRates] = useState<Record<48000 | 96000 | 192000, boolean>>({ 48000: true, 96000: true, 192000: true });
+
+  useEffect(() => {
+    let focusOutTimer: ReturnType<typeof setTimeout> | null = null;
+    const onFocusIn = (e: FocusEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || (e.target as HTMLElement | null)?.isContentEditable) {
+        setInputFocused(true);
+      }
+    };
+    const onFocusOut = () => {
+      if (focusOutTimer) clearTimeout(focusOutTimer);
+      focusOutTimer = setTimeout(() => {
+        const el = document.activeElement as HTMLElement | null;
+        const tag = el?.tagName?.toLowerCase();
+        setInputFocused(tag === 'input' || tag === 'textarea' || !!el?.isContentEditable);
+      }, 60);
+    };
+    const syncName = () => {
+      try { setSidebarDisplayName(localStorage.getItem('veena_party_user_name') || 'Listener'); } catch {}
+    };
+    window.addEventListener('focusin', onFocusIn);
+    window.addEventListener('focusout', onFocusOut);
+    window.addEventListener('veena_profile_name_changed', syncName);
+    window.addEventListener('storage', syncName);
+    return () => {
+      if (focusOutTimer) clearTimeout(focusOutTimer);
+      window.removeEventListener('focusin', onFocusIn);
+      window.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('veena_profile_name_changed', syncName);
+      window.removeEventListener('storage', syncName);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (showQuality) {
+      setSupportedSampleRates(engine.getSampleRateSupport().supported);
+    }
+  }, [showQuality]);
+
+  const standByOrientTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     let timeoutId: any = null;
+    const prevLandRef = { current: false };
+    const mql = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(orientation: landscape)')
+      : null;
+
     const checkOrientation = () => {
       if (typeof window === 'undefined') return;
-      // Guard: if user is typing or keyboard is visible, don't toggle landscape
       if (isInputFocused()) return;
 
       const w = window.innerWidth;
       const h = window.innerHeight;
-      const isLand = w > h && (w / h >= 1.2);
+      const isLand = (mql ? mql.matches : w > h) && w > h && (w / Math.max(1, h) >= 1.2);
       setIsLandscape(isLand);
-      if (!isLand) {
+      if (isLand) {
+        prevLandRef.current = true;
+      } else if (!isLand && prevLandRef.current) {
+        // Only clear manualStandBy when physically returning from landscape -> portrait (prevents launch race)
+        prevLandRef.current = false;
         setStandByDismissed(false);
         setManualStandBy(false);
       }
@@ -197,22 +332,24 @@ export default function App() {
 
     const debouncedCheck = () => {
       if (timeoutId) clearTimeout(timeoutId);
-      timeoutId = setTimeout(checkOrientation, 50);
+      // 220ms settle lets Android BLASTSyncEngine rotation snapshot finish before React swaps heavy layout
+      timeoutId = setTimeout(checkOrientation, 220);
     };
 
     checkOrientation();
+    mql?.addEventListener?.('change', debouncedCheck);
     window.addEventListener('resize', debouncedCheck);
     window.addEventListener('orientationchange', debouncedCheck);
     return () => {
       if (timeoutId) clearTimeout(timeoutId);
+      mql?.removeEventListener?.('change', debouncedCheck);
       window.removeEventListener('resize', debouncedCheck);
       window.removeEventListener('orientationchange', debouncedCheck);
     };
   }, []);
 
-  const anyModalActive = showProfile || showParty || showEqualizer || showAddToPlaylist || showSleepTimer || showQuality;
+  const anyModalActive = showProfile || showParty || showEqualizer || showAddToPlaylist || showSleepTimer || showQuality || showQueue;
 
-  // Check if keyboard / text field is focused so rotation doesn't hijack user input
   const isInputFocused = () => {
     if (typeof document === 'undefined') return false;
     const el = document.activeElement;
@@ -222,11 +359,44 @@ export default function App() {
   };
 
   // StandBy Clock mode: active when explicitly toggled OR auto in landscape (only when auto-dock enabled, no modals open, and user not typing)
-  const isStandByActive = manualStandBy || (!standByDismissed && isLandscape && autoStandByEnabled && !anyModalActive && !isInputFocused());
+  const isStandByActive = manualStandBy || (!standByDismissed && isLandscape && autoStandByEnabled && !anyModalActive && !inputFocused);
+  const isSyncActive = Boolean(partyCode);
 
   const updateState = useCallback((patch: Partial<PlayerState>) => {
     setPlayerState(prev => ({ ...prev, ...patch }));
   }, []);
+
+  // Infinite Autoplay Radio: pre-populate Up Next when playing the final song in queue
+  useEffect(() => {
+    const cur = playerState.currentTrack;
+    if (!autoplayRadio || !cur || !playerState.isPlaying) return;
+    if (partyCode && !isPartyHost) return;
+    if (engine.queue.length === 0 || engine.queueIndex < engine.queue.length - 1) return;
+    if (lastAutoRecoTrackRef.current === cur.id) return;
+
+    lastAutoRecoTrackRef.current = cur.id;
+    let cancelled = false;
+    (async () => {
+      try {
+        const recos = await saavnGetRecommendations(cur.id, playerState.quality);
+        if (cancelled || recos.length === 0) return;
+        const existingIds = new Set(engine.queue.map((t) => t.id));
+        const fresh = recos.filter((r) => !existingIds.has(r.id)).slice(0, 8);
+        if (fresh.length === 0) return;
+        const built = await Promise.all(fresh.map((r) => buildTrack(r, playerState.quality)));
+        if (cancelled) return;
+        for (const t of built) {
+          if (!engine.queue.some((q) => q.id === t.id)) {
+            engine.appendToQueue(t);
+          }
+        }
+        updateState({ queue: [...engine.queue] });
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [autoplayRadio, playerState.currentTrack?.id, playerState.isPlaying, playerState.quality, engine.queue.length, engine.queueIndex, partyCode, isPartyHost, updateState]);
 
   // Back button state reference for gesture handling
   const stateRef = useRef({
@@ -256,9 +426,24 @@ export default function App() {
     manualStandBy,
   };
 
+  const exitStandByMode = useCallback((wasManual: boolean) => {
+    setStandByDismissed(true);
+    if (wasManual) {
+      setManualStandBy(false);
+      if (standByOrientTimerRef.current) {
+        clearTimeout(standByOrientTimerRef.current);
+      }
+      mediaNotificationService.setScreenOrientation('portrait');
+      standByOrientTimerRef.current = setTimeout(() => {
+        standByOrientTimerRef.current = null;
+        mediaNotificationService.setScreenOrientation('unspecified');
+      }, 350);
+    }
+  }, []);
+
   const dismissTopOverlay = useCallback(() => {
-    // 1. Check custom registered child handlers (sub-views, picker modals)
-    if (handleBackGesture()) return true;
+    // 1. Check inner modal sub-dialogs first (priority >= 50: WidgetSheet, Help, Privacy, Party setup step)
+    if (handleBackGesture(50, Infinity)) return true;
 
     const s = stateRef.current;
     if (s.showProfile) { setShowProfile(false); return true; }
@@ -268,44 +453,97 @@ export default function App() {
     if (s.showParty) { setShowParty(false); return true; }
     if (s.showQueue) { setShowQueue(false); return true; }
     if (s.showQuality) { setShowQuality(false); return true; }
-    if (s.isStandByActive) { 
-      setStandByDismissed(true); 
-      if (s.manualStandBy) {
-        setManualStandBy(false);
-        mediaNotificationService.setScreenOrientation('portrait');
-        setTimeout(() => {
-          mediaNotificationService.setScreenOrientation('unspecified');
-        }, 350);
-      }
-      return true; 
+    if (s.isStandByActive) {
+      exitStandByMode(s.manualStandBy);
+      return true;
     }
     if (s.fullscreen) { setFullscreen(false); return true; }
+
+    // 2. Check tab-level overlays/sub-sheets (CollectionDetailModal, LocalMusicView, etc.)
+    if (handleBackGesture(-Infinity, 49)) return true;
+
     if (s.activeTab !== 'home') { setActiveTab('home'); return true; }
     return false;
-  }, []);
+  }, [exitStandByMode]);
 
-  // Push history state when any overlay/modal opens so system back navigates it
+  // Push a single history marker when overlay stack goes 0 -> active, and keep popstate in sync
+  const [subOverlayCount, setSubOverlayCount] = useState(0);
+  useEffect(() => subscribeBackHandlerCount(setSubOverlayCount), []);
+
+  const overlayPushCountRef = useRef(0);
+  const handlingPopStateRef = useRef(false);
+  const ignoringProgrammaticPopStateRef = useRef(false);
+  const ignorePopTimerRef = useRef<number | null>(null);
+  const popStateResetTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
-    const hasOverlay = showSleepTimer || showAddToPlaylist || showEqualizer || showParty || showProfile || showQueue || showQuality || fullscreen || isStandByActive;
-    if (hasOverlay) {
+    const hasOverlay =
+      showSleepTimer ||
+      showAddToPlaylist ||
+      showEqualizer ||
+      showParty ||
+      showProfile ||
+      showQueue ||
+      showQuality ||
+      fullscreen ||
+      isStandByActive ||
+      subOverlayCount > 0;
+    if (hasOverlay && overlayPushCountRef.current === 0) {
+      overlayPushCountRef.current = 1;
       window.history.pushState({ overlay: true }, '');
+    } else if (!hasOverlay && overlayPushCountRef.current > 0) {
+      overlayPushCountRef.current = 0;
+      if (!handlingPopStateRef.current && window.history.state?.overlay) {
+        // Guard against the asynchronous popstate fired by our own window.history.back()
+        // so closing an overlay from Search/Browse/Library never triggers a 2nd back -> Home.
+        ignoringProgrammaticPopStateRef.current = true;
+        if (ignorePopTimerRef.current !== null) clearTimeout(ignorePopTimerRef.current);
+        ignorePopTimerRef.current = window.setTimeout(() => {
+          ignoringProgrammaticPopStateRef.current = false;
+          ignorePopTimerRef.current = null;
+        }, 400);
+        window.history.back();
+      }
     }
-  }, [showSleepTimer, showAddToPlaylist, showEqualizer, showParty, showProfile, showQueue, showQuality, fullscreen, isStandByActive]);
+  }, [showSleepTimer, showAddToPlaylist, showEqualizer, showParty, showProfile, showQueue, showQuality, fullscreen, isStandByActive, subOverlayCount]);
 
   // Dual-layer back listener: Capacitor hardware back + popstate + left-edge touch swipe
   useEffect(() => {
-    let sub: any;
+    let cleanedUp = false;
+    let sub: { remove?: () => Promise<void> } | null = null;
     try {
-      sub = CapApp.addListener('backButton', () => {
-        const dismissed = dismissTopOverlay();
-        if (!dismissed) {
-          CapApp.minimizeApp();
+      Promise.resolve(
+        CapApp.addListener('backButton', () => {
+          const dismissed = dismissTopOverlay();
+          if (!dismissed) {
+            CapApp.minimizeApp();
+          }
+        })
+      ).then((handle) => {
+        if (cleanedUp) {
+          handle?.remove?.().catch(() => {});
+        } else {
+          sub = handle;
         }
-      });
+      }).catch(() => {});
     } catch (_) {}
 
     const onPopState = () => {
+      if (ignoringProgrammaticPopStateRef.current) {
+        ignoringProgrammaticPopStateRef.current = false;
+        if (ignorePopTimerRef.current !== null) {
+          clearTimeout(ignorePopTimerRef.current);
+          ignorePopTimerRef.current = null;
+        }
+        return;
+      }
+      handlingPopStateRef.current = true;
       dismissTopOverlay();
+      if (popStateResetTimerRef.current !== null) clearTimeout(popStateResetTimerRef.current);
+      popStateResetTimerRef.current = window.setTimeout(() => {
+        handlingPopStateRef.current = false;
+        popStateResetTimerRef.current = null;
+      }, 150);
     };
     window.addEventListener('popstate', onPopState);
 
@@ -316,6 +554,13 @@ export default function App() {
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 1) {
+        const targetEl = e.target as HTMLElement | null;
+        if (
+          typeof targetEl?.closest === 'function' &&
+          targetEl.closest('.overflow-x-auto, .dcc-root, input[type="range"], [role="slider"], [role="dialog"], .touch-none, [data-no-global-haptic="true"], button, a')
+        ) {
+          return;
+        }
         const x = e.touches[0].clientX;
         if (x <= 35) {
           startX = x;
@@ -342,8 +587,17 @@ export default function App() {
     window.addEventListener('touchend', onTouchEnd, { passive: true });
 
     return () => {
+      cleanedUp = true;
       if (sub && typeof sub.remove === 'function') {
-        sub.remove();
+        sub.remove().catch(() => {});
+      }
+      if (ignorePopTimerRef.current !== null) {
+        clearTimeout(ignorePopTimerRef.current);
+        ignorePopTimerRef.current = null;
+      }
+      if (popStateResetTimerRef.current !== null) {
+        clearTimeout(popStateResetTimerRef.current);
+        popStateResetTimerRef.current = null;
       }
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('touchstart', onTouchStart);
@@ -363,41 +617,56 @@ export default function App() {
     getAllLikedTrackIds().then(setLikedIds);
   }, []);
 
-  // Precache images and track download status of currently playing track
+  // Precache UI images once at launch + track download status of current track
   useEffect(() => {
     precacheAppImages();
+  }, []);
+
+  useEffect(() => {
     const curId = playerState.currentTrack?.id;
+    let cancelled = false;
+    let wasDownloading = false;
     if (curId) {
-      isTrackDownloaded(curId).then(setIsCurrentDownloaded);
+      isTrackDownloaded(curId).then((dl) => {
+        if (!cancelled) setIsCurrentDownloaded(dl);
+      });
+    } else {
+      setIsCurrentDownloaded(false);
     }
-    return subscribeToDownloads((downloads) => {
+    const unsub = subscribeToDownloads((downloads) => {
+      if (cancelled) return;
       const id = playerState.currentTrack?.id;
       if (id && downloads.has(id)) {
+        wasDownloading = true;
         const item = downloads.get(id)!;
         setDownloadProgress({ isDownloading: true, percent: item.percent });
       } else {
         setDownloadProgress({ isDownloading: false, percent: 0 });
-        if (id) {
-          isTrackDownloaded(id).then(setIsCurrentDownloaded);
+        if (id && wasDownloading) {
+          wasDownloading = false;
+          isTrackDownloaded(id).then((dl) => {
+            if (!cancelled) setIsCurrentDownloaded(dl);
+          });
         }
       }
     });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [playerState.currentTrack?.id]);
 
   const handleDownloadCurrent = useCallback(async () => {
     const tr = playerState.currentTrack;
-    if (!tr) return;
+    if (!tr || downloadProgress.isDownloading) return;
     try {
       hapticSelection();
       const isDownloaded = await toggleDownloadTrack(tr);
       setIsCurrentDownloaded(isDownloaded);
-      if (isDownloaded) {
-        hapticSelection();
-      }
     } catch (e) {
       console.warn('Failed to toggle download track', e);
     }
-  }, [playerState.currentTrack]);
+  }, [playerState.currentTrack, downloadProgress.isDownloading]);
 
   const handleToggleLikeTrack = useCallback(async (tr: Track) => {
     hapticSelection();
@@ -421,58 +690,175 @@ export default function App() {
   useEffect(() => {
     mediaNotificationService.init();
 
-    engine.init().then(() => {
+    engine.onAnalyserChange = (a) => setAnalyser(a);
+    let initCancelled = false;
+    let activeUnlockHandler: (() => void) | null = null;
+    const clearAutoplayUnlock = () => {
+      if (activeUnlockHandler) {
+        window.removeEventListener('pointerdown', activeUnlockHandler);
+        window.removeEventListener('keydown', activeUnlockHandler);
+        activeUnlockHandler = null;
+      }
+    };
+
+    engine.init().then(async () => {
+      if (initCancelled) return;
       setAnalyser(engine.getAnalyser());
-      engine.setVolume(DEFAULT_STATE.volume);
       engine.setQuality(DEFAULT_STATE.quality);
       engine.setLosslessHz(DEFAULT_STATE.losslessHz);
-      engine.queue = [...CURATED_TRACKS as Track[]];
-      if (CURATED_TRACKS.length > 0) {
-        engine.loadTrack(CURATED_TRACKS[0] as Track, false);
+      updateState({
+        volume: engine.volume,
+        isMuted: engine.muted,
+        shuffle: engine.shuffle,
+        repeat: engine.repeat,
+        quality: engine.quality,
+      });
+
+      const hasPartyUrlParam = typeof window !== 'undefined' && /^\d{6}$/.test(new URLSearchParams(window.location.search).get('party') || '');
+      if (engine.isPartyGuest || partyCodeRef.current || hasPartyUrlParam) {
+        return;
       }
+
+      const restored = engine.getRestoredSession();
+      if (restored.track && restored.queue.length > 0) {
+        engine.queue = [...restored.queue];
+        engine.queueIndex = restored.queueIndex;
+        updateState({ queue: [...restored.queue], queueIndex: restored.queueIndex });
+        await engine.loadTrack(restored.track, false);
+        if (initCancelled || engine.isPartyGuest || partyCodeRef.current) return;
+        const pendingWidgetAct = (window as any).__veenaPendingWidgetAction;
+        if (pendingWidgetAct) {
+          delete (window as any).__veenaPendingWidgetAction;
+          if (pendingWidgetAct === 'play') engine.play();
+          else if (pendingWidgetAct === 'next') engine.next();
+          else if (pendingWidgetAct === 'prev') engine.prev();
+        }
+        return;
+      }
+
+      // First launch / no valid prior session: hydrate silently from user's live regional trending feed
+      try {
+        const launch = await saavnGetLaunchData('high');
+        if (initCancelled || engine.isPartyGuest || partyCodeRef.current) return;
+        const trending = launch?.trendingSongs?.slice(0, 12) || [];
+        if (trending.length > 0 && !engine.currentTrack && !engine.isPlaying) {
+          const built = await Promise.all(trending.map((r) => buildTrack(r, DEFAULT_STATE.quality)));
+          if (initCancelled || engine.isPartyGuest || partyCodeRef.current) return;
+          if (built.length > 0 && !engine.currentTrack && !engine.isPlaying) {
+            engine.queue = built;
+            engine.queueIndex = 0;
+            updateState({ queue: built, queueIndex: 0 });
+            await engine.loadTrack(built[0], false);
+          }
+        }
+      } catch {}
     });
 
     engine.onPlayStateChange = (playing) => {
       updateState({ isPlaying: playing });
       mediaNotificationService.syncPlayState(playing, engine.currentTime);
       if (partyCodeRef.current && isPartyHostRef.current) {
-        if (partyClient.suppressNextBroadcast) {
-          partyClient.suppressNextBroadcast = false;
+        if (partyClient.consumePlayBroadcastSuppression()) {
           return;
         }
         if (playing) {
           if (engine.currentTrack) {
-            const scheduledAt = partyClient.broadcastPlay(engine.currentTrack, engine.currentTime);
-            partyClient.startEngineDriftCorrection(engine, scheduledAt, engine.currentTime);
+            const roomPos = engine.getRoomAirPosition();
+            if (partyClient.peers.length > 0) {
+              const scheduledAt = partyClient.serverNow() + 180;
+              partyClient.broadcastPlay(engine.currentTrack, roomPos + 0.18, scheduledAt);
+            } else {
+              partyClient.syncHostState(
+                engine.currentTrack,
+                engine.queue,
+                engine.queueIndex,
+                true,
+                roomPos
+              );
+            }
+            partyClient.attachHostOffsetListener(engine);
+            partyClient.startHostBeacon(() => ({
+              track: engine.currentTrack,
+              queueIndex: engine.queueIndex,
+              isPlaying: engine.isPlaying,
+              roomAirPos: engine.getRoomAirPosition(),
+            }));
           }
         } else {
-          partyClient.broadcastPause();
-          partyClient.stopDriftCorrection();
+          partyClient.broadcastPause(engine.getRoomAirPosition());
         }
       }
     };
+    engine.onTrackMetaUpdate = (track) => {
+      updateState({ currentTrack: track, queue: [...engine.queue], queueIndex: engine.queueIndex });
+    };
     engine.onProgressUpdate = (progress, cur) => {
-      updateState({ progress });
+      publishPlaybackProgress(progress);
       mediaNotificationService.updatePlaybackPosition(cur, engine.isPlaying);
     };
     engine.onBuffering = (isBuffering) => updateState({ isBuffering });
+    engine.onQueueChange = (queue, queueIndex) => {
+      updateState({ queue, queueIndex });
+      setSavedQueuePlaylistId(null);
+      if (partyCodeRef.current && isPartyHostRef.current) {
+        partyClient.syncQueue(queue, queueIndex);
+      }
+    };
     engine.onTrackChange = (track) => {
-      updateState({ currentTrack: track });
+      publishPlaybackProgress(0);
+      updateState({ currentTrack: track, queue: [...engine.queue], queueIndex: engine.queueIndex });
       mediaNotificationService.notifyTrackChange(track, engine.isPlaying, engine.currentTime, track.duration);
       mediaNotificationService.showTrackNotification(track.title, track.artist, track.artworkUrl);
-      fetchLyrics(track.title, track.artist, track.duration).then(setLyrics).catch(() => setLyrics([]));
+      setLyrics([]);
+      fetchLyrics(track.title, track.artist, track.duration)
+        .then((lines) => {
+          if (engine.currentTrack?.id === track.id) {
+            setLyrics(lines);
+          }
+        })
+        .catch(() => {
+          if (engine.currentTrack?.id === track.id) {
+            setLyrics([]);
+          }
+        });
       if (partyCodeRef.current && isPartyHostRef.current) {
-        if (partyClient.suppressNextBroadcast) {
-          partyClient.suppressNextBroadcast = false;
+        if (partyClient.consumeTrackBroadcastSuppression()) {
+          return;
+        }
+        if (partyClient.peers.length > 0) {
+          // Pause cleanly until two-phase pre-buffered barrier aligns Host + all Guests
+          partyClient.suppressPlayBroadcast++;
+          engine.pauseForBarrier();
+          partyClient.prepareTrack(track, 0, engine.queueIndex);
         } else {
-          const scheduledAt = partyClient.broadcastPlay(track, 0);
-          partyClient.startEngineDriftCorrection(engine, scheduledAt, 0);
+          partyClient.syncHostState(
+            track,
+            engine.queue,
+            engine.queueIndex,
+            engine.isPlaying,
+            engine.getRoomAirPosition()
+          );
+          partyClient.attachHostOffsetListener(engine);
         }
       }
     };
-    engine.onError = (err) => console.error('[VEENA Audio]', err);
+    engine.onError = (err) => {
+      console.error('[VEENA Audio]', err);
+      if (err) showPartyToast(err, 'error');
+    };
+    engine.onAutoplayBlocked = () => {
+      showPartyToast('Tap anywhere to unmute Sync', 'warning');
+      clearAutoplayUnlock();
+      const unlockOnce = () => {
+        clearAutoplayUnlock();
+        engine.play().catch(() => {});
+      };
+      activeUnlockHandler = unlockOnce;
+      window.addEventListener('pointerdown', unlockOnce, { once: true });
+      window.addEventListener('keydown', unlockOnce, { once: true });
+    };
     engine.onTrackEnd = () => {
-      sleepTimerService.onTrackEnded();
+      const pausedForSleep = sleepTimerService.onTrackEnded();
       const t = engine.currentTrack;
       if (t) {
         appendHistory({
@@ -482,15 +868,25 @@ export default function App() {
           startedAt: Date.now() - (engine.currentTime * 1000),
           durationPlayed: engine.currentTime,
           completionRatio: engine.duration ? engine.currentTime / engine.duration : 0,
-          quality: playerState.quality,
+          quality: engine.getActiveAudioTelemetry().quality,
         }).catch(() => {});
       }
-      if (partyCodeRef.current && isPartyHostRef.current) {
+      if (pausedForSleep) return true;
+      if (partyCodeRef.current && isPartyHostRef.current && partyClient.peers.length > 0) {
+        const nextIdx = engine.queue.length > 0 ? (engine.queueIndex + 1) % engine.queue.length : 0;
+        if (engine.queue[nextIdx]) {
+          partyClient.prepareTrack(engine.queue[nextIdx], 0, nextIdx);
+          return true;
+        }
         partyClient.requestNext();
+        return true;
       }
+      return false;
     };
 
     return () => {
+      initCancelled = true;
+      clearAutoplayUnlock();
       mediaNotificationService.destroy();
       engine.destroy();
     };
@@ -522,34 +918,75 @@ export default function App() {
 
     if (partyCodeRef.current && !isPartyHostRef.current) {
       if (partyClient.djDemocracy) {
-        partyClient.broadcastPlay(track, 0);
+        engine.setQueue([track], 0);
+        partyClient.syncQueue([track], 0);
+        partyClient.prepareTrack(track, 0, 0);
       } else {
-        showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+        showPartyToast('Host locked controls', 'warning');
       }
       return;
     }
 
+    engine.setQueue([track], 0);
     engine.loadTrack(track, true);
   }, [playerState.currentTrack?.id, playerState.isPlaying, showPartyToast]);
 
   const handleNextTrack = useCallback(() => {
     if (partyCodeRef.current) {
       if (isPartyHostRef.current || partyClient.djDemocracy) {
-        partyClient.requestNext();
+        const nextIdx = engine.queue.length > 0 ? (engine.queueIndex + 1) % engine.queue.length : 0;
+        const nextTrack = engine.queue[nextIdx];
+        if (nextTrack) {
+          partyClient.prepareTrack(nextTrack, 0, nextIdx);
+        } else {
+          partyClient.requestNext();
+        }
       } else {
-        showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+        showPartyToast('Host locked controls', 'warning');
       }
       return;
     }
-    engine.next();
-  }, [showPartyToast]);
+    if (engine.queueIndex < engine.queue.length - 1 || engine.repeat !== 'none' || engine.shuffle) {
+      engine.next();
+      return;
+    }
+    // If user is at the end of a queue with Autoplay Radio enabled, queue similar songs right away
+    const cur = engine.currentTrack;
+    if (autoplayRadio && cur) {
+      const seq = ++autoplayRecoSeqRef.current;
+      saavnGetRecommendations(cur.id, playerState.quality)
+        .then(async (recos) => {
+          if (seq !== autoplayRecoSeqRef.current) return;
+          const existing = new Set(engine.queue.map((t) => t.id));
+          const fresh = recos.filter((r) => !existing.has(r.id)).slice(0, 6);
+          if (fresh.length > 0) {
+            const built = await Promise.all(fresh.map((r) => buildTrack(r, playerState.quality)));
+            if (seq !== autoplayRecoSeqRef.current) return;
+            for (const t of built) engine.appendToQueue(t);
+            updateState({ queue: [...engine.queue] });
+            engine.next();
+          }
+        })
+        .catch(() => {});
+    }
+  }, [autoplayRadio, playerState.quality, showPartyToast, updateState]);
 
   const handlePrevTrack = useCallback(() => {
     if (partyCodeRef.current) {
       if (isPartyHostRef.current || partyClient.djDemocracy) {
-        partyClient.requestPrev();
+        if (engine.currentTime > 3 && engine.currentTrack) {
+          partyClient.prepareTrack(engine.currentTrack, 0, engine.queueIndex);
+        } else {
+          const prevIdx = Math.max(0, engine.queueIndex - 1);
+          const prevTrack = engine.queue[prevIdx];
+          if (prevTrack) {
+            partyClient.prepareTrack(prevTrack, 0, prevIdx);
+          } else {
+            partyClient.requestPrev();
+          }
+        }
       } else {
-        showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+        showPartyToast('Host locked controls', 'warning');
       }
       return;
     }
@@ -559,48 +996,110 @@ export default function App() {
   const handlePlay = useCallback(() => {
     if (partyCodeRef.current && !isPartyHostRef.current) {
       if (partyClient.djDemocracy) {
+        guestPersonalPauseRef.current = false;
         if (engine.currentTrack) {
-          const scheduledAt = partyClient.broadcastPlay(engine.currentTrack, engine.currentTime);
-          partyClient.suppressNextBroadcast = true;
-          engine.syncPlay(scheduledAt, engine.currentTime, () => partyClient.serverNow());
-          partyClient.startEngineDriftCorrection(engine, scheduledAt, engine.currentTime);
+          partyClient.prepareTrack(engine.currentTrack, engine.getRoomAirPosition(), engine.queueIndex);
         } else {
           engine.play();
         }
-      } else {
-        engine.play();
+        return;
       }
+
+      // Personal Guest Resume -> Immediately auto-resync to Host's live song & exact beat
+      guestPersonalPauseRef.current = false;
+      partyClient.requestSyncState();
+      const target = partyClient.getLiveSnapshotTarget();
+      if (target?.track) {
+        if (!target.isPlaying) {
+          if (engine.currentTrack?.id !== target.track.id) {
+            partyClient.suppressTrackBroadcast += 1;
+          }
+          partyClient.suppressPlayBroadcast += 1;
+          engine.prepareTrackForSync(target.track, target.position).then(() => {
+            showPartyToast('Host is paused — synced to Host', 'info');
+          });
+          return;
+        }
+        if (engine.currentTrack?.id !== target.track.id) {
+          partyClient.suppressTrackBroadcast += 1;
+        }
+        partyClient.suppressPlayBroadcast += 1;
+        engine.prepareTrackForSync(target.track, target.position).then(async () => {
+          const updated = partyClient.getLiveSnapshotTarget() || target;
+          await engine.syncPlay(updated.scheduledAt, updated.position, () => partyClient.serverNow());
+          partyClient.startEngineDriftCorrection(engine, updated.scheduledAt, updated.position);
+          showPartyToast('Auto-synced live with Host', 'info');
+        });
+        return;
+      }
+      engine.play();
       return;
     }
     engine.play();
-  }, []);
+  }, [showPartyToast]);
 
   const handlePause = useCallback(() => {
     if (partyCodeRef.current && !isPartyHostRef.current) {
       if (partyClient.djDemocracy) {
-        partyClient.broadcastPause();
-        partyClient.suppressNextBroadcast = true;
+        partyClient.broadcastPause(engine.getRoomAirPosition());
+        partyClient.suppressPlayBroadcast++;
         engine.pause();
         partyClient.stopDriftCorrection();
       } else {
+        // Personal Guest Pause: pause ONLY this device without disrupting the room
+        guestPersonalPauseRef.current = true;
         engine.pause();
+        partyClient.stopDriftCorrection();
+        showPartyToast('Paused locally • Tap Play to resync', 'info');
       }
       return;
     }
     engine.pause();
-  }, []);
+  }, [showPartyToast]);
 
   const handleSeek = useCallback((ratio: number) => {
     if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-      showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+      showPartyToast('Host locked seek', 'warning');
       return;
     }
     engine.seek(ratio);
-    if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy) && playerState.currentTrack) {
-      const pos = ratio * (playerState.currentTrack.duration || 0);
-      partyClient.broadcastSeek(pos);
+    const dur = engine.duration || playerState.currentTrack?.duration || 0;
+    const pos = Math.max(0, ratio * dur);
+    mediaNotificationService.syncPlayState(engine.isPlaying, pos);
+    if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy) && engine.currentTrack) {
+      const airPos = engine.getRoomAirPosition();
+      partyClient.broadcastSeek(airPos);
     }
-  }, [playerState.currentTrack, showPartyToast]);
+  }, [playerState.currentTrack?.duration, showPartyToast]);
+
+  // Keep lockscreen / notification / widget / media-key actions synced with App arbitration
+  useEffect(() => {
+    const seekSec = (sec: number) => {
+      const dur = engine.duration || playerState.currentTrack?.duration || 0;
+      if (dur > 0) {
+        handleSeek(Math.max(0, Math.min(1, sec / dur)));
+      } else {
+        engine.seekToTime(sec);
+      }
+    };
+    mediaNotificationService.setActionHandlers({
+      play: handlePlay,
+      pause: handlePause,
+      next: handleNextTrack,
+      prev: handlePrevTrack,
+      seek: seekSec,
+    });
+    engine.onRemoteAction = (action, val) => {
+      if (action === 'play') handlePlay();
+      else if (action === 'pause') handlePause();
+      else if (action === 'next') handleNextTrack();
+      else if (action === 'prev') handlePrevTrack();
+      else if (action === 'seek' && val !== undefined) seekSec(val);
+    };
+    return () => {
+      engine.onRemoteAction = undefined;
+    };
+  }, [handlePlay, handlePause, handleNextTrack, handlePrevTrack, handleSeek, playerState.currentTrack?.duration]);
 
   const handlePlayAlbum = useCallback((tracks: Track[], title: string, artworkUrl?: string) => {
     if (!tracks.length) return;
@@ -613,35 +1112,52 @@ export default function App() {
         partyClient.syncQueue(tracks, 0);
         partyClient.broadcastPlay(tracks[0], 0);
       } else {
-        showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+        showPartyToast('Host locked controls', 'warning');
       }
       return;
     }
 
     engine.setQueue(tracks, 0);
-    if (partyCodeRef.current && isPartyHostRef.current) {
-      setTimeout(() => {
-        partyClient.syncQueue(tracks, 0);
-      }, 300);
-    }
   }, [showPartyToast]);
 
-  const handleSelectSearchResult = useCallback(async (result: SearchResult, results?: SearchResult[]) => {
+  const handleSelectSearchResult = useCallback(async (
+    result: SearchResult,
+    results?: SearchResult[],
+    mode: 'smart_insert' | 'replace' = 'smart_insert'
+  ) => {
     const seq = ++searchSelectSeq.current;
     updateState({ isBuffering: true });
     try {
+      const chosen = await buildTrack(result, playerState.quality);
+      if (seq !== searchSelectSeq.current) return;
+
+      // In Party Mode as Guest (DJ Democracy OFF), tapping a searched song adds it straight to Host's queue
+      if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+        partyClient.requestAddQueue(chosen);
+        updateState({ isBuffering: false });
+        showPartyToast(`Queued "${chosen.title}" on Host`, 'info');
+        return;
+      }
+
+      // YouTube Music Insert: insert right after previous song & focus it, preserving earlier History above and remaining Up Next below
+      if (mode === 'smart_insert' && engine.queue.length > 0) {
+        engine.playNowInQueue(chosen);
+        updateState({ isBuffering: false });
+        return;
+      }
+
       const list = results && results.length ? results : [result];
-      const tracks = await Promise.all(list.map(r => buildTrack(r, playerState.quality)));
-      const idx = Math.max(0, list.findIndex(r => r.id === result.id));
+      const tracks = await Promise.all(list.map((r) => buildTrack(r, playerState.quality)));
+      const idx = Math.max(0, list.findIndex((r) => r.id === result.id));
       if (seq !== searchSelectSeq.current) return;
       engine.setQueue(tracks, idx);
     } catch (err) {
       if (seq === searchSelectSeq.current) {
-        console.error('[Apple Music] Failed to load track:', err);
+        console.error('[VEENA] Failed to load track:', err);
         updateState({ isBuffering: false });
       }
     }
-  }, [playerState.quality, updateState]);
+  }, [playerState.quality, updateState, showPartyToast]);
 
   // ---- Desktop / Web Browser Keyboard Integration --------------------------
   useEffect(() => {
@@ -674,17 +1190,21 @@ export default function App() {
         return;
       }
 
-      // If Party modal is active, let Party modal handle 0-9 and Backspace
-      if (showParty) {
+      // If any modal or dialog is open, do not hijack global playback shortcuts
+      if (anyModalActive || (typeof document !== 'undefined' && document.querySelector('[role="dialog"]'))) {
         return;
       }
 
       // Desktop Media Shortcuts
       switch (e.code) {
         case 'Space': {
+          const tag = activeEl?.tagName?.toUpperCase();
+          if (tag === 'BUTTON' || tag === 'A' || activeEl?.getAttribute('role') === 'button') {
+            return;
+          }
           e.preventDefault();
           hapticLight();
-          if (playerState.isPlaying) {
+          if (engine.isPlaying) {
             handlePause();
           } else {
             handlePlay();
@@ -696,9 +1216,9 @@ export default function App() {
           e.preventDefault();
           hapticLight();
           const step = e.shiftKey ? 15 : 5;
-          const dur = playerState.currentTrack?.duration || 0;
+          const dur = engine.duration || 0;
           if (dur > 0) {
-            const cur = playerState.progress * dur;
+            const cur = engine.currentTime;
             const target = Math.max(0, cur - step);
             handleSeek(target / dur);
           }
@@ -709,9 +1229,9 @@ export default function App() {
           e.preventDefault();
           hapticLight();
           const step = e.shiftKey ? 15 : 5;
-          const dur = playerState.currentTrack?.duration || 0;
+          const dur = engine.duration || 0;
           if (dur > 0) {
-            const cur = playerState.progress * dur;
+            const cur = engine.currentTime;
             const target = Math.min(dur, cur + step);
             handleSeek(target / dur);
           }
@@ -721,7 +1241,7 @@ export default function App() {
         case 'ArrowUp': {
           e.preventDefault();
           hapticLight();
-          const nextVol = Math.min(1, Math.round((playerState.volume + 0.05) * 100) / 100);
+          const nextVol = Math.min(1, Math.round((engine.volume + 0.05) * 100) / 100);
           engine.setVolume(nextVol);
           updateState({ volume: nextVol });
           break;
@@ -730,7 +1250,7 @@ export default function App() {
         case 'ArrowDown': {
           e.preventDefault();
           hapticLight();
-          const nextVol = Math.max(0, Math.round((playerState.volume - 0.05) * 100) / 100);
+          const nextVol = Math.max(0, Math.round((engine.volume - 0.05) * 100) / 100);
           engine.setVolume(nextVol);
           updateState({ volume: nextVol });
           break;
@@ -740,7 +1260,7 @@ export default function App() {
           e.preventDefault();
           hapticSelection();
           engine.toggleMute();
-          updateState({ isMuted: !playerState.isMuted });
+          updateState({ isMuted: engine.muted });
           break;
         }
 
@@ -770,6 +1290,7 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    anyModalActive,
     dismissTopOverlay,
     fullscreen,
     handleSeek,
@@ -777,21 +1298,23 @@ export default function App() {
     handlePause,
     handleNextTrack,
     handlePrevTrack,
-    playerState.currentTrack?.duration,
-    playerState.isPlaying,
-    playerState.isMuted,
-    playerState.progress,
-    playerState.volume,
-    showParty,
     updateState,
   ]);
 
-  // ---- Quality change -------------------------------------------------------
+  // ---- Quality change (hot-swaps active track bitrate/lossless immediately) --
   const handleQualitySelect = useCallback((quality: AudioQuality, hz?: 48000 | 96000 | 192000) => {
-    engine.setQuality(quality);
-    if (hz) engine.setLosslessHz(hz);
-    updateState({ quality, losslessHz: hz ?? playerState.losslessHz });
-    setShowQuality(false);
+    const nextHz = hz ?? playerState.losslessHz;
+    const isRatePick = hz !== undefined;
+    try {
+      localStorage.setItem('veena_audio_quality', quality);
+      if (hz) localStorage.setItem('veena_lossless_hz', String(hz));
+    } catch (_) {}
+    updateState({ quality, losslessHz: nextHz });
+    // Keep modal open when selecting 'lossless' so the user can pick 48/96/192 kHz DAC rates
+    if (quality !== 'lossless' || isRatePick) {
+      setShowQuality(false);
+    }
+    engine.reloadCurrentTrackAtQuality(quality, hz).catch(() => {});
   }, [playerState.losslessHz, updateState]);
 
   // ---- Party Mode ----------------------------------------------------------
@@ -807,27 +1330,152 @@ export default function App() {
       if (event.room?.djDemocracy !== undefined) {
         partyClient.djDemocracy = event.room.djDemocracy;
       }
+
+      if (role === 'host') {
+        partyClient.attachHostOffsetListener(engine);
+        if (engine.queue.length > 0) {
+          partyClient.syncQueue(engine.queue, engine.queueIndex);
+        }
+        partyClient.syncHostState(
+          engine.currentTrack,
+          engine.queue,
+          engine.queueIndex,
+          engine.isPlaying,
+          engine.getRoomAirPosition()
+        );
+        partyClient.startHostBeacon(() => ({
+          track: engine.currentTrack,
+          queueIndex: engine.queueIndex,
+          isPlaying: engine.isPlaying,
+          roomAirPos: engine.getRoomAirPosition(),
+        }));
+        return;
+      }
+
       if (Array.isArray(event.room?.queue) && event.room.queue.length > 0) {
         engine.queue = [...event.room.queue];
         if (event.room.currentTrackIndex !== undefined) {
           engine.queueIndex = event.room.currentTrackIndex;
         }
+        updateState({ queue: [...engine.queue], queueIndex: engine.queueIndex });
       }
-      if (role === 'guest' && event.room?.playback?.isPlaying && event.room?.currentTrack) {
+      // Respect Guest personal pause when DJ Democracy is OFF until user taps Play
+      if (guestPersonalPauseRef.current && !partyClient.djDemocracy) {
+        return;
+      }
+      if (event.room?.playback?.isPlaying === true && event.room?.currentTrack) {
         const pb = event.room.playback;
         const tr = event.room.currentTrack;
-        const elapsedSec = Math.max(0, (partyClient.serverNow() - (pb.anchorServerTime || partyClient.serverNow())) / 1000);
-        const safePos = (pb.position || 0) + elapsedSec;
-        const sched = partyClient.serverNow() + 250;
-        partyClient.suppressNextBroadcast = true;
-        engine.loadTrack(tr, false).then(() => {
-          engine.syncPlay(sched, safePos, () => partyClient.serverNow());
-          partyClient.startEngineDriftCorrection(engine, sched, safePos);
+        const anchorTime = pb.anchorServerTime || partyClient.serverNow();
+        const anchorPos = pb.position || 0;
+        const expectedNow = anchorPos + Math.max(0, (partyClient.serverNow() - anchorTime) / 1000);
+        // If already playing same track cleanly within 280ms, let VPhase slew smoothly instead of restarting
+        if (engine.isPlaying && engine.currentTrack?.id === tr.id && Math.abs(engine.getRoomAirPosition() - expectedNow) < 0.28) {
+          return;
+        }
+        partyClient.suppressTrackBroadcast += 1;
+        partyClient.suppressPlayBroadcast += 1;
+        const seq = ++partyEventSeqRef.current;
+        engine.prepareTrackForSync(tr, anchorPos).then(async () => {
+          if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+          const liveNow = partyClient.serverNow();
+          const livePos = anchorPos + Math.max(0, (liveNow - anchorTime) / 1000);
+          const sched = liveNow + 140;
+          await engine.syncPlay(sched, livePos + 0.14, () => partyClient.serverNow());
+          if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+          partyClient.startEngineDriftCorrection(engine, sched, livePos + 0.14);
         });
-      } else if (role === 'guest' && event.room?.currentTrack) {
-        partyClient.suppressNextBroadcast = true;
-        engine.loadTrack(event.room.currentTrack, false);
+      } else {
+        partyClient.suppressTrackBroadcast += 1;
+        partyClient.suppressPlayBroadcast += 1;
+        engine.pause();
+        partyClient.stopDriftCorrection();
+        if (event.room?.currentTrack) {
+          engine.prepareTrackForSync(event.room.currentTrack, event.room.playback?.position || 0);
+        }
       }
+    } else if (event.type === 'request_acoustic_chirp') {
+      if (role === 'host') {
+        const triggerAtServerMs = partyClient.serverNow() + 260;
+        partyClient.sendAcousticPing(triggerAtServerMs);
+        try {
+          const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+          const ctx = engine.getWebAudioContext() || (Ctx ? new Ctx() : null);
+          if (ctx) {
+            if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+            const delaySec = Math.max(0.02, (triggerAtServerMs - partyClient.serverNow()) / 1000);
+            const t0 = ctx.currentTime + delaySec;
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(1850, t0);
+            osc.frequency.exponentialRampToValueAtTime(3700, t0 + 0.045);
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.exponentialRampToValueAtTime(0.45, t0 + 0.006);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.045);
+            osc.connect(g);
+            g.connect(ctx.destination);
+            osc.start(t0);
+            osc.stop(t0 + 0.055);
+          }
+        } catch (_) {}
+      }
+      return;
+    } else if (event.type === 'host_phase_beacon') {
+      if (role === 'guest' && !(guestPersonalPauseRef.current && !partyClient.djDemocracy)) {
+        const tr = event.track;
+        if (tr && event.isPlaying && engine.currentTrack?.id !== tr.id) {
+          const sched = partyClient.serverNow() + 140;
+          const elapsed = Math.max(0, (sched - event.anchorServerTime) / 1000);
+          const targetPos = event.position + elapsed;
+          partyClient.suppressTrackBroadcast += 1;
+          partyClient.suppressPlayBroadcast += 1;
+          const seq = ++partyEventSeqRef.current;
+          engine.prepareTrackForSync(tr, targetPos).then(async () => {
+            if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+            await engine.syncPlay(sched, targetPos, () => partyClient.serverNow());
+            if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+            partyClient.startEngineDriftCorrection(engine, sched, targetPos);
+          });
+        } else if (tr && event.isPlaying && !engine.isPlaying) {
+          const sched = partyClient.serverNow() + 120;
+          const elapsed = Math.max(0, (sched - event.anchorServerTime) / 1000);
+          const targetPos = event.position + elapsed;
+          partyClient.suppressPlayBroadcast += 1;
+          const seq = ++partyEventSeqRef.current;
+          engine.prepareTrackForSync(tr, targetPos).then(async () => {
+            if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+            await engine.syncPlay(sched, targetPos, () => partyClient.serverNow());
+            if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+            partyClient.startEngineDriftCorrection(engine, sched, targetPos);
+          });
+        } else if (!event.isPlaying && engine.isPlaying) {
+          partyClient.suppressPlayBroadcast += 1;
+          partyClient.stopDriftCorrection();
+          engine.pause();
+        }
+      }
+      return;
+    } else if (event.type === 'prepare_track' && event.track) {
+      if (role === 'guest' && guestPersonalPauseRef.current && !partyClient.djDemocracy) {
+        return;
+      }
+      partyClient.stopDriftCorrection();
+      if (typeof event.queueIndex === 'number' && event.queueIndex >= 0) {
+        engine.queueIndex = event.queueIndex;
+        updateState({ queueIndex: event.queueIndex });
+      }
+      if (engine.currentTrack?.id !== event.track.id) {
+        partyClient.suppressTrackBroadcast += 1;
+      }
+      partyClient.suppressPlayBroadcast += 1;
+      const seq = ++partyEventSeqRef.current;
+      engine.prepareTrackForSync(event.track, event.position || 0).then(() => {
+        if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+        const rtt = Math.max(0, partyClient.lagMs);
+        const minLeadMs = Math.max(140, Math.round(1.5 * rtt));
+        partyClient.sendReadyAck(event.barrierId, minLeadMs);
+      });
     } else if (event.type === 'peer_joined' && event.peer) {
       setPartyPeers((prev) => [...prev.filter((p) => p.id !== event.peer.id), event.peer]);
     } else if (event.type === 'peer_left' && event.peerId) {
@@ -836,35 +1484,48 @@ export default function App() {
       setPartyPeers((prev) => prev.map((p) => (p.id === event.peer.id ? { ...p, ...event.peer } : p)));
     } else if (event.type === 'dj_democracy_changed') {
       partyClient.djDemocracy = !!event.enabled;
-      showPartyToast(event.enabled ? 'DJ Democracy Enabled: Guests can control playback' : 'DJ Democracy Disabled: Host-only control', 'info');
+      showPartyToast(event.enabled ? 'DJ Democracy on • Guests can control' : 'DJ Democracy off • Host only', 'info');
     } else if (event.type === 'queue_synced') {
       if (Array.isArray(event.queue)) {
         engine.queue = [...event.queue];
         if (event.currentTrackIndex !== undefined) {
           engine.queueIndex = event.currentTrackIndex;
         }
+        updateState({ queue: [...engine.queue], queueIndex: engine.queueIndex });
       }
     } else if (event.type === 'track_changed' && event.track) {
+      if (role === 'guest' && guestPersonalPauseRef.current && !partyClient.djDemocracy) {
+        return;
+      }
       const scheduledAt = event.scheduledAt || (partyClient.serverNow() + 250);
       const position = event.position || 0;
       if (event.queueIndex !== undefined) {
         engine.queueIndex = event.queueIndex;
       }
-      partyClient.suppressNextBroadcast = true;
-      if (engine.currentTrack?.id === event.track.id) {
-        engine.syncPlay(scheduledAt, position, () => partyClient.serverNow());
-        partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
-      } else {
-        engine.loadTrack(event.track, false).then(() => {
-          engine.syncPlay(scheduledAt, position, () => partyClient.serverNow());
-          partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
-        });
+      if (engine.currentTrack?.id !== event.track.id) {
+        partyClient.suppressTrackBroadcast += 1;
       }
+      partyClient.suppressPlayBroadcast += 1;
+      const seq = ++partyEventSeqRef.current;
+      const startTracking = () => {
+        if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+        if (role === 'guest') {
+          partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
+        } else {
+          partyClient.attachHostOffsetListener(engine);
+        }
+      };
+      engine.prepareTrackForSync(event.track, position).then(() => {
+        if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+        engine.syncPlay(scheduledAt, position, () => partyClient.serverNow()).then(startTracking);
+      });
     } else if (event.type === 'error') {
       if (event.code === 'ROOM_NOT_FOUND') {
         showPartyToast(event.message || 'Party room not found', 'error');
+        partyClient.disconnect();
         setPartyCode('');
         setIsPartyHost(false);
+        setPartyPeers([]);
         engine.isPartyGuest = false;
         setPartyConnectionState('idle');
       } else if (event.code === 'DJ_DEMOCRACY_DISABLED') {
@@ -874,35 +1535,68 @@ export default function App() {
       }
     }
 
-    // Respond to playback commands with atomic clock alignment (guests, or host under DJ Democracy)
-    const canControl = role === 'guest' || (role === 'host' && partyClient.djDemocracy);
+    // Respond to playback commands with atomic clock alignment (barrier triggers apply to Host + Guests; other commands apply to Guests + Host under DJ Democracy)
+    const isBarrierTrigger = event.type === 'play_scheduled' && !!event.barrierId;
+    const canControl = isBarrierTrigger || role === 'guest' || (role === 'host' && partyClient.djDemocracy);
     if (canControl) {
+      if (role === 'guest' && guestPersonalPauseRef.current && !partyClient.djDemocracy) {
+        if ((event.type === 'queue_update' || event.type === 'broadcast_queue') && event.track) {
+          engine.addToQueue(event.track);
+        }
+        return;
+      }
       const targetTrack = event.track || engine.currentTrack;
       if ((event.type === 'play_scheduled' || event.type === 'broadcast_play') && targetTrack) {
         const scheduledAt = event.scheduledAt || (partyClient.serverNow() + 250);
-        const position = event.position !== undefined ? event.position : engine.currentTime;
-        partyClient.suppressNextBroadcast = true;
-        if (engine.currentTrack?.id === targetTrack.id) {
-          engine.syncPlay(scheduledAt, position, () => partyClient.serverNow());
-          partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
-        } else {
-          engine.loadTrack(targetTrack, false).then(() => {
-            engine.syncPlay(scheduledAt, position, () => partyClient.serverNow());
-            partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
-          });
+        const position = event.position !== undefined ? event.position : 0;
+        if (engine.currentTrack?.id !== targetTrack.id) {
+          partyClient.suppressTrackBroadcast += 1;
         }
+        partyClient.suppressPlayBroadcast += 1;
+        const startTracking = () => {
+          if (role === 'guest') {
+            partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
+          } else {
+            partyClient.attachHostOffsetListener(engine);
+          }
+        };
+        engine.prepareTrackForSync(targetTrack, position).then(() => {
+          engine.syncPlay(scheduledAt, position, () => partyClient.serverNow()).then(startTracking);
+        });
       } else if (event.type === 'pause' || event.type === 'broadcast_pause') {
-        partyClient.suppressNextBroadcast = true;
+        partyClient.suppressPlayBroadcast += 1;
+        if (role === 'guest') {
+          partyClient.stopDriftCorrection();
+        }
         engine.pause();
-        partyClient.stopDriftCorrection();
+        if (typeof event.position === 'number') {
+          engine.seekToTime(Math.max(0, vLock.applyCompensation(event.position)));
+        }
       } else if ((event.type === 'seek' || event.type === 'broadcast_seek') && event.position !== undefined) {
-        partyClient.suppressNextBroadcast = true;
-        engine.seek(event.position / (playerState.currentTrack?.duration || 1));
+        partyClient.suppressPlayBroadcast += 1;
+        const anchorTime = event.scheduledAt || partyClient.serverNow();
+        if (role === 'guest') {
+          partyClient.stopDriftCorrection();
+        }
+        engine.seekToTime(Math.max(0, vLock.applyCompensation(event.position)));
+        if (role === 'guest' && engine.isPlaying) {
+          partyClient.startEngineDriftCorrection(engine, anchorTime, event.position);
+        }
       } else if ((event.type === 'queue_update' || event.type === 'broadcast_queue') && event.track) {
-        engine.addToQueue(event.track);
+        if (role === 'host') {
+          if (event.requestedBy) {
+            engine.addToQueue(event.track);
+            showPartyToast(`${event.requestedBy} queued "${event.track.title}"`, 'info');
+          }
+        } else {
+          engine.addToQueue(event.track);
+        }
       }
+    } else if ((event.type === 'queue_update' || event.type === 'broadcast_queue') && event.track && role === 'host' && event.requestedBy) {
+      engine.addToQueue(event.track);
+      showPartyToast(`${event.requestedBy} queued "${event.track.title}"`, 'info');
     }
-  }, [playerState.currentTrack?.duration, showPartyToast]);
+  }, [showPartyToast, updateState]);
 
   const handleStartHost = useCallback(async () => {
     const code = String(Math.floor(100000 + Math.random() * 900000));
@@ -918,18 +1612,8 @@ export default function App() {
     }
 
     // Host connects locally via loopback 127.0.0.1 since the embedded server
-    // runs in the same process/device. Guests connect via detected LAN IP.
+    // runs in the same process/device. Queue & state sync happen atomically inside room_state.
     partyClient.connect('127.0.0.1', 'host', code, makePartyEventHandler('host'));
-
-    // Host syncs its current queue and track immediately to room
-    setTimeout(() => {
-      if (engine.queue.length > 0) {
-        partyClient.syncQueue(engine.queue, engine.queueIndex);
-      }
-      if (engine.currentTrack) {
-        partyClient.broadcastPlay(engine.currentTrack!, engine.currentTime);
-      }
-    }, 400);
   }, [makePartyEventHandler]);
 
   const handleJoinRoom = useCallback((code: string, ip?: string) => {
@@ -937,6 +1621,11 @@ export default function App() {
     setIsPartyHost(false);
     setPartyConnectionState('connecting');
     engine.isPartyGuest = true;
+    guestPersonalPauseRef.current = false;
+    // Pause any local guest playback so guest syncs strictly to host playback state
+    partyClient.suppressPlayBroadcast += 1;
+    engine.pause();
+    partyClient.stopDriftCorrection();
 
     // Use the explicitly provided IP (from QR scan / keypad entry)
     // Don't fall back to window.location.hostname on Capacitor — it's localhost
@@ -945,18 +1634,29 @@ export default function App() {
     partyClient.connect(targetHost, 'guest', code, makePartyEventHandler('guest'));
   }, [makePartyEventHandler]);
 
-  // Auto-join room if ?party=CODE exists in URL (e.g. from scanned QR code)
+  // Auto-join room if ?party=CODE exists in URL (e.g. from scanned QR code) or deep link
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const party = params.get('party');
-      // Also pick up host IP if embedded: ?party=CODE&host=IP
-      const hostFromUrl = params.get('host') || '';
+      const hostFromUrl = params.get('ip') || params.get('host') || '';
+      const portFromUrl = params.get('port') || '';
       if (party && /^\d{6}$/.test(party)) {
+        const targetHost = hostFromUrl && portFromUrl && !hostFromUrl.includes(':') ? `${hostFromUrl}:${portFromUrl}` : hostFromUrl;
         setShowParty(true);
-        handleJoinRoom(party, hostFromUrl || undefined);
+        handleJoinRoom(party, targetHost || undefined);
       }
     } catch (_) {}
+
+    const onDeepLinkJoin = (ev: any) => {
+      const { code, hostIp } = ev?.detail || {};
+      if (code && /^\d{6}$/.test(code)) {
+        setShowParty(true);
+        handleJoinRoom(code, hostIp);
+      }
+    };
+    window.addEventListener('veena:join_party_url', onDeepLinkJoin);
+    return () => window.removeEventListener('veena:join_party_url', onDeepLinkJoin);
   }, [handleJoinRoom]);
 
   // Auto-start embedded LAN party server on launch
@@ -965,12 +1665,82 @@ export default function App() {
   }, []);
 
 
+  const handleNavigateTab = useCallback((tab: string) => {
+    if (tab === 'home' || tab === 'browse' || tab === 'library' || tab === 'search') {
+      setActiveTab(tab);
+    } else {
+      setActiveTab('home');
+    }
+  }, []);
+
+  const handleAddTrackToQueue = useCallback((track: Track) => {
+    try {
+      if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+        partyClient.requestAddQueue(track);
+        showPartyToast(`Queued "${track.title}" on Host`, 'info');
+        return;
+      }
+      engine.addToQueue(track, 'added');
+      showPartyToast('Added to queue', 'info');
+    } catch (e) { console.error(e); }
+  }, [showPartyToast]);
+
+  const handleAddTrackToLiked = useCallback(async (track: Track) => {
+    try {
+      const liked = await handleToggleLikeTrack(track);
+      showPartyToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs', 'info');
+    } catch (e) { console.error(e); }
+  }, [handleToggleLikeTrack, showPartyToast]);
+
+  const handleAddResultToQueue = useCallback(async (result: SearchResult) => {
+    try {
+      const t = await buildTrack(result, engine.getActiveAudioTelemetry().quality);
+      if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+        partyClient.requestAddQueue(t);
+        showPartyToast(`Queued "${t.title}" on Host`, 'info');
+        return;
+      }
+      engine.addToQueue(t, 'added');
+      showPartyToast('Added to queue', 'info');
+    } catch (e) { console.error(e); }
+  }, [showPartyToast]);
+
+  const handlePlayNextResult = useCallback(async (result: SearchResult) => {
+    try {
+      const t = await buildTrack(result, engine.getActiveAudioTelemetry().quality);
+      if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+        partyClient.requestAddQueue(t);
+        showPartyToast(`Queued "${t.title}" on Host`, 'info');
+        return;
+      }
+      engine.playNext(t);
+      showPartyToast('Playing next', 'info');
+    } catch (e) { console.error(e); }
+  }, [showPartyToast]);
+
+  const handleAddResultToLiked = useCallback(async (result: SearchResult) => {
+    try {
+      const t = await buildTrack(result, engine.getActiveAudioTelemetry().quality);
+      const liked = await handleToggleLikeTrack(t);
+      showPartyToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs', 'info');
+    } catch (e) { console.error(e); }
+  }, [handleToggleLikeTrack, showPartyToast]);
+
+  const handleSplashLoaded = useCallback(() => setIsLoadingLaunch(false), []);
+
   return (
-    <div className="flex h-screen h-[100dvh] w-full max-w-full overflow-hidden bg-black text-white selection:bg-[#FA2D48]/30">
+      <div
+        className="flex h-[100dvh] w-full max-w-full overflow-hidden bg-black text-white selection:bg-[#FA2D48]/30"
+      >
       {/* ========================================================= */}
       {/* 1. macOS APPLE MUSIC DESKTOP SIDEBAR */}
       {/* ========================================================= */}
-      <aside className="hidden lg:flex flex-col w-64 bg-[#0D0D10] border-r border-white/[0.08] p-5 flex-shrink-0 select-none justify-between">
+      <aside
+        className={cn(
+          'hidden lg:flex flex-col w-64 bg-[#0D0D10] border-r border-white/[0.08] p-5 flex-shrink-0 select-none justify-between',
+          (isStandByActive || fullscreen) && 'invisible pointer-events-none veena-occluded'
+        )}
+      >
         <div className="space-y-6">
           {/* Brand Header */}
           <div className="flex items-center justify-between pb-2">
@@ -1029,7 +1799,7 @@ export default function App() {
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-white text-xs font-bold truncate">
-                {localStorage.getItem('veena_party_user_name') || 'Listener'}
+                {sidebarDisplayName}
               </p>
               <p className="text-white/40 text-[10px] font-mono truncate">Profile & Settings</p>
             </div>
@@ -1043,10 +1813,12 @@ export default function App() {
                 setShowParty(true);
               }}
               className="flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white/70 hover:text-white transition-all text-[10px] font-semibold gap-1"
-              title="Veena Sync Party Mode"
+              title={isSyncActive ? 'Veena Sync Live' : 'Veena Sync Party Mode'}
             >
-              <Radio size={14} className="text-[#FA2D48]" />
-              <span>Sync</span>
+              <span className={cn('flex flex-col items-center gap-1', isSyncActive && 'veena-sync-text-glow')}>
+                <Radio size={14} className={isSyncActive ? '' : 'text-[#FA2D48]/80'} />
+                <span>Sync</span>
+              </span>
             </button>
             <button
               onClick={() => {
@@ -1081,10 +1853,15 @@ export default function App() {
       {/* ========================================================= */}
       {/* 2. MAIN APPLICATION CONTENT VIEW */}
       {/* ========================================================= */}
-      <div className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden bg-black">
+      <div
+        className={cn(
+          'flex-1 flex flex-col min-w-0 h-full relative overflow-hidden bg-black',
+          (isStandByActive || fullscreen) && 'invisible pointer-events-none veena-occluded'
+        )}
+      >
         {/* Mobile / Compact Top Bar */}
         <header
-          className="flex lg:hidden items-center justify-between px-3 sm:px-5 py-2.5 sm:py-3 short-land:py-1.5 bg-black/40 backdrop-blur-2xl sticky top-0 z-30"
+          className="flex lg:hidden items-center justify-between px-3 sm:px-5 py-2.5 sm:py-3 short-land:py-1.5 bg-black/75 backdrop-blur-xl sticky top-0 z-30 transform-gpu"
           style={{
             paddingTop: 'max(0.625rem, env(safe-area-inset-top, 0px))',
             paddingLeft: 'max(0.75rem, env(safe-area-inset-left, 0px))',
@@ -1099,18 +1876,20 @@ export default function App() {
                 hapticSelection();
                 setShowParty(true);
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.08] backdrop-blur-2xl border border-white/25 text-white shadow-[0_6px_20px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-all"
-              aria-label="Veena Sync"
+              className="flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-white/[0.1] border border-white/25 text-white/85 shadow-[0_6px_20px_rgba(0,0,0,0.45),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-transform"
+              aria-label={isSyncActive ? 'Veena Sync Live' : 'Veena Sync'}
             >
-              <Radio size={13} className="text-[#FA2D48] animate-pulse" />
-              <span className="text-xs font-semibold">Sync</span>
+              <span className={cn('inline-flex items-center gap-1.5', isSyncActive && 'veena-sync-text-glow')}>
+                <Radio size={13} className={isSyncActive ? '' : 'text-[#FA2D48]/80'} />
+                <span className="text-xs font-semibold">Sync</span>
+              </span>
             </button>
             <button
               onClick={() => {
                 hapticSelection();
                 setShowEqualizer(true);
               }}
-              className="w-8 h-8 rounded-full bg-white/[0.08] backdrop-blur-2xl border border-white/25 flex items-center justify-center text-white/90 active:text-white shadow-[0_6px_20px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-all"
+              className="w-9 h-9 rounded-full bg-white/[0.1] border border-white/25 flex items-center justify-center text-white/90 active:text-white shadow-[0_6px_20px_rgba(0,0,0,0.45),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-transform"
               aria-label="Graphic Equalizer"
             >
               <SlidersHorizontal size={14} />
@@ -1120,7 +1899,7 @@ export default function App() {
                 hapticSelection();
                 setShowProfile(true);
               }}
-              className="w-8 h-8 rounded-full bg-white/[0.08] backdrop-blur-2xl border border-white/25 flex items-center justify-center text-white/90 hover:text-white shadow-[0_6px_20px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-all flex-shrink-0"
+              className="w-9 h-9 rounded-full bg-white/[0.1] border border-white/25 flex items-center justify-center text-white/90 hover:text-white shadow-[0_6px_20px_rgba(0,0,0,0.45),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-transform flex-shrink-0"
               aria-label="Settings & Profile"
               title="Settings"
             >
@@ -1129,100 +1908,60 @@ export default function App() {
           </div>
         </header>
 
-        {/* Dynamic Route Content */}
+        {/* Dynamic Route Content (Kept mounted to preserve scroll, search state & feed cache) */}
         <main className="flex-1 min-h-0 relative overflow-hidden">
-          {activeTab === 'home' && (
+          <div className={activeTab === 'home' ? 'h-full' : 'hidden'}>
             <MemoHomeExplore
               onPlayTrack={handlePlaySingleTrack}
               onPlayAlbum={handlePlayAlbum}
-              onNavigateTab={(tab) => {
-                if (tab === 'vault' || tab === 'radio') {
-                  setActiveTab('home');
-                } else {
-                  setActiveTab(tab as NavTab);
-                }
-              }}
+              onNavigateTab={handleNavigateTab}
               currentTrackId={playerState.currentTrack?.id}
               isPlaying={playerState.isPlaying}
-              onAddToQueue={async (track) => {
-                try {
-                  if (engine.queue.some(t => t.id === track.id)) return;
-                  engine.appendToQueue(track);
-                  showPartyToast('Added to queue', 'info');
-                } catch (e) { console.error(e); }
-              }}
-              onAddToLiked={async (track) => {
-                try {
-                  const liked = await toggleLikeTrack(track);
-                  showPartyToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs', 'info');
-                } catch (e) { console.error(e); }
-              }}
+              quality={playerState.quality}
+              likedIds={likedIds}
+              onAddToQueue={handleAddTrackToQueue}
+              onAddToLiked={handleAddTrackToLiked}
             />
-          )}
+          </div>
 
-          {activeTab === 'browse' && (
+          <div className={activeTab === 'browse' ? 'h-full' : 'hidden'}>
             <MemoBrowseView
               onPlayTrack={handlePlaySingleTrack}
               onPlayAlbum={handlePlayAlbum}
-              onOpenVault={() => setActiveTab('home')}
+              quality={playerState.quality}
+              currentTrackId={playerState.currentTrack?.id}
             />
-          )}
+          </div>
 
-          {activeTab === 'search' && (
+          <div className={activeTab === 'search' ? 'h-full' : 'hidden'}>
             <MemoSearchExplore
               quality={playerState.quality}
+              currentTrackId={playerState.currentTrack?.id}
               onSelectTrack={handleSelectSearchResult}
-              onAddToQueue={async (result) => {
-                try {
-                  if (engine.queue.some(t => t.id === result.id)) {
-                    const idx = engine.queue.findIndex(t => t.id === result.id);
-                    if (idx >= 0) engine.removeFromQueue(idx);
-                    showPartyToast('Removed from queue', 'info');
-                    return;
-                  }
-                  const t = await buildTrack(result, playerState.quality);
-                  engine.appendToQueue(t);
-                  showPartyToast('Added to queue', 'info');
-                } catch (e) { console.error(e); }
-              }}
-              onPlayNext={async (result) => {
-                try {
-                  const t = await buildTrack(result, playerState.quality);
-                  engine.queue.splice(engine.queueIndex + 1, 0, t);
-                } catch (e) { console.error(e); }
-              }}
-              onAddToLiked={async (result) => {
-                try {
-                  const t = await buildTrack(result, playerState.quality);
-                  const liked = await toggleLikeTrack(t);
-                  showPartyToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs', 'info');
-                } catch (e) { console.error(e); }
-              }}
+              onPlayAlbum={handlePlayAlbum}
+              onAddToQueue={handleAddResultToQueue}
+              onPlayNext={handlePlayNextResult}
+              onAddToLiked={handleAddResultToLiked}
               className="h-full"
             />
-          )}
+          </div>
 
-          {activeTab === 'library' && (
+          <div className={activeTab === 'library' ? 'h-full' : 'hidden'}>
             <MemoPlaylistView
               onPlayTracks={handlePlayAlbum}
+              currentTrackId={playerState.currentTrack?.id}
               className="h-full"
             />
-          )}
-
-          {activeTab === 'persona' && (
-            <MemoPersonaRadar
-              onPlayTracks={handlePlayAlbum}
-              className="h-full"
-            />
-          )}
+          </div>
         </main>
 
         {/* ========================================================= */}
         {/* 3. MOBILE APPLE MUSIC 4-TAB DOCK (Liquid Glass) */}
         {/* ========================================================= */}
         <nav
-          className="flex lg:hidden z-50 fixed bottom-0 left-0 right-0 bg-[#0B0B0E]/80 backdrop-blur-3xl px-1 sm:px-3 border-t border-white/[0.12] shadow-[0_-8px_32px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.2)] short-land:max-h-[48px]"
+          className="flex lg:hidden z-50 fixed bottom-0 left-0 right-0 backdrop-blur-2xl backdrop-saturate-150 transform-gpu px-1 sm:px-3 border-t border-white/[0.12] shadow-[inset_0_1px_1px_rgba(255,255,255,0.14)] short-land:!h-[calc(3rem+env(safe-area-inset-bottom,0px))]"
           style={{
+            backgroundColor: 'rgba(7, 7, 10, 0.88)',
             height: 'calc(3.75rem + env(safe-area-inset-bottom, 0px))',
             paddingBottom: 'env(safe-area-inset-bottom, 0px)',
             paddingLeft: 'max(0.5rem, env(safe-area-inset-left, 0px))',
@@ -1245,7 +1984,7 @@ export default function App() {
                 }}
                 className={cn(
                   'flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1 px-0.5 transition-all bg-transparent border-0 select-none',
-                  isActive ? 'text-[#FA2D48]' : 'text-white/40 hover:text-white/70'
+                  isActive ? 'text-[#FA2D48]' : 'text-white/55 hover:text-white/80'
                 )}
               >
                 <div className={cn('transition-all duration-200', isActive && 'scale-110 drop-shadow-[0_2px_8px_rgba(250,45,72,0.4)]')}>
@@ -1277,6 +2016,7 @@ export default function App() {
         onExpandPlayer={() => setFullscreen(true)}
         onOpenQueue={() => setShowQueue(true)}
         onOpenQuality={() => setShowQuality(true)}
+        className={cn((isStandByActive || fullscreen) && 'invisible pointer-events-none veena-occluded')}
       />
 
       {/* ========================================================= */}
@@ -1288,6 +2028,7 @@ export default function App() {
           analyser={analyser}
           lyrics={lyrics}
           isLiked={playerState.currentTrack ? likedIds.has(playerState.currentTrack.id) : false}
+          occluded={showQueue || showParty || showEqualizer || showQuality || showSleepTimer || showAddToPlaylist || showProfile}
           onClose={() => setFullscreen(false)}
           onPlay={handlePlay}
           onPause={handlePause}
@@ -1303,9 +2044,14 @@ export default function App() {
           onOpenQuality={() => setShowQuality(true)}
           onOpenEqualizer={() => setShowEqualizer(true)}
           onOpenParty={() => setShowParty(true)}
+          isPartyActive={isSyncActive}
           onOpenSleepTimer={() => setShowSleepTimer(true)}
           onOpenAddToPlaylist={() => setShowAddToPlaylist(true)}
           onOpenStandBy={() => {
+            if (standByOrientTimerRef.current) {
+              clearTimeout(standByOrientTimerRef.current);
+              standByOrientTimerRef.current = null;
+            }
             setStandByDismissed(false);
             setManualStandBy(true);
             mediaNotificationService.setScreenOrientation('landscape');
@@ -1323,6 +2069,8 @@ export default function App() {
         <QualitySelectorModal
           currentQuality={playerState.quality}
           currentLosslessHz={playerState.losslessHz}
+          supportedSampleRates={supportedSampleRates}
+          activeTelemetry={engine.getActiveAudioTelemetry()}
           onSelect={handleQualitySelect}
           onClose={() => setShowQuality(false)}
         />
@@ -1348,17 +2096,33 @@ export default function App() {
           isHost={isPartyHost}
           roomCode={partyCode}
           peers={partyPeers}
+          hostIp={partyClient.currentHostIp}
           connectionState={partyConnectionState}
           currentTrack={playerState.currentTrack}
           isPlaying={playerState.isPlaying}
+          isBuffering={playerState.isBuffering}
+          progress={playerState.progress}
+          onPlay={handlePlay}
+          onPause={handlePause}
+          onNextTrack={handleNextTrack}
+          onPrevTrack={handlePrevTrack}
+          onSeek={handleSeek}
           onStartHost={handleStartHost}
           onJoinRoom={handleJoinRoom}
           onStopParty={() => {
+            const wasGuest = !isPartyHostRef.current || engine.isPartyGuest;
+            partyEventSeqRef.current += 1;
+            guestPersonalPauseRef.current = false;
             partyClient.disconnect();
             setPartyCode('');
             setIsPartyHost(false);
+            engine.isPartyGuest = false;
             setPartyPeers([]);
             setPartyConnectionState('idle');
+            if (wasGuest) {
+              partyClient.suppressPlayBroadcast += 1;
+              engine.pause();
+            }
             mediaNotificationService.stopPartyServer().catch(() => {});
           }}
           onClose={() => setShowParty(false)}
@@ -1372,11 +2136,16 @@ export default function App() {
           onClose={() => setShowProfile(false)}
           onAvatarChange={setUserAvatarState}
           onOpenStandBy={() => {
+            if (standByOrientTimerRef.current) {
+              clearTimeout(standByOrientTimerRef.current);
+              standByOrientTimerRef.current = null;
+            }
             setStandByDismissed(false);
             setManualStandBy(true);
             mediaNotificationService.setScreenOrientation('landscape');
           }}
           onRestoreComplete={() => {
+            getAllLikedTrackIds().then(setLikedIds);
             setShowProfile(false);
           }}
         />
@@ -1396,41 +2165,45 @@ export default function App() {
           onSeek={handleSeek}
           onToggleLike={handleToggleLike}
           isLiked={playerState.currentTrack ? likedIds.has(playerState.currentTrack.id) : false}
-          onClose={() => {
-            setStandByDismissed(true);
-            if (manualStandBy) {
-              setManualStandBy(false);
-              mediaNotificationService.setScreenOrientation('portrait');
-              setTimeout(() => {
-                mediaNotificationService.setScreenOrientation('unspecified');
-              }, 350);
-            }
-          }}
+          onClose={() => exitStandByMode(manualStandBy)}
         />
       )}
 
       {showQueue && (
         <QueueDrawer
-          queue={engine.queue}
-          queueIndex={engine.queueIndex}
+          queue={playerState.queue.length ? playerState.queue : engine.queue}
+          queueIndex={playerState.queueIndex ?? engine.queueIndex}
+          isPlaying={playerState.isPlaying}
+          autoplayRadio={autoplayRadio}
+          onToggleAutoplayRadio={() => {
+            setAutoplayRadio((prev) => {
+              const next = !prev;
+              try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
+              return next;
+            });
+          }}
           onSelectTrack={(i) => {
+            const target = engine.queue[i];
+            if (!target) return;
             if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-              showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+              showPartyToast('Host locked controls', 'warning');
               return;
             }
             engine.queueIndex = i;
-            engine.loadTrack(engine.queue[i], true);
-            if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
-              partyClient.broadcastPlay(engine.queue[i], 0);
+            updateState({ queueIndex: i });
+            if (partyCodeRef.current && !isPartyHostRef.current) {
+              partyClient.syncQueue(engine.queue, i);
+              partyClient.prepareTrack(target, 0, i);
+            } else {
+              engine.loadTrack(target, true);
             }
           }}
           onRemoveTrack={(i) => {
             if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-              showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+              showPartyToast('Host locked controls', 'warning');
               return;
             }
             engine.removeFromQueue(i);
-            updateState({ queue: [...engine.queue] });
             if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
               partyClient.syncQueue(engine.queue, engine.queueIndex);
             }
@@ -1438,32 +2211,22 @@ export default function App() {
           onMoveTrack={(from, to) => {
             if (from === to) return;
             if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-              showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+              showPartyToast('Host locked controls', 'warning');
               return;
             }
-            const currentTrack = engine.queue[engine.queueIndex];
-            const item = engine.queue.splice(from, 1)[0];
-            engine.queue.splice(to, 0, item);
-            if (currentTrack) {
-              const newIndex = engine.queue.findIndex(t => t.id === currentTrack.id);
-              if (newIndex !== -1) {
-                engine.queueIndex = newIndex;
-              }
-            }
-            updateState({ queue: [...engine.queue] });
+            engine.moveQueueTrack(from, to);
             if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
               partyClient.syncQueue(engine.queue, engine.queueIndex);
             }
           }}
           onClearQueue={() => {
             if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-              showPartyToast('Host locked controls • DJ Democracy is off', 'warning');
+              showPartyToast('Host locked controls', 'warning');
               return;
             }
-            engine.queue = [];
-            updateState({ queue: [] });
+            engine.clearUpNext();
             if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
-              partyClient.syncQueue([], 0);
+              partyClient.syncQueue(engine.queue, engine.queueIndex);
             }
           }}
           onSaveAsPlaylist={async () => {
@@ -1482,7 +2245,7 @@ export default function App() {
                 id: newPlId,
                 title: `Queue (${dateStr} ${timeStr})`,
                 description: `${engine.queue.length} tracks saved from playback queue`,
-                artworkUrl: engine.queue[0]?.artworkUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&fit=crop&q=80',
+                artworkUrl: engine.queue[0]?.artworkUrl || VEENA_DEFAULT_ARTWORK,
                 tracks: [...engine.queue],
                 createdAt: Date.now(),
                 updatedAt: Date.now(),
@@ -1502,7 +2265,7 @@ export default function App() {
 
       {/* Floating Dynamic Island Toast for Party & System Announcements */}
       {typeof document !== 'undefined' && partyToast && createPortal(
-        <div className="fixed top-8 left-1/2 -translate-x-1/2 z-[9999] flex items-center gap-2.5 px-4 py-2 rounded-full bg-[#121218]/95 backdrop-blur-3xl border border-white/20 shadow-[0_16px_40px_rgba(0,0,0,0.9),inset_0_1px_1px_rgba(255,255,255,0.25)] animate-in fade-in slide-in-from-top-4 duration-250 pointer-events-none max-w-[90vw]">
+        <div className="fixed top-8 left-1/2 z-[9999] w-max max-w-[calc(100vw-24px)] flex items-center gap-2.5 px-4 py-2 rounded-[20px] bg-[#121218]/95 backdrop-blur-3xl border border-white/20 shadow-[0_16px_40px_rgba(0,0,0,0.9),inset_0_1px_1px_rgba(255,255,255,0.25)] veena-toast-in pointer-events-none">
           {partyToast.type === 'error' ? (
             <div className="w-5 h-5 rounded-full bg-rose-500/20 border border-rose-500/30 flex items-center justify-center text-rose-400 flex-shrink-0">
               <AlertCircle size={12} strokeWidth={2.2} />
@@ -1516,7 +2279,7 @@ export default function App() {
               <Radio size={12} strokeWidth={2.2} />
             </div>
           )}
-          <span className="text-xs font-medium text-white tracking-tight truncate">
+          <span className="text-xs font-medium text-white tracking-tight leading-snug line-clamp-2 min-w-0">
             {partyToast.text}
           </span>
         </div>,
@@ -1524,8 +2287,9 @@ export default function App() {
       )}
 
       {/* Launch Loading Screen */}
+      {/* Launch Loading Screen */}
       {isLoadingLaunch && (
-        <LoadingScreen onLoaded={() => setIsLoadingLaunch(false)} />
+        <LoadingScreen onLoaded={handleSplashLoaded} />
       )}
     </div>
   );

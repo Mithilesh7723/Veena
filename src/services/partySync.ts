@@ -15,47 +15,102 @@ export type PartyConnectionState = 'idle' | 'connecting' | 'connected' | 'reconn
 
 export type PartyEvent =
   | { type: 'room_state'; room: PartyRoom }
-  | { type: 'play_scheduled'; scheduledAt: number; position: number; track: Track }
+  | { type: 'prepare_track'; barrierId: string; track: Track; queueIndex?: number; position: number; timeoutMs: number }
+  | { type: 'play_scheduled'; scheduledAt: number; position: number; track: Track; barrierId?: string }
   | { type: 'pause'; serverTime: number; position?: number }
   | { type: 'seek'; position: number; scheduledAt?: number }
   | { type: 'track_changed'; track: Track; queueIndex: number; position: number; scheduledAt: number }
   | { type: 'queue_synced'; queue: Track[]; currentTrackIndex: number; currentTrack: Track }
-  | { type: 'queue_update'; track: Track }
+  | { type: 'queue_update'; track: Track; requestedBy?: string }
+  | { type: 'host_phase_beacon'; track: Track | null; currentTrackIndex: number; isPlaying: boolean; position: number; anchorServerTime: number }
+  | { type: 'request_acoustic_chirp' }
+  | { type: 'acoustic_ping'; triggerAtServerMs: number }
   | { type: 'peer_joined'; peer: PartyPeer }
   | { type: 'peer_left'; peerId: string }
   | { type: 'peer_updated'; peer: PartyPeer }
   | { type: 'ntp_response'; t0: number; t1: number; t2: number }
   | { type: 'dj_democracy_changed'; enabled: boolean }
   | { type: 'connection_state'; state: PartyConnectionState }
-  | { type: 'error'; message: string };
+  | { type: 'error'; code?: string; message: string };
 
 type PartyEventCallback = (event: PartyEvent) => void;
 
 const WS_PORT = 8765;
-const MAX_RECONNECT_ATTEMPTS = 6;
-const RECONNECT_BASE_MS = 1500;
+const MAX_RECONNECT_ATTEMPTS = 15;
+const RECONNECT_BASE_MS = 800;
 
 export class PartySyncClient {
   private ws: WebSocket | null = null;
   private role: PartyRole = 'none';
 
   private calibrationInterval: ReturnType<typeof setInterval> | null = null;
+  private rapidPingTimer: ReturnType<typeof setTimeout> | null = null;
+  private recalBurstTimer: ReturnType<typeof setTimeout> | null = null;
+  private scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+  private hostLockDebounce: ReturnType<typeof setTimeout> | null = null;
   private onEvent?: PartyEventCallback;
 
   // Connection management
   private hostIp = '';
+  private hostPort = WS_PORT;
   private roomCode_ = '';
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect = false;
   private connectionState: PartyConnectionState = 'idle';
+  private _socketEpoch = 0;
+  private _fallbackAudioEl: HTMLAudioElement | null = null;
+  private djDemocracyListeners = new Set<(enabled: boolean) => void>();
 
-  // Anti-Hunting Drift correction
+  // Anti-Hunting Drift correction & Host Continuous Phase Beacon
   private driftCorrectionTimer: ReturnType<typeof setInterval> | null = null;
+  private hostBeaconTimer: ReturnType<typeof setInterval> | null = null;
+  private vLockUnsub: (() => void) | null = null;
+  private calibrationWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private calibrationWaitResolve: (() => void) | null = null;
+  private activeDriftCtx: {
+    engine: {
+      currentTime: number;
+      setPlaybackRate: (r: number) => void;
+      seekToTime: (t: number) => void;
+      isPlaying: boolean;
+    };
+    startedAt: number;
+    startPos: number;
+    trackId?: string;
+  } | null = null;
+
+  public lastHostSnapshot: {
+    track: Track | null;
+    queueIndex: number;
+    isPlaying: boolean;
+    position: number;
+    anchorServerTime: number;
+  } | null = null;
+
+  private _lastDriftErrMs = 0;
+  private _lastDacDelayMs = 0;
 
   // Arbitration: Host toggle for whether guests can control playback
   public djDemocracy = false;
-  public suppressNextBroadcast = false;
+  public suppressTrackBroadcast = 0;
+  public suppressPlayBroadcast = 0;
+
+  public consumeTrackBroadcastSuppression(): boolean {
+    if (this.suppressTrackBroadcast > 0) {
+      this.suppressTrackBroadcast--;
+      return true;
+    }
+    return false;
+  }
+
+  public consumePlayBroadcastSuppression(): boolean {
+    if (this.suppressPlayBroadcast > 0) {
+      this.suppressPlayBroadcast--;
+      return true;
+    }
+    return false;
+  }
 
   public get roomCode() { return this.roomCode_; }
   public get currentHostIp() { return this.hostIp; }
@@ -63,14 +118,33 @@ export class PartySyncClient {
 
   // ---- Public API ----------------------------------------------------------------
 
+  public parseHostAndPort(raw: string): { host: string; port: number } {
+    let cleaned = (raw || '').trim();
+    cleaned = cleaned.replace(/^(https?|wss?):\/\//i, '');
+    const slashIdx = cleaned.search(/[/?#]/);
+    if (slashIdx !== -1) cleaned = cleaned.slice(0, slashIdx);
+    let port = WS_PORT;
+    const colonMatch = cleaned.match(/^([^:]+):(\d{1,5})$/);
+    if (colonMatch) {
+      const parsedPort = Number(colonMatch[2]);
+      if (parsedPort >= 1 && parsedPort <= 65535) {
+        cleaned = colonMatch[1];
+        port = parsedPort;
+      }
+    }
+    return { host: cleaned, port };
+  }
+
   connect(hostIp: string, role: PartyRole, roomCode: string, cb: PartyEventCallback) {
     // Clean up any existing connection first
-    this._cleanup(false);
+    this._cleanup(true);
     vClock.reset();
     vPhase.reset();
 
+    const parsed = this.parseHostAndPort(hostIp);
     this.role = role;
-    this.hostIp = hostIp;
+    this.hostIp = parsed.host || hostIp.trim();
+    this.hostPort = parsed.port;
     this.roomCode_ = roomCode;
     this.onEvent = cb;
     this.shouldReconnect = true;
@@ -83,51 +157,204 @@ export class PartySyncClient {
     this.shouldReconnect = false;
     this.role = 'none';
     this.hostIp = '';
+    this.hostPort = WS_PORT;
     this.roomCode_ = '';
+    this._setDjDemocracyLocal(false);
+    this.suppressTrackBroadcast = 0;
+    this.suppressPlayBroadcast = 0;
     this.peers = [];
+    this.lastHostSnapshot = null;
     vClock.reset();
     vPhase.reset();
     this._cleanup(true);
     this._setConnectionState('idle');
   }
 
+  private _setDjDemocracyLocal(enabled: boolean) {
+    this.djDemocracy = enabled;
+    this.djDemocracyListeners.forEach((cb) => {
+      try { cb(enabled); } catch {}
+    });
+  }
+
+  public subscribeDjDemocracy(cb: (enabled: boolean) => void): () => void {
+    this.djDemocracyListeners.add(cb);
+    return () => {
+      this.djDemocracyListeners.delete(cb);
+    };
+  }
+
   async checkHostRoom(hostIp: string, roomCode: string): Promise<{ found: boolean; hostName?: string }> {
+    const parsed = this.parseHostAndPort(hostIp);
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tid = ac ? setTimeout(() => ac.abort(), 800) : null;
     try {
-      const res = await fetch(`http://${hostIp}:${WS_PORT}/api/party/room?code=${roomCode}`, {
-        signal: AbortSignal.timeout(800),
+      const res = await fetch(`http://${parsed.host}:${parsed.port}/api/party/room?code=${encodeURIComponent(roomCode)}`, {
+        signal: ac?.signal,
       });
       if (res.ok) {
         const data = await res.json();
         return { found: !!data.found, hostName: data.hostName };
       }
     } catch (_) {}
+    finally { if (tid) clearTimeout(tid); }
     return { found: false };
   }
 
   toggleDjDemocracy(enabled: boolean) {
-    this.djDemocracy = enabled;
+    this._setDjDemocracyLocal(enabled);
     this.send({ type: 'set_dj_democracy', enabled });
   }
 
   // ---- Broadcast Actions ---------------------------------------------------
 
-  broadcastPlay(track: Track, positionSeconds: number): number {
-    // Schedule 250ms in the future so all devices buffer and start at the exact same epoch millisecond
-    const scheduledAt = this.serverNow() + 250;
-    this.send({ type: 'broadcast_play', track, position: positionSeconds, scheduledAt });
+  prepareTrack(track: Track, positionSeconds = 0, queueIndex?: number): string {
+    const barrierId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    this.send({
+      type: 'prepare_track',
+      code: this.roomCode_,
+      barrierId,
+      track,
+      position: Math.max(0, positionSeconds),
+      ...(typeof queueIndex === 'number' ? { queueIndex } : {}),
+    });
+    return barrierId;
+  }
+
+  sendReadyAck(barrierId: string, minLeadMs = 140) {
+    this.send({
+      type: 'ready_ack',
+      code: this.roomCode_,
+      barrierId,
+      minLeadMs: Math.round(minLeadMs),
+    });
+  }
+
+  syncHostState(
+    track: Track | null,
+    queue: Track[],
+    currentTrackIndex: number,
+    isPlaying: boolean,
+    positionSeconds: number
+  ) {
+    this.send({
+      type: 'host_sync_state',
+      code: this.roomCode_,
+      track,
+      queue,
+      currentTrackIndex,
+      isPlaying,
+      position: Math.max(0, positionSeconds),
+      anchorServerTime: this.serverNow(),
+    });
+  }
+
+  broadcastPlay(track: Track, positionSeconds: number, scheduledAtOverride?: number): number {
+    // Schedule ~220ms in the future so all devices buffer and start at the exact same epoch millisecond
+    const scheduledAt = scheduledAtOverride ?? (this.serverNow() + 220);
+    this.send({ type: 'broadcast_play', track, position: Math.max(0, positionSeconds), scheduledAt });
     return scheduledAt;
   }
 
-  broadcastPause() {
-    this.send({ type: 'broadcast_pause', serverTime: this.serverNow() });
+  broadcastPause(positionSeconds?: number) {
+    this.send({
+      type: 'broadcast_pause',
+      serverTime: this.serverNow(),
+      ...(positionSeconds !== undefined ? { position: Math.max(0, positionSeconds) } : {}),
+    });
   }
 
   broadcastSeek(positionSeconds: number) {
-    this.send({ type: 'broadcast_seek', position: positionSeconds });
+    this.send({
+      type: 'broadcast_seek',
+      position: Math.max(0, positionSeconds),
+      serverTime: this.serverNow(),
+    });
   }
 
   broadcastQueue(track: Track) {
     this.send({ type: 'broadcast_queue', track });
+  }
+
+  requestAddQueue(track: Track, requestedBy?: string) {
+    let name = requestedBy;
+    if (!name) {
+      try { name = localStorage.getItem('veena_party_user_name') || undefined; } catch (_) {}
+    }
+    this.send({ type: 'request_add_queue', track, requestedBy: name || this._getDeviceName() });
+  }
+
+  requestSyncState() {
+    this.send({ type: 'request_sync_state' });
+  }
+
+  requestAcousticChirp() {
+    this.send({ type: 'request_acoustic_chirp' });
+  }
+
+  sendAcousticPing(triggerAtServerMs: number) {
+    this.send({ type: 'acoustic_ping', triggerAtServerMs });
+  }
+
+  getLiveSnapshotTarget(): {
+    track: Track | null;
+    queueIndex: number;
+    isPlaying: boolean;
+    position: number;
+    scheduledAt: number;
+  } | null {
+    const snap = this.lastHostSnapshot;
+    if (!snap) return null;
+    if (!snap.isPlaying) {
+      return {
+        track: snap.track,
+        queueIndex: snap.queueIndex,
+        isPlaying: false,
+        position: Math.max(0, snap.position),
+        scheduledAt: this.serverNow(),
+      };
+    }
+    const scheduledAt = this.serverNow() + 65;
+    const elapsedSec = Math.max(0, (scheduledAt - snap.anchorServerTime) / 1000);
+    return {
+      track: snap.track,
+      queueIndex: snap.queueIndex,
+      isPlaying: true,
+      position: Math.max(0, snap.position + elapsedSec),
+      scheduledAt,
+    };
+  }
+
+  startHostBeacon(getState: () => {
+    track: Track | null;
+    queueIndex: number;
+    isPlaying: boolean;
+    roomAirPos: number;
+  }) {
+    this.stopHostBeacon();
+    if (this.role !== 'host') return;
+    this.hostBeaconTimer = setInterval(() => {
+      if (this.role !== 'host' || this.ws?.readyState !== WebSocket.OPEN) return;
+      const st = getState();
+      if (!st.track || (!st.isPlaying && this.peers.length === 0)) return;
+      this.send({
+        type: 'host_sync_state',
+        beacon: true,
+        code: this.roomCode_,
+        track: st.track,
+        currentTrackIndex: st.queueIndex,
+        isPlaying: st.isPlaying,
+        position: Math.max(0, st.roomAirPos),
+        anchorServerTime: this.serverNow(),
+      });
+    }, 2000);
+  }
+
+  stopHostBeacon() {
+    if (this.hostBeaconTimer) {
+      clearInterval(this.hostBeaconTimer);
+      this.hostBeaconTimer = null;
+    }
   }
 
   requestNext() {
@@ -153,10 +380,8 @@ export class PartySyncClient {
 
   /** Current estimated server time in ms with sub-millisecond precision */
   serverNow(): number {
-    if (this.role === 'host') {
-      return Date.now();
-    }
-    return vClock.isCalibrated ? vClock.now() : Date.now() + this.clockOffset;
+    if (vClock.isCalibrated || vClock.getStats().sampleCount >= 1) return vClock.now();
+    return Date.now();
   }
 
   /** Kalman-filtered clock offset: server_time - client_time (ms) */
@@ -186,14 +411,23 @@ export class PartySyncClient {
   // ---- Scheduled Playback & Anti-Hunting PLL ---------------------------------
 
   schedulePlayback(audioEl: HTMLAudioElement, positionSeconds: number, scheduledAt: number) {
+    if (this.scheduleTimer) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = null;
+    }
     const msUntilPlay = scheduledAt - this.serverNow();
     if (msUntilPlay < 0) {
-      audioEl.currentTime = positionSeconds + Math.abs(msUntilPlay) / 1000;
+      if (audioEl.readyState >= 1) {
+        audioEl.currentTime = positionSeconds + Math.abs(msUntilPlay) / 1000;
+      }
       audioEl.play().catch(() => {});
       return;
     }
-    audioEl.currentTime = positionSeconds;
-    setTimeout(() => {
+    if (audioEl.readyState >= 1) {
+      audioEl.currentTime = positionSeconds;
+    }
+    this.scheduleTimer = setTimeout(() => {
+      this.scheduleTimer = null;
       audioEl.play().catch(() => {});
       this._startDriftCorrection(audioEl, scheduledAt, positionSeconds);
     }, Math.max(0, msUntilPlay - 20));
@@ -213,18 +447,24 @@ export class PartySyncClient {
     }
     if (!resolvedHost) resolvedHost = '127.0.0.1';
 
-    const url = `ws://${resolvedHost}:${WS_PORT}`;
+    const url = `ws://${resolvedHost}:${this.hostPort || WS_PORT}`;
     this._setConnectionState('connecting');
+    const epoch = ++this._socketEpoch;
+    let socket: WebSocket;
 
     try {
-      this.ws = new WebSocket(url);
+      socket = new WebSocket(url);
+      this.ws = socket;
     } catch (e) {
       this._handleDisconnect('Failed to open WebSocket');
       return;
     }
 
-    this.ws.onopen = async () => {
-      this.reconnectAttempts = 0;
+    socket.onopen = async () => {
+      if (epoch !== this._socketEpoch || this.ws !== socket) {
+        try { socket.close(); } catch {}
+        return;
+      }
       this._setConnectionState('connected');
       let userName = '';
       try {
@@ -237,30 +477,38 @@ export class PartySyncClient {
           userName = await mediaNotificationService.getDeviceName();
         } catch (_) {}
       }
+      if (epoch !== this._socketEpoch || this.ws !== socket) return;
       if (!userName) userName = this._getDeviceName();
 
-      this.send({ type: 'join', role: this.role, code: this.roomCode_, name: userName });
+      // Wait for fast pre-join NTP clock convergence (~45ms on LAN, capped at 350ms)
       this._startCalibration();
+      await this._waitForInitialCalibration(350);
+
+      if (epoch === this._socketEpoch && this.ws === socket && socket.readyState === WebSocket.OPEN) {
+        this.send({ type: 'join', role: this.role, code: this.roomCode_, name: userName });
+      }
     };
 
-    this.ws.onmessage = (e) => {
+    socket.onmessage = (e) => {
+      if (epoch !== this._socketEpoch || this.ws !== socket) return;
       try {
         const msg = JSON.parse(String(e.data));
         this._handleMessage(msg);
       } catch {}
     };
 
-    this.ws.onclose = () => {
+    socket.onclose = () => {
+      if (epoch !== this._socketEpoch || this.ws !== socket) return;
       this._handleDisconnect('Disconnected from party');
     };
 
-    this.ws.onerror = () => {
+    socket.onerror = () => {
       // onerror handled in onclose
     };
   }
 
   private _handleDisconnect(reason: string) {
-    this._cleanup(false);
+    this._cleanup(true);
 
     if (!this.shouldReconnect || this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       this._setConnectionState('error');
@@ -268,11 +516,18 @@ export class PartySyncClient {
       return;
     }
 
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
     this.reconnectAttempts++;
-    const delay = Math.min(RECONNECT_BASE_MS * Math.pow(1.5, this.reconnectAttempts - 1), 15000);
+    const baseDelay = Math.min(RECONNECT_BASE_MS * Math.pow(1.4, this.reconnectAttempts - 1), 10000);
+    const delay = Math.round(baseDelay * (0.8 + Math.random() * 0.4));
     this._setConnectionState('reconnecting');
 
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       if (this.shouldReconnect) {
         this._openSocket();
       }
@@ -287,41 +542,93 @@ export class PartySyncClient {
 
   // ---- V-Clock Kalman Calibration Burst ---------------------------------------
 
-  private _startCalibration() {
-    if (this.calibrationInterval) clearInterval(this.calibrationInterval);
+  private _waitForInitialCalibration(timeoutMs: number): Promise<void> {
+    if (vClock.isCalibrated) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.calibrationWaitResolve = resolve;
+      this.calibrationWaitTimer = setTimeout(() => {
+        this.calibrationWaitTimer = null;
+        const cb = this.calibrationWaitResolve;
+        this.calibrationWaitResolve = null;
+        cb?.();
+      }, timeoutMs);
+    });
+  }
 
-    // Initial 10-ping microburst at 100ms intervals to converge the Kalman state
+  private _startCalibration() {
+    if (this.calibrationInterval) {
+      clearInterval(this.calibrationInterval);
+      this.calibrationInterval = null;
+    }
+    if (this.rapidPingTimer) {
+      clearTimeout(this.rapidPingTimer);
+      this.rapidPingTimer = null;
+    }
+
+    // Initial 8-ping microburst at 25ms intervals for rapid convergence before/during join
     let count = 0;
     const rapidPing = () => {
-      if (count++ < 10) {
+      this.rapidPingTimer = null;
+      if (this.ws?.readyState !== WebSocket.OPEN) return;
+      if (count++ < 8) {
         this._sendNtpPing();
-        setTimeout(rapidPing, 100);
+        this.rapidPingTimer = setTimeout(rapidPing, count < 4 ? 25 : 80);
       } else {
-        // Continuous maintenance every 4 seconds
-        this.calibrationInterval = setInterval(() => this._sendNtpPing(), 4000);
+        // Continuous maintenance every 3.5 seconds
+        this.calibrationInterval = setInterval(() => this._sendNtpPing(), 3500);
       }
     };
     rapidPing();
   }
 
   private _sendNtpPing() {
-    this.send({ type: 'ntp_ping', t0: Date.now() });
+    this.send({ type: 'ntp_ping', t0: vClock.monotonicNow() });
   }
 
   private _handleNtpResponse(t0: number, t1: number, t2: number) {
-    const t3 = Date.now();
+    const t3 = vClock.monotonicNow();
     vClock.ingestSample({ t0, t1, t2, t3 });
+    if (vClock.consumeRecalibrationNeeded() && !this.rapidPingTimer && this.ws?.readyState === WebSocket.OPEN) {
+      // Fast 4-ping burst after OS sleep jump
+      if (this.recalBurstTimer) {
+        clearTimeout(this.recalBurstTimer);
+        this.recalBurstTimer = null;
+      }
+      let burst = 0;
+      const fire = () => {
+        this.recalBurstTimer = null;
+        if (this.ws?.readyState !== WebSocket.OPEN || burst >= 4) return;
+        burst++;
+        this._sendNtpPing();
+        if (burst < 4) this.recalBurstTimer = setTimeout(fire, 30);
+      };
+      fire();
+    }
+    if (vClock.isCalibrated && this.calibrationWaitResolve) {
+      if (this.calibrationWaitTimer) {
+        clearTimeout(this.calibrationWaitTimer);
+        this.calibrationWaitTimer = null;
+      }
+      const cb = this.calibrationWaitResolve;
+      this.calibrationWaitResolve = null;
+      cb();
+    }
   }
 
   // ---- Message Handling & Stream URL Resolution ------------------------------
 
   private _handleMessage(msg: any) {
     if (msg.type === 'error') {
-      if (msg.code !== 'DJ_DEMOCRACY_DISABLED') {
+      const recoverableCodes = new Set(['DJ_DEMOCRACY_DISABLED', 'HOST_DISCONNECTED']);
+      if (!recoverableCodes.has(msg.code)) {
         this.shouldReconnect = false;
         this._setConnectionState('error');
       }
-      this.onEvent?.({ type: 'error', message: msg.message || 'Error from party server' });
+      this.onEvent?.({
+        type: 'error',
+        code: typeof msg.code === 'string' ? msg.code : undefined,
+        message: msg.message || 'Error from party server',
+      });
       return;
     }
 
@@ -331,7 +638,7 @@ export class PartySyncClient {
     }
 
     if (msg.type === 'dj_democracy_changed') {
-      this.djDemocracy = !!msg.enabled;
+      this._setDjDemocracyLocal(!!msg.enabled);
       this.onEvent?.({ type: 'dj_democracy_changed', enabled: this.djDemocracy });
       return;
     }
@@ -346,10 +653,53 @@ export class PartySyncClient {
     }
 
     if (msg.type === 'room_state' && msg.room) {
+      this.reconnectAttempts = 0;
       if (typeof msg.room.djDemocracy === 'boolean') {
-        this.djDemocracy = msg.room.djDemocracy;
+        this._setDjDemocracyLocal(msg.room.djDemocracy);
       }
       this.peers = (msg.room.peers || []).filter((p: PartyPeer) => !p.isHost);
+      this.lastHostSnapshot = {
+        track: msg.room.currentTrack || null,
+        queueIndex: msg.room.currentTrackIndex ?? 0,
+        isPlaying: !!msg.room.playback?.isPlaying,
+        position: Number(msg.room.playback?.position) || 0,
+        anchorServerTime: Number(msg.room.playback?.anchorServerTime) || this.serverNow(),
+      };
+    } else if (msg.type === 'host_phase_beacon') {
+      const anchor = Number(msg.anchorServerTime) || this.serverNow();
+      const pos = Number(msg.position) || 0;
+      const isPlay = !!msg.isPlaying;
+      this.lastHostSnapshot = {
+        track: msg.track || this.lastHostSnapshot?.track || null,
+        queueIndex: msg.currentTrackIndex ?? this.lastHostSnapshot?.queueIndex ?? 0,
+        isPlaying: isPlay,
+        position: pos,
+        anchorServerTime: anchor,
+      };
+      // Smoothly pull active synced Guest drift anchor toward live Host phase beacon without resetting VPhase
+      if (
+        this.role === 'guest' &&
+        isPlay &&
+        this.activeDriftCtx &&
+        this.activeDriftCtx.engine.isPlaying &&
+        (!msg.track?.id || !this.activeDriftCtx.trackId || msg.track.id === this.activeDriftCtx.trackId)
+      ) {
+        const expectedAtAnchor =
+          this.activeDriftCtx.startPos + (anchor - this.activeDriftCtx.startedAt) / 1000;
+        if (Math.abs(pos - expectedAtAnchor) > 0.085) {
+          this.activeDriftCtx.startPos = pos;
+          this.activeDriftCtx.startedAt = anchor;
+        }
+      }
+      this.onEvent?.({
+        type: 'host_phase_beacon',
+        track: msg.track || null,
+        currentTrackIndex: msg.currentTrackIndex ?? 0,
+        isPlaying: isPlay,
+        position: pos,
+        anchorServerTime: anchor,
+      });
+      return;
     } else if (msg.type === 'peer_joined' && msg.peer) {
       const p = msg.peer as PartyPeer;
       if (!p.isHost && !this.peers.some((x) => x.id === p.id)) {
@@ -360,39 +710,96 @@ export class PartySyncClient {
     } else if (msg.type === 'peer_updated' && msg.peer) {
       const p = msg.peer as PartyPeer;
       this.peers = this.peers.map((x) => (x.id === p.id ? { ...x, ...p } : x));
-    } else if (msg.type === 'broadcast_play') {
+    } else if (msg.type === 'prepare_track') {
+      this.lastHostSnapshot = {
+        track: msg.track || this.lastHostSnapshot?.track || null,
+        queueIndex: msg.queueIndex ?? this.lastHostSnapshot?.queueIndex ?? 0,
+        isPlaying: false,
+        position: Number(msg.position) || 0,
+        anchorServerTime: this.serverNow(),
+      };
+      this.onEvent?.({
+        type: 'prepare_track',
+        barrierId: String(msg.barrierId || ''),
+        track: msg.track,
+        queueIndex: msg.queueIndex,
+        position: Number(msg.position) || 0,
+        timeoutMs: Number(msg.timeoutMs) || 1600,
+      });
+      return;
+    } else if (msg.type === 'broadcast_play' || msg.type === 'sync_play' || msg.type === 'play_scheduled') {
+      const scheduledAt = msg.scheduledAt || (this.serverNow() + 260);
+      const position = Number(msg.position) || 0;
+      this.lastHostSnapshot = {
+        track: msg.track || this.lastHostSnapshot?.track || null,
+        queueIndex: this.lastHostSnapshot?.queueIndex ?? 0,
+        isPlaying: true,
+        position,
+        anchorServerTime: scheduledAt,
+      };
       this.onEvent?.({
         type: 'play_scheduled',
-        scheduledAt: msg.scheduledAt || (this.serverNow() + 300),
-        position: msg.position || 0,
+        scheduledAt,
+        position,
         track: msg.track,
+        barrierId: typeof msg.barrierId === 'string' ? msg.barrierId : undefined,
       });
       return;
-    } else if (msg.type === 'broadcast_pause') {
+    } else if (msg.type === 'broadcast_pause' || msg.type === 'pause') {
+      const srvTime = msg.serverTime || this.serverNow();
+      const pos = typeof msg.position === 'number' ? msg.position : undefined;
+      this.lastHostSnapshot = {
+        track: this.lastHostSnapshot?.track || null,
+        queueIndex: this.lastHostSnapshot?.queueIndex ?? 0,
+        isPlaying: false,
+        position: pos ?? this.lastHostSnapshot?.position ?? 0,
+        anchorServerTime: srvTime,
+      };
       this.onEvent?.({
         type: 'pause',
-        serverTime: msg.serverTime || this.serverNow(),
+        serverTime: srvTime,
+        ...(pos !== undefined ? { position: pos } : {}),
       });
       return;
-    } else if (msg.type === 'broadcast_seek') {
+    } else if (msg.type === 'broadcast_seek' || msg.type === 'seek') {
+      const srvTime = msg.scheduledAt || msg.serverTime || this.serverNow();
+      const pos = Number(msg.position) || 0;
+      this.lastHostSnapshot = {
+        track: this.lastHostSnapshot?.track || null,
+        queueIndex: this.lastHostSnapshot?.queueIndex ?? 0,
+        isPlaying: this.lastHostSnapshot?.isPlaying ?? true,
+        position: pos,
+        anchorServerTime: srvTime,
+      };
       this.onEvent?.({
         type: 'seek',
-        position: msg.position || 0,
+        position: pos,
+        scheduledAt: srvTime,
       });
       return;
-    } else if (msg.type === 'broadcast_queue') {
+    } else if (msg.type === 'broadcast_queue' || msg.type === 'queue_update') {
       this.onEvent?.({
         type: 'queue_update',
         track: msg.track,
+        ...(msg.requestedBy ? { requestedBy: String(msg.requestedBy) } : {}),
       });
       return;
     } else if (msg.type === 'track_changed') {
+      const scheduledAt = msg.scheduledAt || (this.serverNow() + 350);
+      const pos = Number(msg.position) || 0;
+      this.lastHostSnapshot = {
+        track: msg.track || null,
+        queueIndex: msg.queueIndex ?? 0,
+        isPlaying: true,
+        position: pos,
+        anchorServerTime: scheduledAt,
+      };
       this.onEvent?.({
         type: 'track_changed',
         track: msg.track,
         queueIndex: msg.queueIndex ?? 0,
-        position: msg.position || 0,
-        scheduledAt: msg.scheduledAt || (this.serverNow() + 350),
+        position: pos,
+        scheduledAt,
       });
       return;
     } else if (msg.type === 'queue_synced') {
@@ -414,6 +821,8 @@ export class PartySyncClient {
   }
 
   private _cleanup(closeWs: boolean) {
+    this._socketEpoch++;
+    this.stopHostBeacon();
     if (this.calibrationInterval) {
       clearInterval(this.calibrationInterval);
       this.calibrationInterval = null;
@@ -422,61 +831,210 @@ export class PartySyncClient {
       clearInterval(this.driftCorrectionTimer);
       this.driftCorrectionTimer = null;
     }
+    if (this.rapidPingTimer) {
+      clearTimeout(this.rapidPingTimer);
+      this.rapidPingTimer = null;
+    }
+    if (this.recalBurstTimer) {
+      clearTimeout(this.recalBurstTimer);
+      this.recalBurstTimer = null;
+    }
+    if (this.scheduleTimer) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = null;
+    }
+    if (this.hostLockDebounce) {
+      clearTimeout(this.hostLockDebounce);
+      this.hostLockDebounce = null;
+    }
+    if (this.vLockUnsub) {
+      this.vLockUnsub();
+      this.vLockUnsub = null;
+    }
+    this.activeDriftCtx = null;
+    if (this._fallbackAudioEl) {
+      try { this._fallbackAudioEl.playbackRate = 1.0; } catch (_) {}
+      this._fallbackAudioEl = null;
+    }
+    if (this.calibrationWaitTimer) {
+      clearTimeout(this.calibrationWaitTimer);
+      this.calibrationWaitTimer = null;
+    }
+    if (this.calibrationWaitResolve) {
+      const cb = this.calibrationWaitResolve;
+      this.calibrationWaitResolve = null;
+      cb();
+    }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (closeWs && this.ws) {
-      this.ws.onclose = null;
-      this.ws.onerror = null;
-      this.ws.close();
+    if (this.ws) {
+      const oldWs = this.ws;
       this.ws = null;
-    } else if (this.ws) {
-      this.ws.onclose = null;
-      this.ws.onerror = null;
-      this.ws = null;
+      oldWs.onopen = null;
+      oldWs.onmessage = null;
+      oldWs.onclose = null;
+      oldWs.onerror = null;
+      if (closeWs || oldWs.readyState === WebSocket.CONNECTING || oldWs.readyState === WebSocket.OPEN) {
+        try { oldWs.close(); } catch (_) {}
+      }
     }
   }
 
   // ---- V-Phase Anti-Hunting Adaptive Drift Engine ----------------------------
 
+  private _evaluateEngineDrift() {
+    const ctx = this.activeDriftCtx;
+    if (!ctx || !ctx.engine.isPlaying) return;
+    // Skip drift adjustments if engine isn't ready yet or is mid-seek
+    if (typeof (ctx.engine as any).readyState === 'number' && (ctx.engine as any).readyState < 2) return;
+    if ((ctx.engine as any).seeking) return;
+
+    const engDur = (ctx.engine as { duration?: number }).duration;
+    // Do not run drift seek/slew loops within final 1s of a track (prevents backward repeat loops)
+    if (engDur && engDur > 2 && ctx.engine.currentTime >= engDur - 1.0) {
+      ctx.engine.setPlaybackRate(1.0);
+      return;
+    }
+
+    // Feed hardware DAC pipeline latency from AudioContext.getOutputTimestamp() when active
+    let hwOutMs = 0;
+    if (typeof (ctx.engine as any).getHardwareOutputDelayMs === 'function') {
+      const dacMs = Number((ctx.engine as any).getHardwareOutputDelayMs());
+      if (Number.isFinite(dacMs) && dacMs >= 0) {
+        hwOutMs = dacMs;
+        vLock.setWebPipelineLatencyMs(dacMs);
+      }
+    }
+    this._lastDacDelayMs = hwOutMs;
+
+    const rawExpectedPos = ctx.startPos + (this.serverNow() - ctx.startedAt) / 1000;
+    const compensatedTarget = Math.max(0, vLock.applyCompensation(rawExpectedPos));
+
+    const adj = vPhase.computeAdjustment(ctx.engine.currentTime, compensatedTarget, performance.now());
+
+    this._lastDriftErrMs = Math.round(adj.errorMs * 10) / 10;
+
+    if (adj.action === 'hard_seek' && adj.seekTargetSeconds !== undefined) {
+      ctx.engine.seekToTime(adj.seekTargetSeconds);
+      ctx.engine.setPlaybackRate(1.0);
+    } else {
+      ctx.engine.setPlaybackRate(adj.playbackRate);
+    }
+  }
+
+  public getSyncDiagnostics(engine?: {
+    getHardwareOutputDelayMs?: () => number;
+  }) {
+    const clock = vClock.getStats();
+    const dacMs = engine?.getHardwareOutputDelayMs?.() ?? this._lastDacDelayMs;
+    const hal = vLock.halTelemetry;
+    return {
+      clock,
+      route: vLock.currentRoute.label,
+      deviceName: vLock.deviceName,
+      manualOffsetMs: vLock.manualOffset,
+      routeLatencyMs: vLock.routeLatencyMs,
+      totalCompMs: vLock.totalCompensationMs,
+      halLatencyMs: hal.nativeHalLatencyMs,
+      dacLatencyMs: Math.round(dacMs),
+      sampleRateHz: hal.sampleRateHz,
+      bufferFrameMs: hal.bufferFrameMs,
+      delayNodeMs: 0,
+      dspTrimMs: 0,
+      driftErrMs: this._lastDriftErrMs,
+      activeRate: vPhase.activeRate,
+      syncMode: 'V-Clock Kalman + V-Phase Direct',
+    };
+  }
+
+  /**
+   * For Guests: Continuously aligns playback to the shared acoustic room timeline
+   * via smooth micro-slew and deadband-protected coarse snapping.
+   */
   startEngineDriftCorrection(
-    engine: { currentTime: number; setPlaybackRate: (r: number) => void; seekToTime: (t: number) => void; isPlaying: boolean },
+    engine: {
+      currentTime: number;
+      setPlaybackRate: (r: number) => void;
+      seekToTime: (t: number) => void;
+      isPlaying: boolean;
+      currentTrack?: { id: string } | null;
+    },
     startedAt: number,
     startPos: number
   ) {
-    if (this.driftCorrectionTimer) clearInterval(this.driftCorrectionTimer);
+    this.stopDriftCorrection();
     vPhase.reset();
+    this.activeDriftCtx = {
+      engine,
+      startedAt,
+      startPos,
+      trackId: engine.currentTrack?.id,
+    };
 
-    this.driftCorrectionTimer = setInterval(() => {
-      if (!engine.isPlaying) return;
-      const rawExpectedPos = startPos + (this.serverNow() - startedAt) / 1000;
-      // Advance target playhead by detected hardware route latency (Bluetooth A2DP, etc.)
-      const compensatedTarget = vLock.applyCompensation(rawExpectedPos);
-
-      // Compute deadband-filtered slew rate adjustment
-      const adj = vPhase.computeAdjustment(engine.currentTime, compensatedTarget, performance.now());
-
-      if (adj.action === 'hard_seek' && adj.seekTargetSeconds !== undefined) {
-        engine.seekToTime(adj.seekTargetSeconds);
-        engine.setPlaybackRate(1.0);
-      } else if (adj.action === 'slew') {
-        engine.setPlaybackRate(adj.playbackRate);
-      } else {
-        // 'none': within ±2ms atomic lock deadband
-        engine.setPlaybackRate(1.0);
+    let lastCompMs = vLock.totalCompensationMs;
+    this.vLockUnsub = vLock.subscribe(() => {
+      const nextCompMs = vLock.totalCompensationMs;
+      if (Math.abs(nextCompMs - lastCompMs) >= 2) {
+        lastCompMs = nextCompMs;
+        vPhase.requestImmediateSnap();
+        if (this.hostLockDebounce) clearTimeout(this.hostLockDebounce);
+        this.hostLockDebounce = setTimeout(() => {
+          this.hostLockDebounce = null;
+          this._evaluateEngineDrift();
+        }, 45);
       }
-    }, 250);
+    });
+
+    this.driftCorrectionTimer = setInterval(() => this._evaluateEngineDrift(), 200);
+  }
+
+  /**
+   * For Host: When manual/route compensation changes on the Host device,
+   * nudge Host playback cursor locally by the delta without shifting Guests' Air reference.
+   */
+  attachHostOffsetListener(
+    engine: {
+      currentTime: number;
+      seekToTime: (t: number) => void;
+      isPlaying: boolean;
+    }
+  ) {
+    if (this.vLockUnsub) {
+      this.vLockUnsub();
+      this.vLockUnsub = null;
+    }
+    if (this.hostLockDebounce) {
+      clearTimeout(this.hostLockDebounce);
+      this.hostLockDebounce = null;
+    }
+    let lastCompSec = vLock.totalCompensationSeconds;
+    this.vLockUnsub = vLock.subscribe(() => {
+      const nextCompSec = vLock.totalCompensationSeconds;
+      const shiftSec = nextCompSec - lastCompSec;
+      if (Math.abs(shiftSec) < 0.002) return;
+      if (this.hostLockDebounce) clearTimeout(this.hostLockDebounce);
+      this.hostLockDebounce = setTimeout(() => {
+        const appliedShift = nextCompSec - lastCompSec;
+        lastCompSec = nextCompSec;
+        this.hostLockDebounce = null;
+        if (engine.isPlaying && Math.abs(appliedShift) >= 0.002) {
+          engine.seekToTime(Math.max(0, engine.currentTime + appliedShift));
+        }
+      }, 50);
+    });
   }
 
   private _startDriftCorrection(audioEl: HTMLAudioElement, startedAt: number, startPos: number) {
     if (this.driftCorrectionTimer) clearInterval(this.driftCorrectionTimer);
     vPhase.reset();
+    this._fallbackAudioEl = audioEl;
 
     this.driftCorrectionTimer = setInterval(() => {
       if (audioEl.paused) return;
       const rawExpectedPos = startPos + (this.serverNow() - startedAt) / 1000;
-      const compensatedTarget = vLock.applyCompensation(rawExpectedPos);
+      const compensatedTarget = Math.max(0, vLock.applyCompensation(rawExpectedPos));
       const adj = vPhase.computeAdjustment(audioEl.currentTime, compensatedTarget, performance.now());
 
       if (adj.action === 'hard_seek' && adj.seekTargetSeconds !== undefined) {
@@ -487,7 +1045,7 @@ export class PartySyncClient {
       } else {
         audioEl.playbackRate = 1.0;
       }
-    }, 250);
+    }, 200);
   }
 
   stopDriftCorrection() {
@@ -495,19 +1053,44 @@ export class PartySyncClient {
       clearInterval(this.driftCorrectionTimer);
       this.driftCorrectionTimer = null;
     }
+    if (this.scheduleTimer) {
+      clearTimeout(this.scheduleTimer);
+      this.scheduleTimer = null;
+    }
+    if (this.hostLockDebounce) {
+      clearTimeout(this.hostLockDebounce);
+      this.hostLockDebounce = null;
+    }
+    if (this.vLockUnsub) {
+      this.vLockUnsub();
+      this.vLockUnsub = null;
+    }
+    try {
+      this.activeDriftCtx?.engine.setPlaybackRate(1.0);
+    } catch (_) {}
+    if (this._fallbackAudioEl) {
+      try { this._fallbackAudioEl.playbackRate = 1.0; } catch (_) {}
+      this._fallbackAudioEl = null;
+    }
+    this._lastDriftErrMs = 0;
+    this.activeDriftCtx = null;
   }
 
   private _rewriteLocalUrls(track: any) {
     if (!track || !this.hostIp || this.role !== 'guest') return;
     const host = this.hostIp;
+    const rewrite = (u: string) =>
+      u
+        .replace(/https:\/\/(127\.0\.0\.1|localhost)/g, `http://${host}`)
+        .replace(/127\.0\.0\.1|localhost/g, host);
     if (track.streamUrl && (track.streamUrl.includes('127.0.0.1') || track.streamUrl.includes('localhost'))) {
-      track.streamUrl = track.streamUrl.replace(/127\.0\.0\.1|localhost/, host);
+      track.streamUrl = rewrite(track.streamUrl);
     }
     if (track.artworkUrl && (track.artworkUrl.includes('127.0.0.1') || track.artworkUrl.includes('localhost'))) {
-      track.artworkUrl = track.artworkUrl.replace(/127\.0\.0\.1|localhost/, host);
+      track.artworkUrl = rewrite(track.artworkUrl);
     }
     if (track.artwork && (track.artwork.includes('127.0.0.1') || track.artwork.includes('localhost'))) {
-      track.artwork = track.artwork.replace(/127\.0\.0\.1|localhost/, host);
+      track.artwork = rewrite(track.artwork);
     }
   }
 

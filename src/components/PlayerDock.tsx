@@ -1,14 +1,16 @@
 import React, { useRef, useState, useEffect } from 'react';
 import {
   Play, Pause, SkipForward, SkipBack,
-  Volume2, VolumeX, ListMusic, Moon,
+  Volume2, VolumeX, ListMusic, Moon, Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { hapticMedium, hapticLight, hapticSelection, hapticMilestone, hapticVolumeTick } from '@/services/haptics';
 import { sleepTimerService, SleepTimerOption } from '@/services/sleepTimer';
-import type { PlayerState } from '@/types/music';
+import { getQualityPillLabel, type PlayerState } from '@/types/music';
+import { usePlaybackProgress } from '@/services/playbackProgress';
 import CachedImage from '@/components/ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
+import MarqueeText from '@/components/ui/MarqueeText';
 
 interface PlayerDockProps {
   state: PlayerState;
@@ -41,15 +43,34 @@ export default function PlayerDock({
   onOpenQuality,
   className,
 }: PlayerDockProps) {
-  const { currentTrack, isPlaying, progress, volume, isMuted } = state;
+  const { currentTrack, isPlaying, isBuffering, progress: stateProgress, volume, isMuted } = state;
+  const liveProgress = usePlaybackProgress();
+  const progress = liveProgress || stateProgress;
   const scrubberRef = useRef<HTMLDivElement>(null);
 
   const [sleepOption, setSleepOption] = useState<SleepTimerOption>(null);
   const [sleepRemaining, setSleepRemaining] = useState<number | null>(null);
 
-  // Touch and drag scrubbing state
+  // Touch and drag scrubbing state (GPU-composited 120Hz + anti-snapback hold)
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [isTapSeeking, setIsTapSeeking] = useState(false);
   const [previewProgress, setPreviewProgress] = useState<number | null>(null);
+  const scrubStartXRef = useRef(0);
+  const hasDraggedRef = useRef(false);
+  const seekHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
+    setPreviewProgress(null);
+    setIsTapSeeking(false);
+    setIsScrubbing(false);
+  }, [currentTrack?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
+    };
+  }, []);
 
   // Swipe up gesture state for mini player
   const swipeStartY = useRef<number | null>(null);
@@ -78,20 +99,31 @@ export default function PlayerDock({
 
   const handleScrubberPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (seekHoldTimerRef.current) {
+      clearTimeout(seekHoldTimerRef.current);
+      seekHoldTimerRef.current = null;
+    }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch (_) {}
+    scrubStartXRef.current = e.clientX;
+    hasDraggedRef.current = false;
+    setIsTapSeeking(true);
     setIsScrubbing(true);
     const ratio = calculateScrubRatio(e.clientX);
     setPreviewProgress(ratio);
     hapticLight();
-    onSeek(ratio);
   };
 
   const handleScrubberPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     if (!isScrubbing) return;
+    if (!hasDraggedRef.current && Math.abs(e.clientX - scrubStartXRef.current) > 4) {
+      hasDraggedRef.current = true;
+      setIsTapSeeking(false);
+    }
     const ratio = calculateScrubRatio(e.clientX);
     setPreviewProgress(ratio);
-    onSeek(ratio);
   };
 
   const handleScrubberPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -100,10 +132,22 @@ export default function PlayerDock({
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch (_) {}
     if (isScrubbing) {
+      if (e.type === 'pointercancel') {
+        setIsScrubbing(false);
+        setPreviewProgress(null);
+        setIsTapSeeking(false);
+        return;
+      }
       const ratio = calculateScrubRatio(e.clientX);
-      onSeek(ratio);
       setIsScrubbing(false);
-      setPreviewProgress(null);
+      setPreviewProgress(ratio);
+      onSeek(ratio);
+      if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
+      seekHoldTimerRef.current = setTimeout(() => {
+        setPreviewProgress(null);
+        setIsTapSeeking(false);
+        seekHoldTimerRef.current = null;
+      }, 260);
     }
   };
 
@@ -131,13 +175,13 @@ export default function PlayerDock({
       return;
     }
 
-    // Horizontal swipe detected -> L->R next track, R->L previous track
+    // Horizontal swipe detected -> Right-to-Left (swipe left) = Next track, Left-to-Right = Previous track
     if (absDeltaX > 36 && absDeltaX > absDeltaY * 1.2) {
       hasSwipedUp.current = true;
       swipeStartY.current = null;
       swipeStartX.current = null;
       hapticMedium();
-      if (rawDeltaX > 0) {
+      if (rawDeltaX < 0) {
         onNext();
       } else {
         onPrev();
@@ -148,6 +192,9 @@ export default function PlayerDock({
   const handleCapsulePointerUp = () => {
     swipeStartY.current = null;
     swipeStartX.current = null;
+    window.setTimeout(() => {
+      hasSwipedUp.current = false;
+    }, 50);
   };
 
   const handleCapsuleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -168,64 +215,79 @@ export default function PlayerDock({
     <footer
       className={cn(
         'fixed z-40 transition-all duration-300',
-        'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] short-land:bottom-[calc(3.35rem+env(safe-area-inset-bottom,0px))] left-2 right-2 sm:left-4 sm:right-4 max-w-lg mx-auto short-land:left-auto short-land:right-3 short-land:w-[330px] short-land:mx-0',
+        'bottom-[calc(4.05rem+env(safe-area-inset-bottom,0px))] short-land:bottom-[calc(3.35rem+env(safe-area-inset-bottom,0px))] left-2 right-2 sm:left-4 sm:right-4 max-w-lg mx-auto short-land:left-auto short-land:right-3 short-land:w-[330px] short-land:mx-0',
         'lg:bottom-4 lg:left-[280px] lg:right-8 lg:max-w-none lg:mx-0',
         className
       )}
     >
-      {/* Liquid Ambient Reflection */}
+      {/* Liquid Ambient Reflection (Single GPU-cached blur texture) */}
       <div
-        className="absolute -inset-1 rounded-3xl opacity-35 blur-2xl pointer-events-none transition-all duration-700 -z-10"
+        className="absolute -inset-1 rounded-3xl opacity-35 pointer-events-none transition-opacity duration-700 -z-10 transform-gpu"
         style={{
           backgroundImage: `url(${currentTrack.artworkUrl})`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
-          filter: 'blur(28px) saturate(200%)',
+          filter: 'blur(24px) saturate(180%)',
+          transform: 'translate3d(0, 0, 0)',
+          willChange: 'transform',
         }}
       />
 
       {/* Liquid Translucent Glass Container (Click anywhere or swipe up to expand) */}
       <div
-        role="button"
-        tabIndex={0}
-        aria-label="Expand now playing"
         onClick={handleCapsuleClick}
         onPointerDown={handleCapsulePointerDown}
         onPointerMove={handleCapsulePointerMove}
         onPointerUp={handleCapsulePointerUp}
         onPointerCancel={handleCapsulePointerUp}
-        className="relative rounded-2xl bg-black/70 backdrop-blur-2xl border border-white/20 shadow-[0_14px_45px_rgba(0,0,0,0.8),inset_0_1px_1.5px_rgba(255,255,255,0.35),inset_0_-1px_1px_rgba(255,255,255,0.08)] overflow-hidden cursor-pointer select-none touch-none active:scale-[0.99] transition-transform"
+        className="relative rounded-2xl bg-black/75 backdrop-blur-2xl backdrop-saturate-150 border border-white/[0.16] shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.28),inset_0_-1px_1px_rgba(255,255,255,0.06)] overflow-hidden cursor-pointer select-none touch-none active:scale-[0.99] transition-transform"
       >
         {/* Specular top rim light highlight */}
         <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/40 to-transparent pointer-events-none" />
 
-        {/* Scrubber line: moved down to bottom edge with generous margin above */}
+        {/* Scrubber line: moved down to bottom edge with GPU 120Hz transform tracking */}
         <div
           ref={scrubberRef}
+          data-no-global-haptic="true"
           onPointerDown={handleScrubberPointerDown}
           onPointerMove={handleScrubberPointerMove}
           onPointerUp={handleScrubberPointerUp}
           onPointerCancel={handleScrubberPointerUp}
           onClick={(e) => e.stopPropagation()}
-          className="absolute bottom-1 left-4 right-4 h-2 flex items-center cursor-pointer group z-20 touch-none"
-          title="Drag or click to seek"
+          className="absolute bottom-1 left-4 right-4 h-3 flex items-center cursor-pointer group z-20 touch-none"
+          title="Tap or drag to seek"
         >
-          <div className="w-full h-[2.5px] rounded-full overflow-hidden bg-white/15 group-hover:h-[4px] transition-all">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-[#FA2D48] to-[#FF375F] transition-all duration-75 relative"
-              style={{ width: `${currentDisplayProgress * 100}%` }}
-            >
-              {isScrubbing && (
-                <div className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-[0_0_8px_#FA2D48]" />
-              )}
+          <div className="relative w-full h-[2.5px] rounded-full bg-white/15 group-hover:h-[4px]">
+            <div className="absolute inset-0 rounded-full overflow-hidden pointer-events-none">
+              <div
+                className={cn(
+                  'w-full h-full rounded-full bg-gradient-to-r from-[#FA2D48] to-[#FF375F] origin-left will-change-transform',
+                  isTapSeeking && !isScrubbing ? 'transition-transform duration-150 ease-out' : 'transition-none'
+                )}
+                style={{ transform: `scaleX(${currentDisplayProgress})` }}
+              />
             </div>
+            {isScrubbing && (
+              <div
+                className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-[0_0_8px_#FA2D48]"
+                style={{ left: `${currentDisplayProgress * 100}%` }}
+              />
+            )}
           </div>
         </div>
 
         {/* Dock Controls Body (Elevated margin above bottom seeker) */}
-        <div className="flex items-center justify-between px-3.5 pt-2.5 pb-4 sm:px-4 sm:pt-3 sm:pb-4.5 md:px-5">
+        <div className="flex items-center justify-between px-3.5 pt-2.5 pb-4 sm:px-4 sm:pt-3 sm:pb-[18px] md:px-5">
           {/* Left: Artwork + Title + MusicalWaves + Artist + Sleep Indicator */}
-          <div className="flex items-center gap-3 min-w-0 flex-1 max-w-[210px] sm:max-w-xs md:max-w-sm pointer-events-none">
+          <button
+            type="button"
+            aria-label="Expand now playing"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleCapsuleClick(e as unknown as React.MouseEvent<HTMLDivElement>);
+            }}
+            className="flex items-center gap-3 min-w-0 flex-1 max-w-[210px] sm:max-w-xs md:max-w-sm text-left bg-transparent border-0 p-0 focus:outline-none"
+          >
             <div className="relative w-12 h-12 rounded-xl overflow-hidden shadow-lg flex-shrink-0 bg-white/5 ring-1 ring-white/20">
               <CachedImage
                 src={currentTrack.artworkUrl}
@@ -234,10 +296,13 @@ export default function PlayerDock({
               />
             </div>
             <div className="min-w-0 flex-1 pr-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-white text-sm font-semibold truncate leading-tight">
-                  {currentTrack.title}
-                </span>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <MarqueeText
+                  text={currentTrack.title}
+                  active
+                  containerClassName="flex-1 min-w-0"
+                  className="text-white text-sm font-semibold leading-tight"
+                />
                 {isPlaying && (
                   <MusicalWaves isPlaying={isPlaying} size="xs" color="#FA2D48" className="ml-0.5 shrink-0" />
                 )}
@@ -248,14 +313,20 @@ export default function PlayerDock({
                   </span>
                 )}
               </div>
-              <p className="text-white/55 text-xs font-medium truncate leading-tight mt-0.5">
-                {currentTrack.artist}
-              </p>
+              <MarqueeText
+                text={currentTrack.artist}
+                active
+                containerClassName="mt-0.5"
+                className="text-white/55 text-xs font-medium leading-tight"
+              />
             </div>
-          </div>
+          </button>
 
           {/* Right on Mobile / Compact screens (< lg): Clean Apple iOS controls (Play/Pause & Next) */}
-          <div className="flex lg:hidden items-center gap-1 sm:gap-1.5">
+          <div
+            className="flex lg:hidden items-center gap-1 sm:gap-1.5"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -266,10 +337,12 @@ export default function PlayerDock({
                   onPlay();
                 }
               }}
-              className="p-2 sm:p-2.5 text-white active:scale-90 transition-transform"
-              aria-label={isPlaying ? 'Pause' : 'Play'}
+              className="p-2 sm:p-2.5 text-white active:scale-90 transition-transform relative flex items-center justify-center"
+              aria-label={isBuffering ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
             >
-              {isPlaying ? (
+              {isBuffering ? (
+                <Loader2 size={22} className="animate-spin text-[#FA2D48]" />
+              ) : isPlaying ? (
                 <Pause size={22} fill="currentColor" />
               ) : (
                 <Play size={22} fill="currentColor" className="ml-0.5" />
@@ -289,7 +362,10 @@ export default function PlayerDock({
           </div>
 
           {/* Desktop Controls (Center playback + Right quality/volume/queue, visible at lg:) */}
-          <div className="hidden lg:flex items-center gap-3">
+          <div
+            className="hidden lg:flex items-center gap-3"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -309,9 +385,11 @@ export default function PlayerDock({
                 isPlaying ? onPause() : onPlay();
               }}
               className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center active:scale-90 transition-transform shadow-[0_2px_12px_rgba(255,255,255,0.25)] hover:scale-105"
-              aria-label={isPlaying ? 'Pause' : 'Play'}
+              aria-label={isBuffering ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
             >
-              {isPlaying ? (
+              {isBuffering ? (
+                <Loader2 size={18} className="animate-spin text-[#FA2D48]" />
+              ) : isPlaying ? (
                 <Pause size={18} fill="black" />
               ) : (
                 <Play size={18} fill="black" className="ml-0.5" />
@@ -332,15 +410,23 @@ export default function PlayerDock({
           </div>
 
           {/* Right: Audio Quality Badge + Volume + Queue (Desktop, visible at lg:) */}
-          <div className="hidden lg:flex items-center gap-3">
+          <div
+            className="hidden lg:flex items-center gap-3"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenQuality();
               }}
-              className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold text-white/50 bg-white/[0.08] hover:bg-white/15 active:scale-95 transition-transform"
+              className={cn(
+                'inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase active:scale-95 transition-transform',
+                state.quality === 'lossless'
+                  ? 'text-[#FA2D48] bg-[#FA2D48]/15 border border-[#FA2D48]/30 hover:bg-[#FA2D48]/25'
+                  : 'text-white/75 bg-white/[0.08] hover:bg-white/15 border border-white/10'
+              )}
             >
-              <span>Lossless</span>
+              <span>{getQualityPillLabel(state.quality, currentTrack.formatBadge)}</span>
             </button>
 
             <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>

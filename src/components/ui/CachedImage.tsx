@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { getCachedImageUrl } from '@/services/imageOfflineCache';
+import React, { useState, useEffect, useRef } from 'react';
+import { getMemoryCachedImageUrl, getIndexedDbCachedImageUrl } from '@/services/imageOfflineCache';
+import { isSaavnPlaceholderImage, VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 import { cn } from '@/lib/utils';
 import { Music2 } from 'lucide-react';
 
@@ -15,45 +16,41 @@ export default function CachedImage({
   alt = '',
   className,
   fallbackIconSize = 20,
+  loading = 'lazy',
+  decoding = 'async',
   ...props
 }: CachedImageProps) {
-  const [resolvedSrc, setResolvedSrc] = useState<string>(src || '');
-  const [hasError, setHasError] = useState(!src);
+  const safeSrc = src && !isSaavnPlaceholderImage(src) ? src : '';
+  const initialSrc = safeSrc ? (getMemoryCachedImageUrl(safeSrc) || safeSrc) : VEENA_DEFAULT_ARTWORK;
+  const [resolvedSrc, setResolvedSrc] = useState<string>(initialSrc);
+  const [defaultArtFailed, setDefaultArtFailed] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
+  const triedOfflineFallbackRef = useRef(false);
+  const latestSrcRef = useRef(safeSrc);
+  latestSrcRef.current = safeSrc;
 
   useEffect(() => {
-    let active = true;
-    setResolvedSrc(src || '');
-    setHasError(!src);
-    setIsLoaded(false);
-
-    if (!src) {
-      setHasError(true);
+    triedOfflineFallbackRef.current = false;
+    setDefaultArtFailed(false);
+    if (!safeSrc) {
+      setResolvedSrc(VEENA_DEFAULT_ARTWORK);
+      setIsLoaded(false);
       return;
     }
 
-    getCachedImageUrl(src)
-      .then((url) => {
-        if (active) {
-          setResolvedSrc(url);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setResolvedSrc(src);
-        }
-      });
+    // Use already-cached blob URL synchronously if present (e.g. offline/downloaded artwork);
+    // otherwise hand the URL straight to Chromium's native C++ HTTP/2 parallel image cache.
+    const memUrl = getMemoryCachedImageUrl(safeSrc);
+    const nextUrl = memUrl || safeSrc;
+    setResolvedSrc(nextUrl);
+    setIsLoaded(nextUrl === VEENA_DEFAULT_ARTWORK);
+  }, [safeSrc]);
 
-    return () => {
-      active = false;
-    };
-  }, [src]);
-
-  if (hasError) {
+  if (defaultArtFailed) {
     return (
       <div
         className={cn(
-          'w-full h-full flex items-center justify-center bg-[#1A1A1E] text-white/30',
+          'w-full h-full flex items-center justify-center bg-[#09090D] text-[#D4AF37]/60',
           className
         )}
       >
@@ -66,17 +63,46 @@ export default function CachedImage({
     <img
       src={resolvedSrc}
       alt={alt}
+      loading={resolvedSrc === VEENA_DEFAULT_ARTWORK ? 'eager' : loading}
+      decoding={decoding}
       onError={() => {
-        if (src && resolvedSrc !== src) {
-          setResolvedSrc(src);
+        if (resolvedSrc === VEENA_DEFAULT_ARTWORK) {
+          setDefaultArtFailed(true);
+          return;
+        }
+        if (resolvedSrc.includes('/sddefault.jpg')) {
+          setResolvedSrc(resolvedSrc.replace('/sddefault.jpg', '/hqdefault.jpg'));
+          return;
+        }
+        if (safeSrc && !triedOfflineFallbackRef.current) {
+          triedOfflineFallbackRef.current = true;
+          const requestedSrc = safeSrc;
+          getIndexedDbCachedImageUrl(requestedSrc)
+            .then((cachedUrl) => {
+              if (latestSrcRef.current !== requestedSrc) return;
+              if (cachedUrl && cachedUrl !== resolvedSrc) {
+                setResolvedSrc(cachedUrl);
+              } else if (resolvedSrc !== requestedSrc && !resolvedSrc.includes('hqdefault.jpg')) {
+                setResolvedSrc(requestedSrc);
+              } else {
+                setResolvedSrc(VEENA_DEFAULT_ARTWORK);
+              }
+            })
+            .catch(() => {
+              if (latestSrcRef.current === requestedSrc) setResolvedSrc(VEENA_DEFAULT_ARTWORK);
+            });
+          return;
+        }
+        if (safeSrc && resolvedSrc !== safeSrc && !resolvedSrc.includes('hqdefault.jpg')) {
+          setResolvedSrc(safeSrc);
         } else {
-          setHasError(true);
+          setResolvedSrc(VEENA_DEFAULT_ARTWORK);
         }
       }}
       onLoad={() => setIsLoaded(true)}
       className={cn(
-        'transition-opacity duration-300',
-        isLoaded ? 'opacity-100' : 'opacity-80',
+        'transition-opacity duration-200',
+        isLoaded || resolvedSrc === VEENA_DEFAULT_ARTWORK ? 'opacity-100' : 'opacity-85 bg-white/[0.04]',
         className
       )}
       {...props}
@@ -84,4 +110,4 @@ export default function CachedImage({
   );
 }
 
-export { CachedImage };
+export { CachedImage, VEENA_DEFAULT_ARTWORK };

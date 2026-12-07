@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils';
 import type { Playlist, Track } from '@/types/music';
 import { getAllPlaylists, savePlaylist, addTrackToPlaylist } from '@/services/offlineStorage';
 import { hapticSelection, hapticSuccess } from '@/services/haptics';
-import { CachedImage } from './ui/CachedImage';
+import { CachedImage, VEENA_DEFAULT_ARTWORK } from './ui/CachedImage';
 
 interface AddToPlaylistModalProps {
   track: Track | null;
@@ -17,20 +17,26 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [addedMap, setAddedMap] = useState<Record<string, boolean>>({});
+  const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    getAllPlaylists().then(setPlaylists);
+    getAllPlaylists().then((pls) => setPlaylists(pls.filter((p) => p.id !== 'pl_liked_songs')));
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
   }, []);
 
   if (!track) return null;
 
   const handleAdd = async (pl: Playlist) => {
+    if (addedMap[pl.id]) return;
     hapticSelection();
     await addTrackToPlaylist(pl.id, track);
     setAddedMap((prev) => ({ ...prev, [pl.id]: true }));
     hapticSuccess();
     if (onAdded) onAdded(pl.title);
-    setTimeout(() => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
       onClose();
     }, 600);
   };
@@ -42,7 +48,7 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
       id: 'pl_' + Date.now(),
       title: newTitle.trim(),
       description: 'Custom Playlist',
-      artworkUrl: track.artworkUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&fit=crop&q=80',
+      artworkUrl: track.artworkUrl || VEENA_DEFAULT_ARTWORK,
       tracks: [track],
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -55,7 +61,7 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
 
   return (
     <div
-      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 bg-black/80 backdrop-blur-md veena-fade-in"
       role="dialog"
       aria-modal="true"
       aria-label="Add to Playlist"
@@ -65,10 +71,11 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
       <div
         className={cn(
           'relative z-10 w-full max-w-sm landscape:max-w-md rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
-          'bg-[#101014]/85 backdrop-blur-3xl border border-white/20 shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_1.5px_rgba(255,255,255,0.3)]',
+          'veena-liquid-sheet veena-sheet-in',
           'flex flex-col p-5 space-y-4 max-h-[88vh] overflow-hidden'
         )}
       >
+        <div className="absolute top-0 left-8 right-8 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
         {/* Header */}
         <div className="flex items-center justify-between pb-1 flex-shrink-0">
           <div className="flex items-center gap-2.5">
@@ -151,6 +158,12 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
               placeholder="Playlist name"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newTitle.trim()) {
+                  e.preventDefault();
+                  handleCreateAndAdd();
+                }
+              }}
               className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
               autoFocus
             />

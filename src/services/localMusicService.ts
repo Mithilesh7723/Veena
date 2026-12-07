@@ -9,8 +9,8 @@ import { Capacitor } from '@capacitor/core';
 import { Track } from '../types/music';
 import { mediaNotificationService } from './mediaNotification';
 
-const STORAGE_KEY_TRACKS = 'veena_local_tracks';
-const STORAGE_KEY_TIMESTAMP = 'veena_local_scan_time';
+const STORAGE_KEY_TRACKS = 'veena_local_tracks_v2';
+const STORAGE_KEY_TIMESTAMP = 'veena_local_scan_time_v2';
 
 export interface LocalScanResult {
   tracks: Track[];
@@ -32,7 +32,13 @@ class LocalMusicService {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_TRACKS);
       if (raw) {
-        this._cachedTracks = JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          // Drop transient browser blob: URLs that expire across page reloads
+          this._cachedTracks = parsed.filter(
+            (t: Track) => t && t.streamUrl && !t.streamUrl.startsWith('blob:')
+          );
+        }
       }
     } catch (e) {
       console.warn('[VEENA LocalMusic] Failed to read cached tracks:', e);
@@ -68,7 +74,7 @@ class LocalMusicService {
     return `${Math.round(mb)} MB`;
   }
 
-  public async scanDevice(): Promise<LocalScanResult> {
+  public async scanDevice(includeAllAudio = false): Promise<LocalScanResult> {
     if (this._isScanning) {
       return {
         tracks: this._cachedTracks,
@@ -83,7 +89,7 @@ class LocalMusicService {
 
     try {
       if (Capacitor.isNativePlatform()) {
-        const res = await mediaNotificationService.getLocalAudioTracks();
+        const res = await mediaNotificationService.getLocalAudioTracks(includeAllAudio);
         if (res.permissionDenied) {
           this._isScanning = false;
           return {
@@ -176,7 +182,8 @@ class LocalMusicService {
 
     this._cachedTracks = [...newTracks, ...this._cachedTracks];
     try {
-      localStorage.setItem(STORAGE_KEY_TRACKS, JSON.stringify(this._cachedTracks));
+      const persistent = this._cachedTracks.filter(t => t.streamUrl && !t.streamUrl.startsWith('blob:'));
+      localStorage.setItem(STORAGE_KEY_TRACKS, JSON.stringify(persistent));
     } catch (_) {}
     return this._cachedTracks;
   }

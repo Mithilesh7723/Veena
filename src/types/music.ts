@@ -39,24 +39,34 @@ export const AUDIO_QUALITY_SPECS: Record<AudioQuality, AudioQualitySpec> = {
   high: {
     id: 'high',
     label: 'High',
-    bitrate: '320 kbps',
-    sampleRate: '44.1 kHz',
+    bitrate: '320 kbps AAC',
+    sampleRate: '44.1 / 48 kHz',
     bitDepth: '16-bit',
-    badge: 'AAC 256k',
+    badge: '320k AAC',
     badgeColor: 'text-white/70',
-    description: 'High Quality AAC. Crystal clear audio.',
+    description: 'High Quality AAC/M4A. Crisp full-spectrum streaming.',
   },
   lossless: {
     id: 'lossless',
-    label: 'Lossless',
-    bitrate: 'Studio Lossless (ALAC)',
+    label: 'Lossless & Studio Master',
+    bitrate: '24-bit Lossless / 320k Master',
     sampleRate: '48 / 96 / 192 kHz',
     bitDepth: '24-bit',
-    badge: 'ALAC',
+    badge: 'LOSSLESS',
     badgeColor: 'text-[#FA2D48]',
-    description: '24-bit studio master. Zero compression.',
+    description: 'Uses native lossless files when available & 320k Studio Master + Flare DSP.',
   },
 };
+
+export function getQualityPillLabel(quality: AudioQuality, formatBadge?: string): string {
+  if (quality === 'low') return 'LOW';
+  if (quality === 'medium') return 'MED';
+  if (quality === 'high') return 'HIGH';
+  if (formatBadge && /flac|wav|alac|aiff/i.test(formatBadge)) {
+    return formatBadge.toUpperCase();
+  }
+  return 'LOSSLESS';
+}
 
 export interface LosslessSpec {
   sampleRate: 48000 | 96000 | 192000;
@@ -82,8 +92,10 @@ export interface Track {
   ytVideoId?: string;
   source: 'youtube' | 'lossless' | 'local';
   formatBadge?: string;
+  has320kbps?: boolean;
   fileSize?: number;
   dateAdded?: number;
+  queueOrigin?: 'context' | 'play_next' | 'added' | 'autoplay';
 }
 
 export interface LyricLine {

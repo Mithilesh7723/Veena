@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { hapticLight, hapticMedium } from "@/services/haptics"
+import { isSaavnPlaceholderImage, VEENA_DEFAULT_ARTWORK } from "@/services/saavnApi"
 
 /**
  * Disc Cascade Carousel — a film catalogue told in discs. Each title is a
@@ -205,7 +206,7 @@ export function poseOf(dx: number, d: number, c: PoseConfig) {
     y: -dx * c.rise,
     z: near * c.depth,
     yaw: c.yaw + d * c.fan,
-    roll: d * c.roll,
+    roll: 0,
     zIndex: 100 + Math.round(d * 10),
     opacity: d < -2.5 ? Math.max(0, 1 - (-d - 2.5) / 1.2) : 1,
     hidden: dx < -4 || dx > 2.8,
@@ -292,23 +293,16 @@ const CSS =
   "transform:translate3d(0,7%,-18px) scale(.97);" +
   "background:radial-gradient(circle closest-side,transparent 30%,rgba(0,0,0,.6) 52%,rgba(0,0,0,.3) 80%,transparent 100%)}" +
   ".dcc-edge,.dcc-disc{position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%;border-radius:50%}" +
-  ".dcc-edge{transform:translateZ(-4px);background:linear-gradient(160deg,#d7d9dc,#8d9196 55%,#c4c7cb)}" +
-  ".dcc-disc{overflow:hidden;background:#cfd2d6;" +
-  "box-shadow:inset 0 0 0 1px rgba(255,255,255,.28),inset 0 0 0 2px rgba(0,0,0,.08)}" +
+  ".dcc-edge{transform:translateZ(-4px);background:linear-gradient(160deg,#555860,#2a2c32 55%,#444750)}" +
+  ".dcc-disc{overflow:hidden;background:#111115;" +
+  "box-shadow:inset 0 0 0 1px rgba(255,255,255,.22),inset 0 0 0 2px rgba(0,0,0,.25)}" +
   ".dcc-roll,.dcc-idle{position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%;border-radius:50%}" +
-  ".dcc-roll{transform:rotate(var(--dcc-roll,0deg))}" +
-  ".dcc-root[data-spin] .dcc-idle{animation:dcc-spin var(--dcc-spin) linear infinite;animation-play-state:paused}" +
-  ".dcc-root[data-spin] .dcc-slide[data-active] .dcc-idle{animation-play-state:running}" +
-  ".dcc-root[data-dragging] .dcc-slide .dcc-idle{animation-play-state:paused}" +
-  "@keyframes dcc-spin{to{transform:rotate(1turn)}}" +
-  ".dcc-idle>img{position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%;max-width:none;display:block;object-fit:cover}" +
+  ".dcc-roll{will-change:transform}" +
+  ".dcc-idle>img{position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%;max-width:none;display:block;object-fit:cover;background:#111115}" +
   ".dcc-idle>svg,.dcc-hub{position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%;max-width:none;display:block;overflow:visible}" +
   ".dcc-hub{pointer-events:none}" +
-  ".dcc-sheen{position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%;border-radius:50%;pointer-events:none;mix-blend-mode:screen;opacity:var(--dcc-sheen);" +
-  "background:conic-gradient(from calc(var(--dcc-glint,0deg) + var(--dcc-px,0) * 70deg)," +
-  "transparent 0deg,rgba(255,255,255,.5) 16deg,transparent 38deg,transparent 140deg," +
-  "rgba(150,215,255,.32) 168deg,rgba(255,170,225,.32) 186deg,rgba(255,236,170,.26) 200deg,transparent 224deg,transparent 360deg)," +
-  "radial-gradient(circle at 32% 24%,rgba(255,255,255,.3),transparent 46%)}" +
+  ".dcc-sheen{position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%;border-radius:50%;pointer-events:none;opacity:var(--dcc-sheen);" +
+  "background:radial-gradient(circle at 32% 24%,rgba(255,255,255,.26),transparent 46%),linear-gradient(135deg,rgba(255,255,255,.16) 0%,transparent 38%,rgba(160,210,255,.09) 68%,transparent 100%)}" +
   ".dcc-slide:focus-visible .dcc-disc{box-shadow:inset 0 0 0 3px #070709,inset 0 0 0 6px #FA2D48}" +
   ".dcc-nav{position:absolute;top:calc(var(--dcc-pad) * .9);left:50%;transform:translateX(-50%);z-index:15;" +
   "display:flex;align-items:center;gap:clamp(12px,1.8vw,22px);font-size:12px;white-space:nowrap}" +
@@ -344,8 +338,8 @@ const CSS =
   ".dcc-row dt{font-size:7.5px;line-height:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;opacity:.65;color:#FA2D48}" +
   ".dcc-row dd{margin:0;font-size:10.5px;line-height:13px;text-align:right;color:#f0ece4}" +
   ".dcc-row dd span{display:block}" +
-  ".dcc-in{animation:dcc-in .8s cubic-bezier(.2,.7,.1,1) both;animation-delay:calc(var(--i,0) * 60ms)}" +
-  "@keyframes dcc-in{from{opacity:0;transform:translateY(12px);filter:blur(5px)}}" +
+  ".dcc-in{animation:dcc-in .45s cubic-bezier(.2,.7,.1,1) both;animation-delay:calc(var(--i,0) * 50ms)}" +
+  "@keyframes dcc-in{from{opacity:0;transform:translate3d(0,10px,0)}}" +
   ".dcc-revs{position:absolute;bottom:calc(var(--dcc-pad) * 1.1);left:50%;transform:translateX(-50%);z-index:4;" +
   "display:flex;gap:clamp(24px,7vw,96px);pointer-events:none}" +
   ".dcc-rev{width:clamp(130px,15vw,200px);text-align:center}" +
@@ -354,9 +348,9 @@ const CSS =
   ".dcc-quote{margin:0;font-size:clamp(13px,1.35vw,17px);line-height:1.02;text-transform:uppercase;text-wrap:balance;color:#f0ece4}" +
   ".dcc-ctl{position:absolute;right:var(--dcc-pad);bottom:var(--dcc-pad);z-index:5;display:flex;align-items:center;gap:6px}" +
   ".dcc-ctl button+button{margin-left:0px}" +
-  ".dcc-btn{display:grid;place-items:center;width:28px;height:28px;margin:0;padding:0;border-radius:999px;" +
-  "border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.08);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:#f0ece4;cursor:pointer;" +
-  "transition:all .2s;flex-shrink:0}" +
+  ".dcc-btn{display:grid;place-items:center;width:36px;height:36px;margin:0;padding:0;border-radius:999px;" +
+  "border:1px solid rgba(255,255,255,0.14);background:rgba(24,24,30,0.88);color:#f0ece4;cursor:pointer;" +
+  "transition:transform .15s,background-color .15s,border-color .15s;flex-shrink:0}" +
   ".dcc-btn:hover:not(:disabled){background:rgba(250,45,72,0.25);border-color:#FA2D48;color:#ffffff}" +
   ".dcc-btn:active:not(:disabled){transform:scale(.9)}" +
   ".dcc-btn:disabled{opacity:.28;cursor:default}" +
@@ -371,6 +365,8 @@ const CSS =
   "@container (max-width:420px){.dcc-revs{bottom:calc(var(--dcc-pad) * 4.4)}}" +
   "@media (prefers-reduced-motion:reduce){.dcc-root .dcc-idle{animation:none}.dcc-in,.dcc-list{animation:none}" +
   ".dcc-tilt,.dcc-btn,.dcc-link,.dcc-menubtn svg{transition:none}}"
+
+const DCC_STYLE_EL = <style>{CSS}</style>
 
 function Arrow({ dir }: { dir: -1 | 1 }) {
   return (
@@ -582,7 +578,6 @@ export default function DiscCascadeCarousel({
   const n = items.length
   const start = Math.min(Math.max(Math.round(index ?? defaultIndex), 0), Math.max(n - 1, 0))
   const [active, setActive] = React.useState(start)
-  const [dragging, setDragging] = React.useState(false)
   const [stopped, setStopped] = React.useState(false)
   const [focused, setFocused] = React.useState(false)
   const [visible, setVisible] = React.useState(true)
@@ -593,32 +588,39 @@ export default function DiscCascadeCarousel({
   const stageRef = React.useRef(null as HTMLDivElement | null)
   const menuRef = React.useRef(null as HTMLDivElement | null)
   const slideRefs = React.useRef([] as (HTMLButtonElement | null)[])
+  const rollRefs = React.useRef([] as (HTMLSpanElement | null)[])
 
   const E = React.useRef({
-    a: start, va: 0, b: start, vb: 0, target: start,
-    raf: 0, last: 0, size: 300, reduced: false,
-    drag: null as null | { id: number; x0: number; pos0: number; moved: boolean; samples: { t: number; x: number }[] },
+    a: start, va: 0, b: start, vb: 0, prevB: start, target: start,
+    raf: 0, last: 0, size: 300, reduced: false, visible: true,
+    spins: [] as number[],
+    drag: null as null | { id: number; x0: number; y0: number; pos0: number; moved: boolean; samples: { t: number; x: number }[] },
     clickBlock: false, wheel: 0, wheelAt: 0, stepAt: 0,
   }).current
-  const cfg = React.useRef({ n, loop, spacing, rise, depth, yaw, fan, tilt, roll, bounce, duration })
-  cfg.current = { n, loop, spacing, rise, depth, yaw, fan, tilt, roll, bounce, duration }
+  const cfg = React.useRef({ n, loop, spacing, rise, depth, yaw, fan, tilt, roll, bounce, duration, spin })
+  cfg.current = { n, loop, spacing, rise, depth, yaw, fan, tilt, roll, bounce, duration, spin }
   const cb = React.useRef({ onIndexChange, active })
   cb.current = { onIndexChange, active }
 
   const styleFor = (i: number, a: number, b: number) => {
     const c = cfg.current
     const p = poseOf(offsetOf(i, a, c.n, c.loop), offsetOf(i, b, c.n, c.loop), c)
+    const size = E.size || 300
     return {
-      transform: "translate3d(calc(" + p.x.toFixed(4) + " * var(--dcc-s)), calc(" + p.y.toFixed(4) + " * var(--dcc-s)), calc(" + p.z.toFixed(4) + " * var(--dcc-s))) rotateZ(" + c.tilt + "deg) rotateY(" + p.yaw.toFixed(3) + "deg) rotateX(8deg)",
-      roll: p.roll.toFixed(2) + "deg",
-      glint: (p.yaw * 3 + p.x * 40).toFixed(1) + "deg",
+      transform: `translate3d(${(p.x * size).toFixed(2)}px, ${(p.y * size).toFixed(2)}px, ${(p.z * size).toFixed(2)}px) rotateZ(${c.tilt}deg) rotateY(${p.yaw.toFixed(3)}deg) rotateX(8deg)`,
       zIndex: p.zIndex,
       opacity: p.opacity,
       hidden: p.hidden || p.opacity <= 0,
     }
   }
 
-  const paint = () => {
+  const paint = (dt = 0, deltaB = 0) => {
+    const c = cfg.current
+    if (slideRefs.current.length > c.n) {
+      slideRefs.current.length = c.n
+      rollRefs.current.length = c.n
+    }
+    const idleDegPerSec = c.spin > 0 && E.visible && !E.reduced && !E.drag ? 360 / c.spin : 0
     for (let i = 0; i < slideRefs.current.length; i++) {
       const el = slideRefs.current[i]
       if (!el) continue
@@ -627,8 +629,20 @@ export default function DiscCascadeCarousel({
       el.style.zIndex = "" + t.zIndex
       el.style.opacity = t.opacity < 1 ? t.opacity.toFixed(3) : ""
       el.style.visibility = t.hidden ? "hidden" : ""
-      el.style.setProperty("--dcc-roll", t.roll)
-      el.style.setProperty("--dcc-glint", t.glint)
+      const rollEl = rollRefs.current[i]
+      if (rollEl && !t.hidden) {
+        const d = offsetOf(i, E.b, c.n, c.loop)
+        const w = Math.max(0, 1 - Math.abs(d))
+        if (w > 0.001) {
+          const prevAngle = E.spins[i] || 0
+          const dragDelta = deltaB !== 0 ? Math.abs(deltaB) * 45 * w : 0
+          const nextAngle = (prevAngle + idleDegPerSec * dt * w + dragDelta) % 360
+          if (Math.abs(nextAngle - prevAngle) > 0.001) {
+            E.spins[i] = nextAngle
+            rollEl.style.transform = `rotate3d(0, 0, 1, ${nextAngle.toFixed(2)}deg)`
+          }
+        }
+      }
     }
   }
 
@@ -639,13 +653,31 @@ export default function DiscCascadeCarousel({
     const s = springOf(c.bounce, c.duration)
     if (E.reduced && !E.drag) {
       E.a = E.b = E.target; E.va = E.vb = 0
+    } else if (E.drag) {
+      ;[E.b, E.vb] = springStep(E.b, E.vb, E.a, s.omega * 1.8, 0.94, dt)
     } else {
-      if (!E.drag) [E.a, E.va] = springStep(E.a, E.va, E.target, s.omega, s.slide, dt)
+      ;[E.a, E.va] = springStep(E.a, E.va, E.target, s.omega, s.slide, dt)
       ;[E.b, E.vb] = springStep(E.b, E.vb, E.a, s.omega * 1.05, s.tilt, dt)
     }
-    paint()
+    const deltaB = E.b - E.prevB
+    E.prevB = E.b
+    paint(dt, deltaB)
     const settled = !E.drag && Math.abs(E.a - E.target) < 1e-3 && Math.abs(E.va) < 1e-2 && Math.abs(E.b - E.a) < 1e-3 && Math.abs(E.vb) < 1e-2
-    if (settled) { E.a = E.b = E.target; E.va = E.vb = 0; paint(); E.raf = 0; E.last = 0; return }
+    if (settled) {
+      E.a = E.b = E.prevB = E.target; E.va = E.vb = 0
+      const i = indexAt(E.target, c.n, c.loop)
+      if (i !== cb.current.active) {
+        setActive(i)
+        cb.current.onIndexChange?.(i)
+      }
+      // Keep smooth continuous turntable spin running on center disc only while visible
+      if (c.spin > 0 && E.visible && !E.reduced) {
+        E.raf = requestAnimationFrame(frame_)
+        return
+      }
+      E.raf = 0; E.last = 0
+      return
+    }
     E.raf = requestAnimationFrame(frame_)
   }
 
@@ -689,11 +721,15 @@ export default function DiscCascadeCarousel({
   React.useEffect(() => {
     const el = stageRef.current
     if (!el) return
-    const measure = () => { E.size = el.offsetWidth || 300 }
+    const measure = () => {
+      E.size = el.offsetWidth || 300
+      paint()
+    }
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [E])
 
   React.useEffect(() => () => cancelAnimationFrame(E.raf), [E])
@@ -735,15 +771,25 @@ export default function DiscCascadeCarousel({
 
   React.useEffect(() => {
     const el = rootRef.current
-    if (!el || !autoplay) return
-    const io = new IntersectionObserver(([e]) => setVisible(e.isIntersecting && !document.hidden))
+    if (!el) return
+    const updateVis = (v: boolean) => {
+      E.visible = v
+      setVisible(v)
+      if (v && cfg.current.spin > 0 && !E.reduced) {
+        E.last = performance.now()
+        kick()
+      }
+    }
+    const io = new IntersectionObserver(([entry]) => updateVis(entry.isIntersecting && !document.hidden))
     io.observe(el)
-    const onVis = () => setVisible(!document.hidden)
+    const onVis = () => updateVis(!document.hidden)
     document.addEventListener("visibilitychange", onVis)
+    if (spin > 0 && !E.reduced) kick()
     return () => { io.disconnect(); document.removeEventListener("visibilitychange", onVis) }
-  }, [autoplay])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spin])
 
-  const playing = autoplay > 0 && n > 1 && !stopped && !focused && !dragging && !menu && visible
+  const playing = autoplay > 0 && n > 1 && !stopped && !focused && !menu && visible
   React.useEffect(() => {
     if (!playing || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
     const t = window.setTimeout(() => {
@@ -758,7 +804,7 @@ export default function DiscCascadeCarousel({
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || !n) return
     if ((e.target as Element).closest("[data-dcc-ui]")) return
-    E.drag = { id: e.pointerId, x0: e.clientX, pos0: E.a, moved: false, samples: [{ t: e.timeStamp, x: e.clientX }] }
+    E.drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, pos0: E.a, moved: false, samples: [{ t: e.timeStamp, x: e.clientX }] }
   }
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -775,19 +821,23 @@ export default function DiscCascadeCarousel({
     const d = E.drag
     if (!d || d.id !== e.pointerId) return
     const dx = e.clientX - d.x0
+    const dy = e.clientY - d.y0
     if (!d.moved) {
-      if (Math.abs(dx) < 6) return
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.1) {
+        E.drag = null
+        return
+      }
+      if (Math.abs(dx) < 10 || Math.abs(dx) <= Math.abs(dy) * 1.15) return
       d.moved = true; d.x0 = e.clientX; d.pos0 = E.a; E.va = 0
-      rootRef.current?.setPointerCapture(e.pointerId)
-      setDragging(true); setStopped(true)
+      try { rootRef.current?.setPointerCapture(e.pointerId) } catch (_) {}
+      rootRef.current?.setAttribute("data-dragging", "")
+      if (autoplay > 0) setStopped(true)
     }
     const c = cfg.current
     const raw = d.pos0 - (e.clientX - d.x0) / (E.size * c.spacing)
     E.a = c.loop ? raw : rubber(raw, c.n)
     d.samples.push({ t: e.timeStamp, x: e.clientX })
     if (d.samples.length > 6) d.samples.shift()
-    const i = indexAt(E.a, c.n, c.loop)
-    if (i !== cb.current.active) { setActive(i); cb.current.onIndexChange?.(i) }
     kick()
   }
 
@@ -796,13 +846,15 @@ export default function DiscCascadeCarousel({
     if (!d || d.id !== e.pointerId) return
     E.drag = null
     if (!d.moved) return
-    setDragging(false)
+    rootRef.current?.removeAttribute("data-dragging")
+    try { rootRef.current?.releasePointerCapture(e.pointerId) } catch (_) {}
     E.clickBlock = true; window.setTimeout(() => { E.clickBlock = false }, 0)
     const first = d.samples[0]
     const last = d.samples[d.samples.length - 1]
     const ms = Math.max(last.t - first.t, 1)
     const v = e.type === "pointercancel" ? 0 : (-(last.x - first.x) / ms / (E.size * cfg.current.spacing)) * 1000
     E.va = v; setTarget(releaseTarget(E.a, v, cfg.current.n, cfg.current.loop))
+    kick()
   }
 
   const onPointerLeave = () => {
@@ -819,7 +871,7 @@ export default function DiscCascadeCarousel({
     else if (e.key === "Home") goTo(0)
     else if (e.key === "End") goTo(n - 1)
     else handled = false
-    if (handled) { e.preventDefault(); setStopped(true) }
+    if (handled) { e.preventDefault(); e.stopPropagation(); setStopped(true) }
   }
 
   const onSlideClick = (i: number) => {
@@ -849,7 +901,6 @@ export default function DiscCascadeCarousel({
       aria-roledescription="carousel"
       aria-label={ariaLabel}
       tabIndex={0}
-      data-dragging={dragging ? "" : undefined}
       data-spin={spin > 0 ? "" : undefined}
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
@@ -860,7 +911,7 @@ export default function DiscCascadeCarousel({
       onFocus={() => setFocused(true)}
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false) }}
     >
-      <style>{CSS}</style>
+      {DCC_STYLE_EL}
       {frame ? <div className="dcc-frame" aria-hidden="true" /> : null}
       {brand || nav.length || (indexLabel && n > 1) ? (
         <nav className="dcc-nav" data-dcc-ui="" aria-label="Catalogue">
@@ -912,10 +963,10 @@ export default function DiscCascadeCarousel({
       ) : null}
       <div ref={stageRef} className="dcc-stage">
         {items.map((item, i) => {
-          const t = styleFor(i, E.a, E.b)
           const isActive = i === active
           const pal = item.palette ?? PALETTES[i % PALETTES.length]
-          const ink = item.ink ?? (item.src ? "#ffffff" : inkFor(pal[0]))
+          const resolvedSrc = item.src && !isSaavnPlaceholderImage(item.src) ? item.src : VEENA_DEFAULT_ARTWORK
+          const ink = item.ink ?? "#ffffff"
           const id = uid + "d" + i
           return (
             <button key={i} ref={el => { slideRefs.current[i] = el }} type="button" className="dcc-slide"
@@ -923,19 +974,31 @@ export default function DiscCascadeCarousel({
               aria-roledescription="slide" aria-label={i + 1 + " of " + n + ": " + item.title}
               aria-current={isActive ? "true" : undefined}
               onClick={() => onSlideClick(i)}
-              style={{ transform: t.transform, zIndex: t.zIndex, opacity: t.opacity < 1 ? t.opacity : undefined, visibility: t.hidden ? "hidden" : undefined, ["--dcc-roll" as string]: t.roll, ["--dcc-glint" as string]: t.glint } as React.CSSProperties}
             >
               <span className="dcc-tilt">
                 <span className="dcc-shade" />
                 <span className="dcc-edge" />
                 <span className="dcc-disc">
-                  <span className="dcc-roll">
+                  <span className="dcc-roll" ref={el => { rollRefs.current[i] = el }}>
                     <span className="dcc-idle" style={{ fontFamily: display }}>
-                      {item.src
-                        ? <img src={item.src} alt={item.alt ?? item.title} draggable={false} loading={Math.abs(i - start) > 3 ? "lazy" : undefined} decoding="async" width={600} height={600} style={{ maxWidth: "none" }} />
-                        : <svg viewBox="0 0 200 200" role="img" aria-label={item.alt ?? item.title} style={{ maxWidth: "none" }}><Art pattern={item.pattern ?? PATTERNS[i % PATTERNS.length]} pal={pal} seed={i + 1} uid={id} /></svg>
-                      }
-                      <Print item={item} i={i} uid={id} mark={brand} ink={ink} halo={item.src ? "rgba(0,0,0,.45)" : pal[0]} />
+                      <img
+                        src={resolvedSrc}
+                        alt={item.alt ?? item.title}
+                        draggable={false}
+                        loading="eager"
+                        decoding="async"
+                        width={600}
+                        height={600}
+                        style={{ maxWidth: "none", backgroundColor: "#111115" }}
+                        onError={(e) => {
+                          const img = e.currentTarget
+                          if (!img.dataset.veenaFallbackApplied) {
+                            img.dataset.veenaFallbackApplied = "1"
+                            img.src = VEENA_DEFAULT_ARTWORK
+                          }
+                        }}
+                      />
+                      <Print item={item} i={i} uid={id} mark={brand} ink={ink} halo="rgba(0,0,0,.45)" />
                     </span>
                   </span>
                   <Hub uid={id} />

@@ -4,7 +4,7 @@
 // rich media notifications for desktop and mobile web.
 // ============================================================
 
-const CACHE_NAME = 'veena-pwa-v1';
+const CACHE_NAME = 'veena-pwa-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -15,10 +15,17 @@ const STATIC_ASSETS = [
   '/apple-touch-icon.png',
   '/icon-192.png',
   '/icon-512.png',
-  '/veena-gold-logo.png'
+  '/veena-gold-logo.png',
+  '/veena-default-artwork.jpg'
 ];
 
-const AUDIO_ORIGINS = ['audio-ssl.itunes.apple.com', 'ice2.somafm.com', 'radio-browser.info'];
+const AUDIO_ORIGINS = [
+  'audio-ssl.itunes.apple.com',
+  'ice2.somafm.com',
+  'radio-browser.info',
+  'saavncdn.com',
+  'googlevideo.com'
+];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -66,22 +73,20 @@ self.addEventListener('message', (event) => {
 
 // ---- Fetch: Handle audio streams vs static cache -----
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
 
-  // Audio streams pass through directly without caching
-  const isAudioStream = AUDIO_ORIGINS.some((origin) => url.hostname.includes(origin));
+  // Audio streams and range requests pass through directly without caching
+  const isAudioStream =
+    event.request.destination === 'audio' ||
+    event.request.headers.has('range') ||
+    AUDIO_ORIGINS.some((origin) => url.hostname.includes(origin));
   if (isAudioStream) {
-    event.respondWith(
-      fetch(event.request, {
-        credentials: 'omit',
-        mode: 'cors',
-      }).catch(() => new Response('', { status: 503 }))
-    );
     return;
   }
 
   // API calls: Network-first
-  if (url.pathname.startsWith('/api') || url.hostname.includes('api.')) {
+  if (url.pathname.startsWith('/api') || url.hostname.includes('api.') || url.hostname.includes('jiosaavn.com')) {
     event.respondWith(
       fetch(event.request).catch(() => caches.match(event.request))
     );
@@ -91,26 +96,31 @@ self.addEventListener('fetch', (event) => {
   // App Shell & Navigation: Network-first with Cache fallback
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => {
-        return caches.match('/index.html') || caches.match('/');
+      fetch(event.request).catch(async () => {
+        return (await caches.match('/index.html')) || (await caches.match('/'));
       })
     );
     return;
   }
 
-  // Static Assets: Cache-first with Network update
+  // Static Assets: Cache-first with Network update (only cache same-origin HTTP(S) GET)
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
-        // Fetch in background to update cache
         fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (networkResponse && networkResponse.status === 200 && url.origin === self.location.origin) {
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
           }
         }).catch(() => {});
         return cachedResponse;
       }
-      return fetch(event.request);
+      return fetch(event.request).then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200 && url.origin === self.location.origin && url.pathname.startsWith('/assets/')) {
+          const clone = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return networkResponse;
+      });
     })
   );
 });

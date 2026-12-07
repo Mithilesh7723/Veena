@@ -32,10 +32,13 @@ import androidx.core.app.NotificationCompat;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 
 import android.database.Cursor;
 import android.provider.MediaStore;
@@ -49,6 +52,9 @@ import java.net.URL;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
@@ -56,10 +62,17 @@ import com.veena.music.widget.VeenaWidgetProvider;
 import com.veena.music.widget.VeenaWidgetProvider4x2;
 import com.veena.music.widget.VeenaWidgetProvider2x2;
 
-@CapacitorPlugin(name = "MediaNotification")
+@CapacitorPlugin(
+    name = "MediaNotification",
+    permissions = {
+        @Permission(strings = { Manifest.permission.CAMERA }, alias = "camera"),
+        @Permission(strings = { Manifest.permission.READ_MEDIA_AUDIO }, alias = "audio"),
+        @Permission(strings = { Manifest.permission.READ_EXTERNAL_STORAGE }, alias = "storage")
+    }
+)
 public class MediaNotificationPlugin extends Plugin {
 
-    private static final String CHANNEL_ID = "veena_music_playback_v2";
+    public static final String CHANNEL_ID = "veena_music_playback_v3";
     private static final int NOTIFICATION_ID = 1001;
     private static final String TAG = "VeenaMediaNotification";
 
@@ -67,8 +80,18 @@ public class MediaNotificationPlugin extends Plugin {
     public static final String ACTION_PAUSE = "com.veena.music.ACTION_PAUSE";
     public static final String ACTION_NEXT = "com.veena.music.ACTION_NEXT";
     public static final String ACTION_PREV = "com.veena.music.ACTION_PREV";
+    public static final String ACTION_DISMISS = "com.veena.music.ACTION_DISMISS";
 
     private static MediaNotificationPlugin sInstance;
+    private static volatile boolean sSessionActive = false;
+
+    public static boolean hasPluginInstance() {
+        return sInstance != null;
+    }
+
+    public static boolean hasActiveSession() {
+        return sSessionActive;
+    }
 
     public static void dispatchMediaAction(String action) {
         if (sInstance != null) {
@@ -76,9 +99,81 @@ public class MediaNotificationPlugin extends Plugin {
         }
     }
 
+    /**
+     * Called when the user swipes the app away from Recents (onTaskRemoved) so
+     * notifications, MediaSession, PartyServer sockets, and widget ticker never leak.
+     */
+    public static void forceCleanupOnTaskRemoved(Context context) {
+        sSessionActive = false;
+        MediaPlaybackService.setNotification(null);
+        MediaNotificationPlugin inst = sInstance;
+        if (inst != null) {
+            inst.cachedIsPlaying = false;
+            inst.releaseTransientWakeLock();
+            try {
+                if (inst.cachedIsPlaying) {
+                    inst.sendActionToJs("pause");
+                }
+            } catch (Exception ignored) {}
+            if (inst.mediaSession != null) {
+                try { inst.mediaSession.setActive(false); } catch (Exception ignored) {}
+            }
+            if (inst.notificationManager != null) {
+                try { inst.notificationManager.cancel(NOTIFICATION_ID); } catch (Exception ignored) {}
+            }
+        }
+        if (context != null) {
+            try {
+                NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.cancel(NOTIFICATION_ID);
+            } catch (Exception ignored) {}
+            try {
+                VeenaWidgetProvider.syncProgress(context, 0, 0, false);
+                VeenaWidgetProvider.notifyPlaybackUpdate(context, null, null, null, null, false, 0, 0);
+            } catch (Exception ignored) {}
+        }
+        if (partyServer != null) {
+            try { partyServer.stop(); } catch (Exception ignored) {}
+        }
+    }
+
     private MediaSessionCompat mediaSession;
     private NotificationManager notificationManager;
     private BroadcastReceiver actionReceiver;
+    private BroadcastReceiver noisyReceiver;
+    private android.os.PowerManager.WakeLock transientWakeLock;
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
+    private final AtomicInteger artworkRequestId = new AtomicInteger(0);
+
+    private volatile String cachedTitle = "Unknown Track";
+    private volatile String cachedArtist = "VEENA Artist";
+    private volatile String cachedAlbum = "VEENA Studio";
+    private volatile String cachedArtworkUrl = "";
+    private volatile long cachedDurationMs = 180000;
+    private volatile long cachedPositionMs = 0L;
+    private volatile long cachedPositionTs = 0L;
+    private volatile boolean cachedIsPlaying = false;
+    private volatile Bitmap cachedArtBitmap = null;
+    private volatile Bitmap defaultArtBitmap = null;
+    private static volatile boolean sEqEnabled = true;
+
+    private Bitmap getDefaultArtBitmap() {
+        Bitmap existing = defaultArtBitmap;
+        if (existing != null && !existing.isRecycled()) return existing;
+        Context ctx = getContext();
+        if (ctx == null) return null;
+        try {
+            Bitmap decoded = BitmapFactory.decodeResource(ctx.getResources(), R.drawable.veena_default_artwork);
+            if (decoded != null) {
+                defaultArtBitmap = decoded;
+            }
+            return decoded;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private static PartyServer partyServer;
 
     @Override
@@ -108,6 +203,13 @@ public class MediaNotificationPlugin extends Plugin {
         }
 
         notificationManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                transientWakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "VeenaMusic::ActionWakeLock");
+                transientWakeLock.setReferenceCounted(false);
+            }
+        } catch (Exception ignored) {}
         createNotificationChannel();
 
         // Initialize Android MediaSession for Lock Screen & Notification shade
@@ -135,10 +237,20 @@ public class MediaNotificationPlugin extends Plugin {
 
             @Override
             public void onSeekTo(long pos) {
-                JSObject ret = new JSObject();
-                ret.put("action", "seek");
-                ret.put("positionMs", pos);
-                notifyListeners("onMediaAction", ret);
+                wakeCpuBriefly();
+                cachedPositionMs = Math.max(0L, pos);
+                cachedPositionTs = SystemClock.elapsedRealtime();
+                mainHandler.post(() -> {
+                    try {
+                        if (getBridge() != null && getBridge().getWebView() != null) {
+                            getBridge().getWebView().resumeTimers();
+                        }
+                    } catch (Exception ignored) {}
+                    JSObject ret = new JSObject();
+                    ret.put("action", "seek");
+                    ret.put("positionMs", pos);
+                    notifyListeners("onMediaAction", ret);
+                });
             }
         });
         mediaSession.setActive(true);
@@ -157,6 +269,8 @@ public class MediaNotificationPlugin extends Plugin {
                     sendActionToJs("next");
                 } else if (ACTION_PREV.equals(act)) {
                     sendActionToJs("prev");
+                } else if (ACTION_DISMISS.equals(act)) {
+                    handleNotificationDismissed(ctx);
                 }
             }
         };
@@ -166,12 +280,33 @@ public class MediaNotificationPlugin extends Plugin {
         filter.addAction(ACTION_PAUSE);
         filter.addAction(ACTION_NEXT);
         filter.addAction(ACTION_PREV);
+        filter.addAction(ACTION_DISMISS);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.registerReceiver(actionReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             context.registerReceiver(actionReceiver, filter);
         }
+
+        // Pause automatically when headphones unplug or Bluetooth audio disconnects
+        noisyReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                    if (cachedIsPlaying || sSessionActive) {
+                        sendActionToJs("pause");
+                    }
+                }
+            }
+        };
+        try {
+            IntentFilter noisyFilter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                context.registerReceiver(noisyReceiver, noisyFilter);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void createNotificationChannel() {
@@ -179,10 +314,10 @@ public class MediaNotificationPlugin extends Plugin {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
                     "VEENA Music Playback",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_LOW
             );
             channel.setDescription("Controls and Now Playing artwork on lock screen and notification shade");
-            channel.setShowBadge(true);
+            channel.setShowBadge(false);
             channel.setSound(null, null);
             channel.enableVibration(false);
             channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
@@ -192,10 +327,207 @@ public class MediaNotificationPlugin extends Plugin {
         }
     }
 
+    private void wakeCpuBriefly() {
+        try {
+            if (transientWakeLock != null) {
+                transientWakeLock.acquire(5000L);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseTransientWakeLock() {
+        try {
+            if (transientWakeLock != null && transientWakeLock.isHeld()) {
+                transientWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    // Chromium WebView AudioFocusDelegate natively handles AudioManager focus for <audio> playback.
+
+    private long estimateCurrentPositionMs() {
+        long base = cachedPositionMs;
+        if (cachedIsPlaying && cachedPositionTs > 0L) {
+            long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - cachedPositionTs);
+            base += elapsed;
+        }
+        if (cachedDurationMs > 0L && base > cachedDurationMs) {
+            base = cachedDurationMs;
+        }
+        return Math.max(0L, base);
+    }
+
     private void sendActionToJs(String action) {
-        JSObject ret = new JSObject();
-        ret.put("action", action);
-        notifyListeners("onMediaAction", ret);
+        wakeCpuBriefly();
+        long currentPos = ("next".equals(action) || "prev".equals(action)) ? 0L : estimateCurrentPositionMs();
+        if ("play".equals(action) || "next".equals(action) || "prev".equals(action)) {
+            cachedPositionMs = currentPos;
+            cachedPositionTs = SystemClock.elapsedRealtime();
+            cachedIsPlaying = true;
+            if (cachedTitle != null && !cachedTitle.isEmpty()) {
+                postNotificationInternal(cachedTitle, cachedArtist, cachedAlbum, cachedArtBitmap, true, currentPos, cachedDurationMs, false);
+            }
+        } else if ("pause".equals(action)) {
+            cachedPositionMs = currentPos;
+            cachedPositionTs = SystemClock.elapsedRealtime();
+            cachedIsPlaying = false;
+            if (cachedTitle != null && !cachedTitle.isEmpty()) {
+                postNotificationInternal(cachedTitle, cachedArtist, cachedAlbum, cachedArtBitmap, false, currentPos, cachedDurationMs, false);
+            }
+        }
+
+        mainHandler.post(() -> {
+            try {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().resumeTimers();
+                }
+            } catch (Exception ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("action", action);
+            notifyListeners("onMediaAction", ret);
+        });
+    }
+
+    private void handleNotificationDismissed(Context ctx) {
+        sSessionActive = false;
+        cachedIsPlaying = false;
+        releaseTransientWakeLock();
+        MediaPlaybackService.setNotification(null);
+        if (mediaSession != null) {
+            try { mediaSession.setActive(false); } catch (Exception ignored) {}
+        }
+        try {
+            if (ctx != null) {
+                ctx.stopService(new Intent(ctx, MediaPlaybackService.class));
+            }
+        } catch (Exception ignored) {}
+        if (notificationManager != null) {
+            try { notificationManager.cancel(NOTIFICATION_ID); } catch (Exception ignored) {}
+        }
+        try {
+            VeenaWidgetProvider.syncProgress(ctx != null ? ctx : getContext(), estimateCurrentPositionMs(), cachedDurationMs, false);
+        } catch (Exception ignored) {}
+        mainHandler.post(() -> {
+            JSObject ret = new JSObject();
+            ret.put("action", "pause");
+            notifyListeners("onMediaAction", ret);
+        });
+    }
+
+    private void postNotificationInternal(
+            String title,
+            String artist,
+            String album,
+            Bitmap artBitmap,
+            boolean isPlaying,
+            long positionMs,
+            long durationMs,
+            boolean updateDurationMeta
+    ) {
+        Context context = getContext();
+        if (context == null || mediaSession == null) return;
+
+        sSessionActive = true;
+
+        Intent openIntent = new Intent(context, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent contentPendingIntent = PendingIntent.getActivity(
+                context, 0, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+
+        PendingIntent prevPendingIntent = PendingIntent.getBroadcast(
+                context, 1, new Intent(ACTION_PREV).setPackage(context.getPackageName()),
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+
+        Intent playPauseIntent = new Intent(isPlaying ? ACTION_PAUSE : ACTION_PLAY).setPackage(context.getPackageName());
+        PendingIntent playPausePendingIntent = PendingIntent.getBroadcast(
+                context, 2, playPauseIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+
+        PendingIntent nextPendingIntent = PendingIntent.getBroadcast(
+                context, 3, new Intent(ACTION_NEXT).setPackage(context.getPackageName()),
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+
+        PendingIntent dismissPendingIntent = PendingIntent.getBroadcast(
+                context, 4, new Intent(ACTION_DISMISS).setPackage(context.getPackageName()),
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+
+        if (updateDurationMeta) {
+            MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ARTIST, artist)
+                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs > 0 ? durationMs : 180000);
+
+            if (artBitmap != null) {
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artBitmap);
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artBitmap);
+            }
+            mediaSession.setMetadata(metaBuilder.build());
+        }
+
+        int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+        PlaybackStateCompat.Builder stateBuilder = new PlaybackStateCompat.Builder()
+                .setActions(PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE |
+                        PlaybackStateCompat.ACTION_PLAY_PAUSE |
+                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
+                        PlaybackStateCompat.ACTION_SEEK_TO)
+                .setState(state, Math.max(0L, positionMs), isPlaying ? 1.0f : 0.0f, SystemClock.elapsedRealtime());
+        mediaSession.setActive(true);
+        mediaSession.setPlaybackState(stateBuilder.build());
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle(title)
+                .setContentText(artist)
+                .setSubText(album)
+                .setContentIntent(contentPendingIntent)
+                .setDeleteIntent(dismissPendingIntent)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOnlyAlertOnce(true)
+                .setOngoing(isPlaying)
+                .setAutoCancel(false)
+                .setSilent(true)
+                .addAction(android.R.drawable.ic_media_previous, "Previous", prevPendingIntent)
+                .addAction(isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                        isPlaying ? "Pause" : "Play", playPausePendingIntent)
+                .addAction(android.R.drawable.ic_media_next, "Next", nextPendingIntent)
+                .setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
+                        .setShowActionsInCompactView(0, 1, 2)
+                        .setMediaSession(mediaSession.getSessionToken()));
+
+        if (artBitmap != null) {
+            builder.setLargeIcon(artBitmap);
+        }
+
+        Notification notification = builder.build();
+        if (!isPlaying) {
+            releaseTransientWakeLock();
+        }
+
+        if (notificationManager != null) {
+            MediaPlaybackService.setNotification(notification);
+            if (isPlaying) {
+                try {
+                    Intent serviceIntent = new Intent(context, MediaPlaybackService.class);
+                    serviceIntent.setAction(MediaPlaybackService.ACTION_START_OR_UPDATE);
+                    ContextCompat.startForegroundService(context, serviceIntent);
+                } catch (Exception ignored) {}
+                notificationManager.notify(NOTIFICATION_ID, notification);
+            } else {
+                // Paused: detach foreground service instead of calling startForegroundService() so the
+                // notification stays swipe-dismissible and is not re-pinned on pause.
+                MediaPlaybackService.detachOnPause();
+                notificationManager.notify(NOTIFICATION_ID, notification);
+            }
+        }
     }
 
     @PluginMethod
@@ -208,123 +540,77 @@ public class MediaNotificationPlugin extends Plugin {
         long positionMs = call.getInt("positionMs", 0);
         long durationMs = call.getInt("durationMs", 0);
 
+        cachedTitle = title;
+        cachedArtist = artist;
+        cachedAlbum = album;
+        cachedDurationMs = durationMs > 0 ? durationMs : 180000;
+        cachedPositionMs = Math.max(0L, positionMs);
+        cachedPositionTs = SystemClock.elapsedRealtime();
+        cachedIsPlaying = isPlaying;
+        if (!artworkUrl.equals(cachedArtworkUrl)) {
+            cachedArtworkUrl = artworkUrl;
+            cachedArtBitmap = artworkUrl.isEmpty() ? getDefaultArtBitmap() : null;
+        } else if (cachedArtBitmap == null && artworkUrl.isEmpty()) {
+            cachedArtBitmap = getDefaultArtBitmap();
+        }
+
+        final int reqId = artworkRequestId.incrementAndGet();
         Log.d(TAG, "show() called: title=" + title + ", artist=" + artist + ", isPlaying=" + isPlaying + ", durationMs=" + durationMs);
 
-        // Update Homescreen Widgets
+        // Update Homescreen Widgets once on track change
         VeenaWidgetProvider.notifyPlaybackUpdate(
                 getContext(), title, artist, album, artworkUrl, isPlaying, positionMs, durationMs
         );
 
-        // Run background bitmap download and notification construction
-        new Thread(() -> {
+        // Post immediate notification so MediaStyle appears without network delay, then load artwork in order
+        mainHandler.post(() -> {
+            if (artworkRequestId.get() == reqId) {
+                postNotificationInternal(title, artist, album, cachedArtBitmap, isPlaying, positionMs, durationMs, true);
+            }
+        });
+
+        artworkExecutor.execute(() -> {
             try {
-                Context context = getContext();
-
-                // Intent to open MainActivity on notification tap
-                Intent openIntent = new Intent(context, MainActivity.class);
-                openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                PendingIntent contentPendingIntent = PendingIntent.getActivity(
-                        context, 0, openIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
-                );
-
-                // Action intents
-                PendingIntent prevPendingIntent = PendingIntent.getBroadcast(
-                        context, 1, new Intent(ACTION_PREV).setPackage(context.getPackageName()),
-                        PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
-                );
-
-                Intent playPauseIntent = new Intent(isPlaying ? ACTION_PAUSE : ACTION_PLAY).setPackage(context.getPackageName());
-                PendingIntent playPausePendingIntent = PendingIntent.getBroadcast(
-                        context, 2, playPauseIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
-                );
-
-                PendingIntent nextPendingIntent = PendingIntent.getBroadcast(
-                        context, 3, new Intent(ACTION_NEXT).setPackage(context.getPackageName()),
-                        PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
-                );
-
-                // Download artwork bitmap if available
-                Bitmap artBitmap = null;
-                if (artworkUrl != null && !artworkUrl.isEmpty()) {
+                Bitmap artBitmap = cachedArtBitmap;
+                if (artBitmap == null && artworkUrl != null && !artworkUrl.isEmpty() && artworkRequestId.get() == reqId) {
+                    HttpURLConnection conn = null;
                     try {
                         URL url = new URL(artworkUrl);
-                        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                        conn = (HttpURLConnection) url.openConnection();
                         conn.setDoInput(true);
                         conn.setConnectTimeout(4000);
                         conn.setReadTimeout(4000);
                         conn.connect();
-                        InputStream input = conn.getInputStream();
-                        artBitmap = BitmapFactory.decodeStream(input);
+                        try (InputStream input = conn.getInputStream()) {
+                            artBitmap = BitmapFactory.decodeStream(input);
+                        }
+                        if (artworkRequestId.get() == reqId && artBitmap != null) {
+                            cachedArtBitmap = artBitmap;
+                        }
                     } catch (Exception ignored) {}
+                    finally {
+                        if (conn != null) conn.disconnect();
+                    }
                 }
-
-                // Update MediaMetadataCompat on mediaSession (CRUCIAL for Lock Screen Player!)
-                MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
-                        .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-                        .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
-                        .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album)
-                        .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ARTIST, artist)
-                        .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs > 0 ? durationMs : 180000);
-
-                if (artBitmap != null) {
-                    metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artBitmap);
-                    metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artBitmap);
-                }
-                mediaSession.setMetadata(metaBuilder.build());
-
-                // Update PlaybackStateCompat with exact position and seeking capability
-                int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
-                PlaybackStateCompat.Builder stateBuilder = new PlaybackStateCompat.Builder()
-                        .setActions(PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE |
-                                PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
-                                PlaybackStateCompat.ACTION_SEEK_TO)
-                        .setState(state, positionMs, 1.0f, SystemClock.elapsedRealtime());
-                mediaSession.setPlaybackState(stateBuilder.build());
-
-                // Build rich Media Notification
-                NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
-                        .setSmallIcon(android.R.drawable.ic_media_play)
-                        .setContentTitle(title)
-                        .setContentText(artist)
-                        .setSubText(album)
-                        .setContentIntent(contentPendingIntent)
-                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                        .setPriority(NotificationCompat.PRIORITY_MAX)
-                        .setOngoing(isPlaying)
-                        .setSilent(true)
-                        .addAction(android.R.drawable.ic_media_previous, "Previous", prevPendingIntent)
-                        .addAction(isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                                isPlaying ? "Pause" : "Play", playPausePendingIntent)
-                        .addAction(android.R.drawable.ic_media_next, "Next", nextPendingIntent)
-                        .setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
-                                .setShowActionsInCompactView(0, 1, 2)
-                                .setMediaSession(mediaSession.getSessionToken()));
-
-                if (artBitmap != null) {
-                    builder.setLargeIcon(artBitmap);
-                }
-
-                Notification notification = builder.build();
-                if (notificationManager != null) {
-                    MediaPlaybackService.setNotification(notification);
-                    notificationManager.notify(NOTIFICATION_ID, notification);
-                    if (isPlaying) {
-                        try {
-                            Intent serviceIntent = new Intent(context, MediaPlaybackService.class);
-                            serviceIntent.setAction(MediaPlaybackService.ACTION_START_OR_UPDATE);
-                            androidx.core.content.ContextCompat.startForegroundService(context, serviceIntent);
-                        } catch (Exception ignored) {}
+                if (artBitmap == null) {
+                    artBitmap = getDefaultArtBitmap();
+                    if (artworkRequestId.get() == reqId && artBitmap != null) {
+                        cachedArtBitmap = artBitmap;
                     }
                 }
 
-                call.resolve();
+                final Bitmap finalArt = artBitmap;
+                mainHandler.post(() -> {
+                    if (artworkRequestId.get() == reqId) {
+                        postNotificationInternal(title, artist, album, finalArt, isPlaying, estimateCurrentPositionMs(), durationMs, true);
+                    }
+                    call.resolve();
+                });
             } catch (Exception e) {
                 Log.e(TAG, "Failed to show media notification: " + e.getMessage(), e);
-                call.reject("Failed to show media notification: " + e.getMessage());
+                mainHandler.post(() -> call.reject("Failed to show media notification: " + e.getMessage()));
             }
-        }).start();
+        });
     }
 
     @PluginMethod
@@ -335,18 +621,28 @@ public class MediaNotificationPlugin extends Plugin {
         }
         boolean isPlaying = call.getBoolean("isPlaying", true);
         long positionMs = call.getInt("positionMs", 0);
-        int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+        boolean wasPlaying = cachedIsPlaying;
+        cachedPositionMs = Math.max(0L, positionMs);
+        cachedPositionTs = SystemClock.elapsedRealtime();
+        cachedIsPlaying = isPlaying;
 
-        mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
-                .setActions(PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE |
-                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
-                        PlaybackStateCompat.ACTION_SEEK_TO)
-                .setState(state, positionMs, 1.0f, SystemClock.elapsedRealtime())
-                .build());
-
-        VeenaWidgetProvider.notifyPlaybackUpdate(
-                getContext(), null, null, null, null, isPlaying, positionMs, 0
-        );
+        if (wasPlaying != isPlaying && cachedTitle != null && !cachedTitle.isEmpty()) {
+            // Rebuild notification action button (Play <-> Pause) & service state only when play state flips
+            postNotificationInternal(cachedTitle, cachedArtist, cachedAlbum, cachedArtBitmap, isPlaying, positionMs, cachedDurationMs, false);
+            VeenaWidgetProvider.notifyPlaybackUpdate(
+                    getContext(), null, null, null, null, isPlaying, positionMs, cachedDurationMs
+            );
+        } else {
+            int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+            mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
+                    .setActions(PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE |
+                            PlaybackStateCompat.ACTION_PLAY_PAUSE |
+                            PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
+                            PlaybackStateCompat.ACTION_SEEK_TO)
+                    .setState(state, positionMs, isPlaying ? 1.0f : 0.0f, SystemClock.elapsedRealtime())
+                    .build());
+            VeenaWidgetProvider.syncProgress(getContext(), positionMs, cachedDurationMs, isPlaying);
+        }
 
         call.resolve();
     }
@@ -390,59 +686,130 @@ public class MediaNotificationPlugin extends Plugin {
         }
     }
 
-    @PluginMethod
-    public void getDeviceIp(PluginCall call) {
-        String foundIp = "";
-        String networkType = "none";
-        boolean isWifiOrHotspotActive = false;
+    /**
+     * Resolves active local IPv4 addresses cleanly:
+     * index 0: Wi-Fi client IP (ConnectivityManager TRANSPORT_WIFI first)
+     * index 1: Personal Hotspot / SoftAP IP (ap*, softap*, swlan*, or secondary wlan*)
+     * index 2: USB / Ethernet tethering IP (rndis*, eth*)
+     */
+    public static String[] resolveLocalNetworkIps(Context context) {
+        String wifiIp = "";
+        String hotspotIp = "";
+        String tetheringIp = "";
+        String wifiIface = "";
+
         try {
-            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
-            // Priority 1: Check WiFi Access Point (Hotspot) & WLAN interfaces: ap*, softap*, swlan*, wlan*
-            for (NetworkInterface intf : interfaces) {
-                if (!intf.isUp()) continue;
-                String name = intf.getName().toLowerCase();
-                if (name.startsWith("ap") || name.contains("softap") || name.startsWith("swlan") || name.startsWith("wlan")) {
-                    List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
-                    for (InetAddress addr : addrs) {
-                        if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
-                            foundIp = addr.getHostAddress();
-                            if (name.startsWith("ap") || name.contains("softap") || (foundIp != null && (foundIp.startsWith("192.168.43.") || foundIp.startsWith("192.168.50.")))) {
-                                networkType = "hotspot";
-                            } else {
-                                networkType = "wifi";
-                            }
-                            isWifiOrHotspotActive = true;
-                            break;
+            if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.net.ConnectivityManager cm =
+                        (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    for (android.net.Network network : cm.getAllNetworks()) {
+                        android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(network);
+                        if (nc == null || !nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
+                            continue;
                         }
-                    }
-                }
-                if (isWifiOrHotspotActive) break;
-            }
-            // Priority 2: Check any tethering / USB / Ethernet interface
-            if (!isWifiOrHotspotActive) {
-                for (NetworkInterface intf : interfaces) {
-                    if (intf.isLoopback() || !intf.isUp()) continue;
-                    String name = intf.getName().toLowerCase();
-                    if (name.startsWith("rndis") || name.startsWith("eth")) {
-                        List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
-                        for (InetAddress addr : addrs) {
-                            if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
-                                foundIp = addr.getHostAddress();
-                                networkType = "hotspot";
-                                isWifiOrHotspotActive = true;
+                        android.net.LinkProperties lp = cm.getLinkProperties(network);
+                        if (lp == null) continue;
+                        if (lp.getInterfaceName() != null) {
+                            wifiIface = lp.getInterfaceName().toLowerCase();
+                        }
+                        for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                            InetAddress addr = la.getAddress();
+                            if (addr != null && !addr.isLoopbackAddress() && addr instanceof Inet4Address) {
+                                wifiIp = addr.getHostAddress();
                                 break;
                             }
                         }
+                        if (!wifiIp.isEmpty()) break;
                     }
-                    if (isWifiOrHotspotActive) break;
                 }
             }
-            // Priority 3: Cellular (marked as cellular so we know Wi-Fi / Hotspot is NOT active)
-            if (!isWifiOrHotspotActive) {
+        } catch (Exception ignored) {}
+
+        boolean isHotspotApActive = false;
+        try {
+            if (context != null) {
+                android.net.wifi.WifiManager wm =
+                        (android.net.wifi.WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    try {
+                        java.lang.reflect.Method apMethod = wm.getClass().getDeclaredMethod("isWifiApEnabled");
+                        Object apObj = apMethod.invoke(wm);
+                        if (apObj instanceof Boolean) {
+                            isHotspotApActive = (Boolean) apObj;
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+            for (NetworkInterface intf : interfaces) {
+                if (intf.isLoopback() || !intf.isUp()) continue;
+                String name = intf.getName().toLowerCase();
+                boolean isExplicitAp = name.startsWith("ap") || name.contains("softap") || name.startsWith("swlan") || name.contains("_ap");
+                boolean isWlan = name.startsWith("wlan");
+                boolean isTethering = name.startsWith("rndis") || name.startsWith("eth");
+                if (!isExplicitAp && !isWlan && !isTethering) continue;
+
+                List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
+                for (InetAddress addr : addrs) {
+                    if (addr.isLoopbackAddress() || !(addr instanceof Inet4Address)) continue;
+                    String ip = addr.getHostAddress();
+                    if (ip == null || ip.isEmpty()) continue;
+
+                    if (isExplicitAp || (!wifiIface.isEmpty() && isWlan && !name.equals(wifiIface))) {
+                        if (hotspotIp.isEmpty()) hotspotIp = ip;
+                    } else if (isWlan) {
+                        if (ip.startsWith("192.168.43.") || ip.startsWith("192.168.50.") || (isHotspotApActive && wifiIp.isEmpty())) {
+                            if (hotspotIp.isEmpty()) hotspotIp = ip;
+                        } else if (wifiIp.isEmpty()) {
+                            wifiIp = ip;
+                        } else if (!ip.equals(wifiIp) && hotspotIp.isEmpty()) {
+                            hotspotIp = ip;
+                        }
+                    } else if (isTethering) {
+                        if (tetheringIp.isEmpty()) tetheringIp = ip;
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            Log.e(TAG, "Error detecting device IP: " + ex.getMessage());
+        }
+
+        return new String[]{wifiIp, hotspotIp, tetheringIp};
+    }
+
+    @PluginMethod
+    public void getDeviceIp(PluginCall call) {
+        String[] ips = resolveLocalNetworkIps(getContext());
+        String wifiIp = ips[0];
+        String hotspotIp = ips[1];
+        String tetheringIp = ips[2];
+
+        String foundIp = "";
+        String networkType = "none";
+        boolean isWifiOrHotspotActive = false;
+
+        if (!wifiIp.isEmpty()) {
+            foundIp = wifiIp;
+            networkType = "wifi";
+            isWifiOrHotspotActive = true;
+        } else if (!hotspotIp.isEmpty()) {
+            foundIp = hotspotIp;
+            networkType = "hotspot";
+            isWifiOrHotspotActive = true;
+        } else if (!tetheringIp.isEmpty()) {
+            foundIp = tetheringIp;
+            networkType = "hotspot";
+            isWifiOrHotspotActive = true;
+        } else {
+            try {
+                List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
                 for (NetworkInterface intf : interfaces) {
                     if (intf.isLoopback() || !intf.isUp()) continue;
-                    List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
-                    for (InetAddress addr : addrs) {
+                    for (InetAddress addr : Collections.list(intf.getInetAddresses())) {
                         if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
                             networkType = "cellular";
                             break;
@@ -450,13 +817,13 @@ public class MediaNotificationPlugin extends Plugin {
                     }
                     if ("cellular".equals(networkType)) break;
                 }
-            }
-        } catch (Exception ex) {
-            Log.e(TAG, "Error detecting device IP: " + ex.getMessage());
+            } catch (Exception ignored) {}
         }
 
         JSObject ret = new JSObject();
         ret.put("ip", foundIp);
+        ret.put("wifiIp", wifiIp);
+        ret.put("hotspotIp", !hotspotIp.isEmpty() ? hotspotIp : tetheringIp);
         ret.put("networkType", networkType);
         ret.put("isWifiOrHotspotActive", isWifiOrHotspotActive);
         call.resolve(ret);
@@ -492,10 +859,20 @@ public class MediaNotificationPlugin extends Plugin {
 
     @PluginMethod
     public void requestCameraPermission(PluginCall call) {
-        boolean granted = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
-        if (!granted && getActivity() != null) {
-            ActivityCompat.requestPermissions(getActivity(), new String[]{Manifest.permission.CAMERA}, 102);
+        if (getPermissionState("camera") == PermissionState.GRANTED ||
+                ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
         }
+        requestPermissionForAlias("camera", call, "cameraPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void cameraPermissionCallback(PluginCall call) {
+        boolean granted = getPermissionState("camera") == PermissionState.GRANTED ||
+                ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
         JSObject ret = new JSObject();
         ret.put("granted", granted);
         call.resolve(ret);
@@ -542,6 +919,14 @@ public class MediaNotificationPlugin extends Plugin {
 
     @PluginMethod
     public void hide(PluginCall call) {
+        sSessionActive = false;
+        releaseTransientWakeLock();
+        try {
+            getContext().stopService(new Intent(getContext(), MediaPlaybackService.class));
+        } catch (Exception ignored) {}
+        if (mediaSession != null) {
+            try { mediaSession.setActive(false); } catch (Exception ignored) {}
+        }
         if (notificationManager != null) {
             notificationManager.cancel(NOTIFICATION_ID);
         }
@@ -756,12 +1141,14 @@ public class MediaNotificationPlugin extends Plugin {
             return;
         }
 
+        final boolean includeAllAudio = call.getBoolean("includeAllAudio", false);
+
         new Thread(() -> {
             JSArray tracksArray = new JSArray();
             try {
                 android.content.ContentResolver resolver = getContext().getContentResolver();
                 android.net.Uri uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-                String[] projection = new String[]{
+                java.util.List<String> projList = new java.util.ArrayList<>(java.util.Arrays.asList(
                         MediaStore.Audio.Media._ID,
                         MediaStore.Audio.Media.TITLE,
                         MediaStore.Audio.Media.ARTIST,
@@ -770,10 +1157,16 @@ public class MediaNotificationPlugin extends Plugin {
                         MediaStore.Audio.Media.DURATION,
                         MediaStore.Audio.Media.SIZE,
                         MediaStore.Audio.Media.MIME_TYPE,
-                        MediaStore.Audio.Media.DATE_ADDED
-                };
+                        MediaStore.Audio.Media.DATE_ADDED,
+                        MediaStore.Audio.Media.DATA
+                ));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    projList.add(MediaStore.Audio.Media.RELATIVE_PATH);
+                }
+                String[] projection = projList.toArray(new String[0]);
 
-                String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.DURATION + " >= 5000";
+                long minDurationMs = includeAllAudio ? 5000L : 20000L;
+                String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.DURATION + " >= " + minDurationMs;
                 String sortOrder = MediaStore.Audio.Media.TITLE + " ASC";
 
                 try (Cursor cursor = resolver.query(uri, projection, selection, null, sortOrder)) {
@@ -787,6 +1180,10 @@ public class MediaNotificationPlugin extends Plugin {
                         int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE);
                         int mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE);
                         int dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED);
+                        int dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
+                        int relPathCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                                ? cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                                : -1;
 
                         while (cursor.moveToNext()) {
                             long id = cursor.getLong(idCol);
@@ -798,6 +1195,21 @@ public class MediaNotificationPlugin extends Plugin {
                             long size = cursor.getLong(sizeCol);
                             String mime = cursor.getString(mimeCol);
                             long dateAdded = cursor.getLong(dateAddedCol);
+                            String filePath = dataCol >= 0 ? cursor.getString(dataCol) : "";
+                            String relPath = relPathCol >= 0 ? cursor.getString(relPathCol) : "";
+
+                            if (!includeAllAudio) {
+                                String pathCheck = ((relPath != null ? relPath : "") + " " + (filePath != null ? filePath : "") + " " + (album != null ? album : "")).toLowerCase(java.util.Locale.US);
+                                String titleLower = title != null ? title.toLowerCase(java.util.Locale.US) : "";
+                                if (pathCheck.contains("record") || pathCheck.contains("/call") || pathCheck.contains("call_")
+                                        || pathCheck.contains("rec test") || pathCheck.contains("/elre") || pathCheck.contains("recorder")
+                                        || pathCheck.contains("voicerecorder") || pathCheck.contains("sound_recorder")
+                                        || pathCheck.contains("whatsapp voice") || pathCheck.contains("whatsapp audio")
+                                        || titleLower.contains("spam alert") || titleLower.matches("^00\\d{7,}.*")
+                                        || titleLower.matches(".*\\(\\+?\\d{7,}\\)_\\d{8,}.*")) {
+                                    continue;
+                                }
+                            }
 
                             if (title == null || title.trim().isEmpty()) {
                                 title = "Track #" + id;
@@ -871,23 +1283,23 @@ public class MediaNotificationPlugin extends Plugin {
             call.resolve(res);
             return;
         }
+        String alias = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ? "audio" : "storage";
+        requestPermissionForAlias(alias, call, "storagePermissionCallback");
+    }
 
-        if (getActivity() != null) {
-            getActivity().runOnUiThread(() -> {
-                try {
-                    String[] perms;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        perms = new String[]{Manifest.permission.READ_MEDIA_AUDIO};
-                    } else {
-                        perms = new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
-                    }
-                    ActivityCompat.requestPermissions(getActivity(), perms, 1024);
-                } catch (Exception ignored) {}
-            });
-        }
+    @PermissionCallback
+    private void storagePermissionCallback(PluginCall call) {
+        boolean granted = checkStoragePermission();
         JSObject res = new JSObject();
-        res.put("granted", false);
+        res.put("granted", granted);
         res.put("requested", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getMonotonicTime(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("monoMs", SystemClock.elapsedRealtimeNanos() / 1_000_000.0);
         call.resolve(res);
     }
 
@@ -896,33 +1308,101 @@ public class MediaNotificationPlugin extends Plugin {
         Context ctx = getContext();
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
         String route = "speaker";
+        String deviceName = Build.MODEL != null ? Build.MODEL : "Phone Speaker";
         int defaultLatencyMs = 0;
+        int nativeHalLatencyMs = -1;
+        int sampleRateHz = 48000;
+        int framesPerBuffer = 0;
 
-        if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            AudioDeviceInfo[] devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
-            for (AudioDeviceInfo dev : devices) {
-                int type = dev.getType();
-                if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
-                    route = "bluetooth_a2dp";
-                    defaultLatencyMs = 135;
-                    break;
-                } else if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-                    route = "bluetooth_le";
-                    defaultLatencyMs = 80;
-                    break;
-                } else if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
-                    route = "wired";
-                    defaultLatencyMs = 5;
-                } else if (type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
-                    route = "usb_dac";
-                    defaultLatencyMs = 8;
+        if (am != null) {
+            try {
+                String srProp = am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
+                if (srProp != null) sampleRateHz = Integer.parseInt(srProp);
+            } catch (Exception ignored) {}
+            try {
+                String fpbProp = am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
+                if (fpbProp != null) framesPerBuffer = Integer.parseInt(fpbProp);
+            } catch (Exception ignored) {}
+            try {
+                java.lang.reflect.Method getLat = AudioManager.class.getMethod("getOutputLatency", int.class);
+                Object latObj = getLat.invoke(am, AudioManager.STREAM_MUSIC);
+                if (latObj instanceof Integer) {
+                    nativeHalLatencyMs = Math.max(0, (Integer) latObj);
                 }
+            } catch (Exception ignored) {}
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                AudioDeviceInfo[] devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                int bestPriority = -1;
+                for (AudioDeviceInfo dev : devices) {
+                    int type = dev.getType();
+                    int priority = -1;
+                    String candRoute = "speaker";
+                    int candLat = 0;
+
+                    if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+                        priority = 5;
+                        candRoute = "bluetooth_a2dp";
+                        candLat = 135;
+                    } else if (type == 26 || type == 27 || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                        // TYPE_BLE_HEADSET (26) / TYPE_BLE_SPEAKER (27) / SCO
+                        priority = 4;
+                        candRoute = "bluetooth_le";
+                        candLat = (type == 26 || type == 27) ? 55 : 80;
+                    } else if (type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                        priority = 3;
+                        candRoute = "usb_dac";
+                        candLat = 8;
+                    } else if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
+                        priority = 2;
+                        candRoute = "wired";
+                        candLat = 5;
+                    } else if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                        priority = 1;
+                        candRoute = "speaker";
+                        candLat = 0;
+                    }
+
+                    if (priority > bestPriority) {
+                        bestPriority = priority;
+                        route = candRoute;
+                        defaultLatencyMs = candLat;
+                        CharSequence pName = dev.getProductName();
+                        String modelName = Build.MODEL != null ? Build.MODEL : "Phone";
+                        String extName = (pName != null) ? pName.toString().trim() : "";
+                        if ("speaker".equals(candRoute)) {
+                            deviceName = modelName + " Speaker";
+                        } else if (!extName.isEmpty() && !extName.equalsIgnoreCase(modelName)) {
+                            deviceName = modelName + " + " + extName;
+                        } else {
+                            deviceName = modelName + " + " + candRoute.replace('_', ' ').toUpperCase();
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prefer real Android HAL output latency when sensible (> 20ms for Bluetooth or valid non-zero mixer buffer)
+        int bufferFrameMs = (framesPerBuffer > 0 && sampleRateHz > 0)
+                ? Math.round((framesPerBuffer * 1000f) / sampleRateHz)
+                : 0;
+        if (nativeHalLatencyMs > 0) {
+            if ("speaker".equals(route)) {
+                // Relative baseline vs other phone speakers: expose extra mixer frames over 20ms baseline if any
+                defaultLatencyMs = Math.max(0, Math.min(45, nativeHalLatencyMs - 20));
+            } else if (route.startsWith("bluetooth") && nativeHalLatencyMs >= 45 && nativeHalLatencyMs <= 450) {
+                defaultLatencyMs = nativeHalLatencyMs;
             }
         }
 
         JSObject res = new JSObject();
         res.put("route", route);
+        res.put("deviceName", deviceName);
         res.put("defaultLatencyMs", defaultLatencyMs);
+        res.put("nativeHalLatencyMs", nativeHalLatencyMs);
+        res.put("sampleRateHz", sampleRateHz);
+        res.put("framesPerBuffer", framesPerBuffer);
+        res.put("bufferFrameMs", bufferFrameMs);
         call.resolve(res);
     }
 
@@ -954,6 +1434,7 @@ public class MediaNotificationPlugin extends Plugin {
     public void setEqualizerEnabled(PluginCall call) {
         initAudioEffects();
         boolean enabled = call.getBoolean("enabled", true);
+        sEqEnabled = enabled;
         if (sEqualizer != null) {
             try {
                 sEqualizer.setEnabled(enabled);
@@ -1003,7 +1484,7 @@ public class MediaNotificationPlugin extends Plugin {
             if (level < range[0]) level = range[0];
             if (level > range[1]) level = range[1];
 
-            sEqualizer.setEnabled(true);
+            sEqualizer.setEnabled(sEqEnabled);
             sEqualizer.setBandLevel((short) band, level);
 
             JSObject ret = new JSObject();
@@ -1031,7 +1512,7 @@ public class MediaNotificationPlugin extends Plugin {
         }
 
         try {
-            sEqualizer.setEnabled(true);
+            sEqualizer.setEnabled(sEqEnabled);
             short[] range = sEqualizer.getBandLevelRange();
             int numBands = sEqualizer.getNumberOfBands();
             int count = Math.min(gains.length(), numBands);
@@ -1063,7 +1544,7 @@ public class MediaNotificationPlugin extends Plugin {
         int preset = call.getInt("preset", -1);
         try {
             if (preset >= 0 && preset < sEqualizer.getNumberOfPresets()) {
-                sEqualizer.setEnabled(true);
+                sEqualizer.setEnabled(sEqEnabled);
                 sEqualizer.usePreset((short) preset);
                 JSObject ret = new JSObject();
                 ret.put("preset", preset);
@@ -1077,7 +1558,7 @@ public class MediaNotificationPlugin extends Plugin {
                 short numPresets = sEqualizer.getNumberOfPresets();
                 for (short p = 0; p < numPresets; p++) {
                     if (sEqualizer.getPresetName(p).equalsIgnoreCase(presetName)) {
-                        sEqualizer.setEnabled(true);
+                        sEqualizer.setEnabled(sEqEnabled);
                         sEqualizer.usePreset(p);
                         JSObject ret = new JSObject();
                         ret.put("preset", p);
@@ -1113,7 +1594,7 @@ public class MediaNotificationPlugin extends Plugin {
                 strength = (short) Math.min(1000, Math.max(0, Math.round(strObj)));
             }
 
-            sBassBoost.setEnabled(strength > 0);
+            sBassBoost.setEnabled(sEqEnabled && strength > 0);
             if (sBassBoost.getStrengthSupported()) {
                 sBassBoost.setStrength(strength);
             }
@@ -1222,14 +1703,43 @@ public class MediaNotificationPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
-        // Do not destroy static partyServer here so sessions survive screen rotation
+        sSessionActive = false;
+        sInstance = null;
+        MediaPlaybackService.setNotification(null);
+        releaseTransientWakeLock();
+        artworkExecutor.shutdownNow();
+        try {
+            VeenaWidgetProvider.syncProgress(getContext(), 0, 0, false);
+        } catch (Exception ignored) {}
+        try {
+            getContext().stopService(new Intent(getContext(), MediaPlaybackService.class));
+        } catch (Exception ignored) {}
+        if (partyServer != null) {
+            try { partyServer.stop(); } catch (Exception ignored) {}
+        }
+        if (sEqualizer != null) {
+            try { sEqualizer.release(); } catch (Exception ignored) {}
+            sEqualizer = null;
+        }
+        if (sBassBoost != null) {
+            try { sBassBoost.release(); } catch (Exception ignored) {}
+            sBassBoost = null;
+        }
         if (actionReceiver != null) {
             try {
                 getContext().unregisterReceiver(actionReceiver);
             } catch (Exception ignored) {}
+            actionReceiver = null;
+        }
+        if (noisyReceiver != null) {
+            try {
+                getContext().unregisterReceiver(noisyReceiver);
+            } catch (Exception ignored) {}
+            noisyReceiver = null;
         }
         if (mediaSession != null) {
-            mediaSession.release();
+            try { mediaSession.setActive(false); mediaSession.release(); } catch (Exception ignored) {}
+            mediaSession = null;
         }
         if (notificationManager != null) {
             notificationManager.cancel(NOTIFICATION_ID);

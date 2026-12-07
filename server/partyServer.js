@@ -6,23 +6,15 @@
 
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer } from 'http';
-import { Innertube } from 'youtubei.js';
-
-let ytInstance = null;
-async function getInnerTube() {
-  if (!ytInstance) {
-    ytInstance = await Innertube.create();
-  }
-  return ytInstance;
-}
+import { handleCatalogMiddleware } from './catalogMiddleware.js';
 import { networkInterfaces } from 'os';
-import { readFileSync, existsSync, statSync } from 'fs';
-import { join, extname, dirname } from 'path';
+import { readFile, stat } from 'fs/promises';
+import { join, extname, dirname, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const DIST_DIR = join(__dirname, '..', 'dist');
+const DIST_DIR = resolve(__dirname, '..', 'dist');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -38,25 +30,44 @@ const MIME_TYPES = {
   '.webp': 'image/webp',
 };
 
-function serveStatic(req, res) {
+async function serveStatic(req, res) {
   try {
     const urlObj = new URL(req.url, 'http://localhost');
-    let pathname = urlObj.pathname;
+    let pathname = decodeURIComponent(urlObj.pathname || '/');
     if (pathname === '/') pathname = '/index.html';
 
-    let filePath = join(DIST_DIR, pathname);
-    if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
-      filePath = join(DIST_DIR, 'index.html');
+    let filePath = resolve(DIST_DIR, '.' + (pathname.startsWith('/') ? pathname : '/' + pathname));
+    if (filePath !== DIST_DIR && !filePath.startsWith(DIST_DIR + sep)) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
     }
 
-    if (existsSync(filePath)) {
+    let valid = false;
+    try {
+      const st = await stat(filePath);
+      if (st.isFile()) valid = true;
+    } catch {}
+
+    if (!valid) {
+      filePath = join(DIST_DIR, 'index.html');
+      try {
+        const stIdx = await stat(filePath);
+        valid = stIdx.isFile();
+      } catch {
+        valid = false;
+      }
+    }
+
+    if (valid) {
       const ext = extname(filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const data = await readFile(filePath);
       res.writeHead(200, {
         'Content-Type': contentType,
         'Access-Control-Allow-Origin': '*',
       });
-      res.end(readFileSync(filePath));
+      res.end(data);
       return;
     }
   } catch (err) {
@@ -70,16 +81,26 @@ const PORT = 8765;
 
 // ---- Helpers ----------------------------------------------------------------
 
-function getLocalIp() {
+export function getLocalIp() {
   const ifaces = networkInterfaces();
+  const candidates = [];
   for (const name of Object.keys(ifaces)) {
+    const lower = name.toLowerCase();
+    const isVirtual = /^(docker|br-|veth|virbr|vmnet|vboxnet|tun|tap|wg|tailscale|zt|podman|cni)/.test(lower);
     for (const iface of ifaces[name] ?? []) {
-      if (!iface.internal && iface.family === 'IPv4') {
-        return iface.address;
+      if (iface.internal || iface.family !== 'IPv4') continue;
+      let score = isVirtual ? 0 : 10;
+      if (!isVirtual) {
+        if (iface.address.startsWith('192.168.')) score += 30;
+        else if (iface.address.startsWith('10.')) score += 20;
+        else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(iface.address)) score += 10;
+        if (/^(wl|wlan|wifi|en|eth)/.test(lower)) score += 5;
       }
+      candidates.push({ address: iface.address, score });
     }
   }
-  return '127.0.0.1';
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0]?.address || '127.0.0.1';
 }
 
 function generateCode() {
@@ -127,9 +148,72 @@ function getOrCreateRoom(code) {
       },
       peers: new Map(),
       lastActionTime: 0,
+      activeBarrier: null,
+      activeBarrierTimer: null,
     });
   }
   return rooms.get(code);
+}
+
+function extrapolatedPlayback(room, now = Date.now()) {
+  const pb = room.playback;
+  if (!pb.isPlaying) {
+    return {
+      isPlaying: false,
+      position: pb.position || 0,
+      anchorServerTime: now,
+    };
+  }
+  const elapsedSec = Math.max(0, (now - (pb.anchorServerTime || now)) / 1000);
+  return {
+    isPlaying: true,
+    position: (pb.position || 0) + elapsedSec,
+    anchorServerTime: now,
+  };
+}
+
+function releaseBarrier(room, barrierId) {
+  if (!room.activeBarrier || (barrierId && room.activeBarrier.id !== barrierId)) return;
+  if (room.activeBarrierTimer) {
+    clearTimeout(room.activeBarrierTimer);
+    room.activeBarrierTimer = null;
+  }
+  const barrier = room.activeBarrier;
+  room.activeBarrier = null;
+
+  const now = Date.now();
+  const leadMs = Math.min(450, Math.max(140, barrier.maxLeadMs || 140));
+  const scheduledAt = now + leadMs;
+
+  room.playback = {
+    isPlaying: true,
+    position: barrier.position,
+    anchorServerTime: scheduledAt,
+  };
+  room.lastActionTime = now;
+
+  broadcast(room, {
+    type: 'sync_play',
+    barrierId: barrier.id,
+    track: barrier.track,
+    queueIndex: barrier.queueIndex,
+    position: barrier.position,
+    scheduledAt,
+    serverTime: now,
+  });
+}
+
+function maybeReleaseBarrier(room) {
+  if (!room.activeBarrier) return;
+  const barrier = room.activeBarrier;
+  const hostOpen = room.host && room.host.readyState === WebSocket.OPEN;
+  if (hostOpen && !barrier.readyPeers.has('__host__')) return;
+  for (const [id, peer] of room.peers.entries()) {
+    if (peer.ws.readyState === WebSocket.OPEN && !barrier.readyPeers.has(id)) {
+      return;
+    }
+  }
+  releaseBarrier(room, barrier.id);
 }
 
 function broadcast(room, payload, excludeWs = null) {
@@ -155,93 +239,70 @@ function roomPeerList(room) {
   }));
 }
 
-// ---- HTTP Server ------------------------------------------------------------
+// ---- HTTP & WebSocket Server Factory ----------------------------------------
 
-const server = createServer(async (req, res) => {
-  if (req.url === '/ping') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-    res.end(JSON.stringify({ status: 'ok', server: 'veena_party' }));
-    return;
-  }
+let activeServerInstance = null;
 
-  // Embedded InnerTube Search API
-  if (req.url.startsWith('/api/innertube/search')) {
-    try {
-      const urlObj = new URL(req.url, 'http://localhost');
-      const q = urlObj.searchParams.get('q') || '';
-      const yt = await getInnerTube();
-      const results = await yt.search(q);
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      res.end(JSON.stringify(results));
-    } catch (e) {
-      res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      res.end(JSON.stringify({ error: e?.message || 'InnerTube search failed' }));
+export function startEmbeddedPartyServer(port = PORT) {
+  if (activeServerInstance) return activeServerInstance;
+
+  const server = createServer(async (req, res) => {
+    if (!req.url) {
+      res.writeHead(400);
+      res.end();
+      return;
     }
-    return;
-  }
-
-  // Embedded InnerTube Stream API
-  if (req.url.startsWith('/api/innertube/stream')) {
-    try {
-      const urlObj = new URL(req.url, 'http://localhost');
-      const id = urlObj.searchParams.get('id') || '';
-      const yt = await getInnerTube();
-      const info = await yt.getInfo(id);
-      const sd = info.streaming_data;
-      const fmt = (sd?.adaptive_formats || sd?.formats || []).find((f) => (f.mime_type || '').includes('audio'));
-      let url = fmt?.url;
-      if (!url && fmt?.decipher) {
-        try {
-          url = await fmt.decipher(info.player || yt.session.player);
-        } catch {
-          url = null;
-        }
-      }
+    const reqPath = req.url.split('?')[0];
+    if (reqPath === '/ping') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      res.end(JSON.stringify({ url, mime: fmt?.mime_type }));
-    } catch (e) {
-      res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      res.end(JSON.stringify({ error: e?.message || 'InnerTube stream failed' }));
+      res.end(JSON.stringify({ status: 'ok', server: 'veena_party' }));
+      return;
     }
-    return;
-  }
 
-  // Pre-check room existence before joining
-  if (req.url.startsWith('/api/party/room')) {
-    const urlObj = new URL(req.url, 'http://localhost');
-    const code = urlObj.searchParams.get('code') || '';
-    const room = rooms.get(code);
-    const found = !!(room && room.host && room.host.readyState === WebSocket.OPEN);
+    // Embedded Catalog, Autocomplete & InnerTube API
+    if (await handleCatalogMiddleware(req, res)) {
+      return;
+    }
 
-    res.writeHead(found ? 200 : 404, {
-      'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*',
+    // Pre-check room existence before joining
+    if (reqPath === '/api/party/room') {
+      const urlObj = new URL(req.url, 'http://localhost');
+      const code = urlObj.searchParams.get('code') || '';
+      const room = rooms.get(code);
+      const found = !!(room && room.host && room.host.readyState === WebSocket.OPEN);
+
+      res.writeHead(found ? 200 : 404, {
+        'Content-Type': 'application/json',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(JSON.stringify({
+        status: found ? 'ok' : 'error',
+        found,
+        code,
+        hostName: room?.hostName || 'Host',
+        djDemocracy: room?.djDemocracy ?? false,
+      }));
+      return;
+    }
+
+    // Return host local IP
+    if (reqPath === '/host' || reqPath === '/api/party/ip') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ip: getLocalIp(), port }));
+      return;
+    }
+
+    await serveStatic(req, res);
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket, head) => {
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request);
     });
-    res.end(JSON.stringify({
-      status: found ? 'ok' : 'error',
-      found,
-      code,
-      hostName: room?.hostName || 'Host',
-      djDemocracy: room?.djDemocracy ?? false,
-    }));
-    return;
-  }
+  });
 
-  // Return host local IP
-  if (req.url === '/host') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-    res.end(JSON.stringify({ ip: getLocalIp(), port: PORT }));
-    return;
-  }
-
-  serveStatic(req, res);
-});
-
-// ---- WebSocket Server -------------------------------------------------------
-
-const wss = new WebSocketServer({ server });
-
-wss.on('connection', (ws) => {
+  wss.on('connection', (ws) => {
   let peerId = uid();
   let peerName = 'Guest';
   let peerRoom = null;
@@ -271,9 +332,27 @@ wss.on('connection', (ws) => {
         const code = msg.code ?? generateCode();
         peerRole = msg.role ?? 'guest';
         peerName = msg.name ?? 'Guest';
-        peerRoom = getOrCreateRoom(code);
+
+        if (peerRole !== 'host') {
+          const existing = rooms.get(code);
+          if (!existing || !existing.host || existing.host.readyState !== WebSocket.OPEN) {
+            ws.send(JSON.stringify({
+              type: 'error',
+              code: 'ROOM_NOT_FOUND',
+              message: `Session "${code}" does not exist or has expired. Make sure the Host is actively hosting this session.`,
+            }));
+            break;
+          }
+          peerRoom = existing;
+        } else {
+          peerRoom = getOrCreateRoom(code);
+        }
 
         if (peerRole === 'host') {
+          const prevHost = peerRoom.host;
+          if (prevHost && prevHost !== ws && prevHost.readyState === WebSocket.OPEN) {
+            try { prevHost.close(4001, 'Replaced by new host connection'); } catch {}
+          }
           peerRoom.host = ws;
           peerRoom.hostName = peerName;
           if (Array.isArray(msg.queue) && msg.queue.length > 0) {
@@ -307,7 +386,8 @@ wss.on('connection', (ws) => {
 
           peerRoom.peers.set(peerId, { ws, name: peerName, lagMs: 0 });
 
-          // Send complete authoritative room snapshot to late joiner
+          // Send complete authoritative room snapshot with live extrapolated playhead to late joiner
+          const liveNow = Date.now();
           ws.send(JSON.stringify({
             type: 'room_state',
             room: {
@@ -317,7 +397,7 @@ wss.on('connection', (ws) => {
               queue: peerRoom.queue,
               currentTrackIndex: peerRoom.currentTrackIndex,
               currentTrack: peerRoom.currentTrack,
-              playback: peerRoom.playback,
+              playback: extrapolatedPlayback(peerRoom, liveNow),
               peers: roomPeerList(peerRoom),
             },
           }));
@@ -330,15 +410,7 @@ wss.on('connection', (ws) => {
             }));
           }
 
-          // If playback is currently active in the room, send playback schedule to guest
-          if (peerRoom.playback.isPlaying && peerRoom.currentTrack) {
-            ws.send(JSON.stringify({
-              type: 'play_scheduled',
-              track: peerRoom.currentTrack,
-              position: peerRoom.playback.position,
-              scheduledAt: peerRoom.playback.anchorServerTime,
-            }));
-          }
+          // Late joiner already receives room.playback & room.currentTrack inside room_state above.
         }
         break;
       }
@@ -364,6 +436,9 @@ wss.on('connection', (ws) => {
         const newName = (msg.name || '').trim();
         if (newName) {
           peerName = newName;
+          if (ws === peerRoom.host) {
+            peerRoom.hostName = newName;
+          }
           const peer = peerRoom.peers.get(peerId);
           if (peer) peer.name = newName;
           broadcast(peerRoom, {
@@ -371,6 +446,136 @@ wss.on('connection', (ws) => {
             peer: { id: peerId, name: newName, isHost: ws === peerRoom.host, connected: true },
           });
         }
+        break;
+      }
+
+      // Two-Phase Pre-Buffered Barrier Sync (PREPARE -> READY_ACK -> GO_AT)
+      case 'prepare_track': {
+        if (!peerRoom) break;
+        const isAuthorized = ws === peerRoom.host || peerRoom.djDemocracy;
+        if (!isAuthorized) {
+          ws.send(JSON.stringify({ type: 'error', code: 'DJ_DEMOCRACY_DISABLED', message: 'Only the host can change or prepare tracks.' }));
+          break;
+        }
+        if (!msg.track) break;
+
+        if (peerRoom.activeBarrierTimer) {
+          clearTimeout(peerRoom.activeBarrierTimer);
+          peerRoom.activeBarrierTimer = null;
+        }
+
+        const barrierId = msg.barrierId || uid();
+        const pos = Number(msg.position) || 0;
+        peerRoom.currentTrack = msg.track;
+        if (typeof msg.queueIndex === 'number' && msg.queueIndex >= 0) {
+          peerRoom.currentTrackIndex = msg.queueIndex;
+        }
+        peerRoom.playback = {
+          isPlaying: false,
+          position: pos,
+          anchorServerTime: now,
+        };
+        peerRoom.activeBarrier = {
+          id: barrierId,
+          track: msg.track,
+          queueIndex: peerRoom.currentTrackIndex,
+          position: pos,
+          readyPeers: new Set(),
+          maxLeadMs: 140,
+        };
+        const targetRoom = peerRoom;
+        peerRoom.activeBarrierTimer = setTimeout(() => {
+          releaseBarrier(targetRoom, barrierId);
+        }, 1600);
+
+        broadcast(peerRoom, {
+          type: 'prepare_track',
+          barrierId,
+          track: msg.track,
+          queueIndex: peerRoom.currentTrackIndex,
+          position: pos,
+          timeoutMs: 1600,
+        });
+        break;
+      }
+
+      case 'ready_ack': {
+        if (!peerRoom || !peerRoom.activeBarrier) break;
+        if (peerRoom.activeBarrier.id !== msg.barrierId) break;
+        const senderKey = ws === peerRoom.host ? '__host__' : peerId;
+        peerRoom.activeBarrier.readyPeers.add(senderKey);
+        const lead = Math.min(450, Math.max(140, Number(msg.minLeadMs) || 140));
+        if (lead > peerRoom.activeBarrier.maxLeadMs) {
+          peerRoom.activeBarrier.maxLeadMs = lead;
+        }
+        maybeReleaseBarrier(peerRoom);
+        break;
+      }
+
+      case 'host_sync_state': {
+        if (!peerRoom || ws !== peerRoom.host) break;
+        if (Array.isArray(msg.queue)) {
+          peerRoom.queue = msg.queue;
+        }
+        if (typeof msg.currentTrackIndex === 'number') {
+          peerRoom.currentTrackIndex = msg.currentTrackIndex;
+        }
+        if (msg.track !== undefined) {
+          peerRoom.currentTrack = msg.track;
+        }
+        peerRoom.playback = {
+          isPlaying: !!msg.isPlaying,
+          position: Number(msg.position) || 0,
+          anchorServerTime: Number(msg.anchorServerTime) || now,
+        };
+        if (msg.beacon && peerRoom.currentTrack) {
+          broadcast(peerRoom, {
+            type: 'host_phase_beacon',
+            track: peerRoom.currentTrack,
+            currentTrackIndex: peerRoom.currentTrackIndex,
+            isPlaying: peerRoom.playback.isPlaying,
+            position: peerRoom.playback.position,
+            anchorServerTime: peerRoom.playback.anchorServerTime,
+          }, ws);
+        }
+        break;
+      }
+
+      case 'request_sync_state': {
+        if (!peerRoom) break;
+        const liveNow = Date.now();
+        ws.send(JSON.stringify({
+          type: 'room_state',
+          room: {
+            code: peerRoom.code,
+            hostName: peerRoom.hostName,
+            djDemocracy: peerRoom.djDemocracy,
+            queue: peerRoom.queue,
+            currentTrackIndex: peerRoom.currentTrackIndex,
+            currentTrack: peerRoom.currentTrack,
+            playback: extrapolatedPlayback(peerRoom, liveNow),
+            peers: roomPeerList(peerRoom),
+          },
+        }));
+        break;
+      }
+
+      case 'request_add_queue': {
+        if (!peerRoom || !msg.track) break;
+        const requestedBy = msg.requestedBy || peerName || 'Guest';
+        peerRoom.queue.push(msg.track);
+        broadcast(peerRoom, {
+          type: 'queue_update',
+          track: msg.track,
+          requestedBy,
+        });
+        break;
+      }
+
+      case 'request_acoustic_chirp':
+      case 'acoustic_ping': {
+        if (!peerRoom) break;
+        broadcast(peerRoom, msg, ws);
         break;
       }
 
@@ -548,8 +753,10 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     if (!peerRoom) return;
     if (peerRole === 'host') {
-      peerRoom.host = null;
-      broadcast(peerRoom, { type: 'error', message: 'Host disconnected from room.' });
+      if (peerRoom.host === ws) {
+        peerRoom.host = null;
+        broadcast(peerRoom, { type: 'error', code: 'HOST_DISCONNECTED', message: 'Host disconnected from room.' });
+      }
     } else {
       peerRoom.peers.delete(peerId);
       if (peerRoom.host?.readyState === WebSocket.OPEN) {
@@ -557,17 +764,59 @@ wss.on('connection', (ws) => {
       }
     }
     if (!peerRoom.host && peerRoom.peers.size === 0) {
+      if (peerRoom.activeBarrierTimer) {
+        clearTimeout(peerRoom.activeBarrierTimer);
+        peerRoom.activeBarrierTimer = null;
+      }
+      peerRoom.activeBarrier = null;
       rooms.delete(peerRoom.code);
+    } else {
+      maybeReleaseBarrier(peerRoom);
     }
   });
-});
+  });
 
-server.listen(PORT, '0.0.0.0', () => {
-  const ip = getLocalIp();
-  console.log('\n╔═══════════════════════════════════════╗');
-  console.log('║   🎵  VEENA Party Mode Server  🎵     ║');
-  console.log('╚═══════════════════════════════════════╝');
-  console.log(`\n  Local:   ws://localhost:${PORT}`);
-  console.log(`  LAN:     ws://${ip}:${PORT}`);
-  console.log(`  HTTP:    http://${ip}:${PORT}/host\n`);
-});
+  // Keep-alive WebSocket heartbeat to reap dead half-open mobile sockets
+  const heartbeat = setInterval(() => {
+    wss.clients.forEach((client) => {
+      if (client.readyState === WebSocket.OPEN) {
+        try { client.ping(); } catch {}
+      }
+    });
+  }, 25000);
+  if (typeof heartbeat.unref === 'function') heartbeat.unref();
+
+  server.on('error', (err) => {
+    clearInterval(heartbeat);
+    activeServerInstance = null;
+    if (err && err.code === 'EADDRINUSE') {
+      console.warn(`[PartyServer] Port ${port} already in use; reusing existing listener.`);
+    } else {
+      console.warn('[PartyServer] Server error:', err?.message || err);
+    }
+  });
+
+  server.on('close', () => {
+    clearInterval(heartbeat);
+    if (activeServerInstance?.server === server) {
+      activeServerInstance = null;
+    }
+  });
+
+  server.listen(port, '0.0.0.0', () => {
+    const ip = getLocalIp();
+    console.log('\n╔═══════════════════════════════════════╗');
+    console.log('║   🎵  VEENA Party Mode Server  🎵     ║');
+    console.log('╚═══════════════════════════════════════╝');
+    console.log(`\n  Local:   ws://localhost:${port}`);
+    console.log(`  LAN:     ws://${ip}:${port}`);
+    console.log(`  HTTP:    http://${ip}:${port}/host\n`);
+  });
+
+  activeServerInstance = { server, wss };
+  return activeServerInstance;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === __filename) {
+  startEmbeddedPartyServer(PORT);
+}

@@ -1,12 +1,61 @@
 // =========================================================
-// Apple Music Catalog & Multi-Source Search Engine
-// Official iTunes API Integration + 100% Reliable Playback
+// VEENA Catalog & Multi-Source Search Engine
+// Direct JioSaavn v4 + InnerTube Music + Google Suggestions
 // =========================================================
 
+import { Capacitor } from '@capacitor/core';
 import type { Track, AudioQuality, LyricLine } from '@/types/music';
+import {
+  getAllOfflineTracks,
+  getOfflineAudioUrl,
+  hasAnyOfflineTrackFast,
+  hasOfflineTrackByIdFast,
+} from '@/services/offlineStorage';
+import {
+  saavnSearchSongs,
+  saavnSearchAlbums,
+  saavnSearchPlaylists,
+  saavnSearchArtists,
+  saavnAutocomplete,
+  saavnTopSearches,
+  saavnGetAlbumDetails,
+  saavnGetPlaylistDetails,
+  saavnGetArtistDetails,
+  saavnGetSongDetails,
+  saavnGetRecommendations,
+  saavnGetLaunchData,
+  saavnRichAutocomplete,
+  rerankSongsStudioFirst,
+  type RichSuggestion,
+  type SaavnCollectionItem,
+  type SaavnCollectionDetails,
+  type SaavnLaunchData,
+} from '@/services/saavnApi';
+
+export type { RichSuggestion, SaavnCollectionItem, SaavnCollectionDetails, SaavnLaunchData };
+
+/** Upgrade thumbnail & cover artwork URLs to crisp high-resolution variants across sources. */
+export function upgradeArtworkUrl(url?: string): string {
+  if (!url) return '';
+  let out = url.trim().replace(/^http:\/\//i, 'https://');
+  if (!out) return '';
+  if (out.includes('saavncdn.com')) {
+    out = out.replace(/([_-])?(50x50|100x100|150x150|200x200|250x250)\b/gi, '$1500x500');
+  } else if (out.includes('googleusercontent.com') || out.includes('ggpht.com')) {
+    out = out.replace(/=[ws]\d+(-h\d+)?([^/?#]*)$/i, '=w1000-h1000-l90-rj');
+  } else if (out.includes('mzstatic.com')) {
+    out = out.replace(/\/\d+x\d+bb\./i, '/1000x1000bb.');
+  } else if (out.includes('i.ytimg.com') && out.includes('/hqdefault.jpg')) {
+    out = out.replace('/hqdefault.jpg', '/sddefault.jpg');
+  } else if (out.includes('images.unsplash.com')) {
+    out = out.replace(/([?&])w=\d+/i, '$1w=1200').replace(/([?&])q=\d+/i, '$1q=92');
+  }
+  return out;
+}
 
 export interface SearchResult {
   id: string;
+  saavnId?: string;
   title: string;
   artist: string;
   album: string;
@@ -15,26 +64,17 @@ export interface SearchResult {
   source: 'apple' | 'lossless' | 'youtube' | 'local';
   isLossless?: boolean;
   streamUrl?: string;
+  encryptedMediaUrl?: string;
+  has320kbps?: boolean;
+  ytVideoId?: string;
   isExplicit?: boolean;
   genre?: string;
   year?: number;
+  albumId?: string;
+  artistId?: string;
 }
 
-// Guaranteed High-Fidelity Audio Streams (Official Apple iTunes AAC 256k Preview Streams with CORS *)
-const RELIABLE_STREAMS = [
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/19/d6/60/19d660ff-e3a9-8377-15a3-ce4b28e89cac/mzaf_18422426156481158187.plus.aac.p.m4a', // Blinding Lights
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/44/af/81/44af8168-9609-1b85-5048-ada08dceacf3/mzaf_1341699644335558812.plus.aac.p.m4a', // Cruel Summer
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/2d/e0/e8/2de0e874-cd0b-e9a9-e876-76be13a86662/mzaf_12385336780649591409.plus.aac.p.m4a', // Not Like Us
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/34/31/d3/3431d34e-847f-5d66-df83-0bce688d997e/mzaf_18106743962423782018.plus.aac.p.m4a', // BIRDS OF A FEATHER
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/11/71/d6/1171d6ad-3c96-e027-2af6-58028426588c/mzaf_15137631797407745471.plus.aac.p.m4a', // Starboy
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/59/dc/4d/59dc4dda-93ff-8f1c-c536-f005f6ea6af5/mzaf_3066686759813252385.plus.aac.p.m4a', // Levitating
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/57/a5/85/57a585aa-f1bc-7619-881b-f8a04a5541d5/mzaf_6906185026678279401.plus.aac.p.m4a', // Get Lucky
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/45/2b/ea/452bead6-c7f5-82d4-f5f7-ec876014b4cc/mzaf_2905911853279084717.plus.aac.p.m4a', // Kill Bill
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/90/67/b5/9067b561-f437-d4ce-1f2f-ac3913339d72/mzaf_9669199482319820236.plus.aac.p.m4a', // Fortnight
-  'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/e9/4d/02/e94d0230-11ee-ef94-d2cf-a5d547bd73f4/mzaf_554140808559155562.plus.aac.p.m4a', // Espresso
-];
-
-// ---- Apple Music Curated Global Hit Catalog -------------------------------
+// ---- Fallback Catalog Seeds (Metadata Only — Full Streams Resolved Live On Demand) ----
 export const CURATED_TRACKS: SearchResult[] = [
   {
     id: 'am_1',
@@ -48,7 +88,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: false,
     genre: 'R&B / Soul',
     year: 2020,
-    streamUrl: RELIABLE_STREAMS[0],
   },
   {
     id: 'am_2',
@@ -62,7 +101,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: false,
     genre: 'Pop',
     year: 2019,
-    streamUrl: RELIABLE_STREAMS[1],
   },
   {
     id: 'am_3',
@@ -76,7 +114,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: true,
     genre: 'Hip-Hop / Rap',
     year: 2024,
-    streamUrl: RELIABLE_STREAMS[2],
   },
   {
     id: 'am_4',
@@ -90,7 +127,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: false,
     genre: 'Alternative Pop',
     year: 2024,
-    streamUrl: RELIABLE_STREAMS[3],
   },
   {
     id: 'am_5',
@@ -104,7 +140,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: true,
     genre: 'R&B / Electronic',
     year: 2016,
-    streamUrl: RELIABLE_STREAMS[4],
   },
   {
     id: 'am_6',
@@ -118,7 +153,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: false,
     genre: 'Dance / Pop',
     year: 2020,
-    streamUrl: RELIABLE_STREAMS[5],
   },
   {
     id: 'am_7',
@@ -132,7 +166,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: false,
     genre: 'Electronic / Funk',
     year: 2013,
-    streamUrl: RELIABLE_STREAMS[6],
   },
   {
     id: 'am_8',
@@ -146,7 +179,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: true,
     genre: 'R&B',
     year: 2022,
-    streamUrl: RELIABLE_STREAMS[7],
   },
   {
     id: 'am_9',
@@ -160,7 +192,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: false,
     genre: 'Pop / Synth-Pop',
     year: 2024,
-    streamUrl: RELIABLE_STREAMS[8],
   },
   {
     id: 'am_10',
@@ -174,7 +205,6 @@ export const CURATED_TRACKS: SearchResult[] = [
     isExplicit: false,
     genre: 'Pop',
     year: 2024,
-    streamUrl: RELIABLE_STREAMS[9],
   },
 ];
 
@@ -196,7 +226,7 @@ export const CURATED_ALBUMS: CuratedAlbum[] = [
     id: 'alb_after_hours',
     title: 'After Hours',
     artist: 'The Weeknd',
-    artworkUrl: 'https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=1200&h=1200&fit=crop&q=92',
     year: 2020,
     tracksCount: 14,
     quality: '24-bit · 192 kHz ALAC',
@@ -207,7 +237,7 @@ export const CURATED_ALBUMS: CuratedAlbum[] = [
     id: 'alb_tortured_poets',
     title: 'The Tortured Poets Department',
     artist: 'Taylor Swift',
-    artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200&h=1200&fit=crop&q=92',
     year: 2024,
     tracksCount: 16,
     quality: 'Spatial Audio · Dolby Atmos',
@@ -218,7 +248,7 @@ export const CURATED_ALBUMS: CuratedAlbum[] = [
     id: 'alb_gnx',
     title: 'GNX',
     artist: 'Kendrick Lamar',
-    artworkUrl: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=1200&h=1200&fit=crop&q=92',
     year: 2024,
     tracksCount: 12,
     quality: '24-bit · 96 kHz ALAC',
@@ -229,7 +259,7 @@ export const CURATED_ALBUMS: CuratedAlbum[] = [
     id: 'alb_hit_me_hard',
     title: 'HIT ME HARD AND SOFT',
     artist: 'Billie Eilish',
-    artworkUrl: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=1200&h=1200&fit=crop&q=92',
     year: 2024,
     tracksCount: 10,
     quality: '24-bit · 192 kHz ALAC',
@@ -240,7 +270,7 @@ export const CURATED_ALBUMS: CuratedAlbum[] = [
     id: 'alb_ram',
     title: 'Random Access Memories (10th Anniv.)',
     artist: 'Daft Punk',
-    artworkUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=1200&h=1200&fit=crop&q=92',
     year: 2023,
     tracksCount: 13,
     quality: '24-bit · 192 kHz ALAC',
@@ -251,7 +281,7 @@ export const CURATED_ALBUMS: CuratedAlbum[] = [
     id: 'alb_future_nostalgia',
     title: 'Future Nostalgia',
     artist: 'Dua Lipa',
-    artworkUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1200&h=1200&fit=crop&q=92',
     year: 2020,
     tracksCount: 11,
     quality: 'Spatial Audio · Dolby Atmos',
@@ -262,7 +292,7 @@ export const CURATED_ALBUMS: CuratedAlbum[] = [
     id: 'alb_sos',
     title: 'SOS',
     artist: 'SZA',
-    artworkUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=1200&h=1200&fit=crop&q=92',
     year: 2022,
     tracksCount: 23,
     quality: '24-bit · 96 kHz ALAC',
@@ -286,151 +316,114 @@ export const APPLE_CATEGORIES: AppleCategory[] = [
     title: 'Pop',
     gradient: 'from-[#FF2D55]/80 to-[#1C1C1E]',
     iconName: 'Music',
-    imageUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=600&h=400&fit=crop&q=85',
+    imageUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200&h=800&fit=crop&q=92',
   },
   {
     id: 'cat_hiphop',
     title: 'Hip-Hop / Rap',
     gradient: 'from-[#FF9500]/80 to-[#1C1C1E]',
     iconName: 'Mic',
-    imageUrl: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=600&h=400&fit=crop&q=85',
+    imageUrl: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=1200&h=800&fit=crop&q=92',
   },
   {
     id: 'cat_electronic',
     title: 'Dance / Electronic',
     gradient: 'from-[#00F0FF]/80 to-[#1C1C1E]',
     iconName: 'Zap',
-    imageUrl: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=600&h=400&fit=crop&q=85',
+    imageUrl: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1200&h=800&fit=crop&q=92',
   },
   {
     id: 'cat_rb',
     title: 'R&B / Soul',
     gradient: 'from-[#AF52DE]/80 to-[#1C1C1E]',
     iconName: 'Heart',
-    imageUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&h=400&fit=crop&q=85',
+    imageUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1200&h=800&fit=crop&q=92',
   },
   {
     id: 'cat_rock',
     title: 'Rock & Alt',
     gradient: 'from-[#FF3B30]/80 to-[#1C1C1E]',
     iconName: 'Flame',
-    imageUrl: 'https://images.unsplash.com/photo-1498038432885-c6f3f1b912ee?w=600&h=400&fit=crop&q=85',
+    imageUrl: 'https://images.unsplash.com/photo-1498038432885-c6f3f1b912ee?w=1200&h=800&fit=crop&q=92',
   },
   {
     id: 'cat_chill',
     title: 'Chill & Ambient',
     gradient: 'from-[#34C759]/80 to-[#1C1C1E]',
     iconName: 'Coffee',
-    imageUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=600&h=400&fit=crop&q=85',
+    imageUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=1200&h=800&fit=crop&q=92',
   },
   {
     id: 'cat_classical',
     title: 'Classical & Acoustic',
     gradient: 'from-[#A1824A]/80 to-[#1C1C1E]',
     iconName: 'Music',
-    imageUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=600&h=400&fit=crop&q=85',
+    imageUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=1200&h=800&fit=crop&q=92',
   },
   {
     id: 'cat_workout',
     title: 'Fitness & Energy',
     gradient: 'from-[#FF5E3A]/80 to-[#1C1C1E]',
     iconName: 'Activity',
-    imageUrl: 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=600&h=400&fit=crop&q=85',
+    imageUrl: 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=1200&h=800&fit=crop&q=92',
   },
 ];
 
-function getTimeoutSignal(ms: number): AbortSignal {
-  if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
-    try {
-      return (AbortSignal as any).timeout(ms);
-    } catch (_) {}
-  }
+function getTimeoutSignal(ms: number, externalSignal?: AbortSignal): AbortSignal {
   const controller = new AbortController();
-  setTimeout(() => {
+  const onExternal = () => {
+    try { controller.abort(); } catch (_) {}
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      try { controller.abort(); } catch (_) {}
+      return controller.signal;
+    }
+    externalSignal.addEventListener('abort', onExternal, { once: true });
+  }
+  const timer = setTimeout(() => {
     try { controller.abort(); } catch (_) {}
   }, ms);
+  controller.signal.addEventListener(
+    'abort',
+    () => {
+      clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternal);
+    },
+    { once: true }
+  );
   return controller.signal;
 }
 
-export async function searchAll(query: string, quality: AudioQuality): Promise<SearchResult[]> {
+export async function searchAll(query: string, quality: AudioQuality, signal?: AbortSignal): Promise<SearchResult[]> {
   const q = query.toLowerCase().trim();
-  // Prefer JioSaavn full-length streams
-  try {
-    const res = await fetch(`https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(query)}&limit=30`);
-    if (res.ok) {
-      const data = await res.json();
-      const items = data?.data?.results ?? [];
-      const jsResults: SearchResult[] = items.map((item: any, idx: number) => {
-        const dl = Array.isArray(item.downloadUrl) ? item.downloadUrl : [];
-        const best = dl.length ? dl[dl.length - 1] : null;
-        const streamUrl = best?.url || '';
-        const imgArr = Array.isArray(item.image) ? item.image : [];
-        const artObj = imgArr.find((x: any) => x.quality === '500x500') || imgArr[imgArr.length - 1];
-        const art = artObj?.url || '';
-        return {
-          id: `js_${item.id || idx}`,
-          title: item.name || 'Unknown Title',
-          artist: item.artists?.primary?.[0]?.name || item.artists?.all?.[0]?.name || 'Unknown Artist',
-          album: item.album?.name || 'Single',
-          artworkUrl: art,
-          duration: item.duration ? Number(item.duration) : 210,
-          source: 'youtube' as const,
-          isLossless: false,
-          streamUrl,
-          genre: '',
-          year: item.year ? Number(item.year) : 2024,
-        };
-      }).filter((t: SearchResult) => t.streamUrl);
-      if (jsResults.length > 0) return jsResults;
-    }
-  } catch (err) {
-    console.warn('[VEENA Search] JioSaavn failed:', err);
-  }
-
-
   if (!q) {
-    return fetchTrendingTracks();
+    return fetchTrendingTracks(quality);
   }
 
-  try {
-    // Live iTunes / Apple Music search endpoint — returns modern, trending songs
-    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=50`;
-    const res = await fetch(url, { signal: getTimeoutSignal(5000) });
-    if (res.ok) {
-      const text = await res.text();
-      const data = JSON.parse(text.trim());
-      const items = data?.results ?? [];
+  // 1. Primary: Direct JioSaavn v4 Full-Length Catalog (studio-first reranked & TTL cached)
+  const jsResults = await saavnSearchSongs(query, quality, 25, signal);
+  if (signal?.aborted) return [];
+  if (jsResults.length >= 2) {
+    return jsResults;
+  }
 
-      const appleResults: SearchResult[] = items.map((item: any, idx: number) => {
-        const rawArt = item.artworkUrl100 || item.artworkUrl60 || '';
-        const highResArt = rawArt.replace(/\/\d+x\d+bb\./, '/1000x1000bb.');
-        const previewStream = item.previewUrl || RELIABLE_STREAMS[idx % RELIABLE_STREAMS.length];
-
-        return {
-          id: `apple_${item.trackId || idx}`,
-          title: item.trackName || 'Unknown Title',
-          artist: item.artistName || 'Unknown Artist',
-          album: item.collectionName || 'Single',
-          artworkUrl: highResArt || CURATED_TRACKS[idx % CURATED_TRACKS.length].artworkUrl,
-          duration: item.trackTimeMillis ? Math.round(item.trackTimeMillis / 1000) : 210,
-          source: 'apple' as const,
-          isLossless: quality === 'lossless',
-          streamUrl: previewStream,
-          isExplicit: item.trackExplicitness === 'explicit',
-          genre: item.primaryGenreName || 'Pop',
-          year: item.releaseDate ? new Date(item.releaseDate).getFullYear() : 2024,
-        };
-      });
-
-      if (appleResults.length > 0) {
-        return appleResults;
+  // 2. Fallback / Supplement: Embedded InnerTube Music (fast timeout for live sets, remixes, rare tracks)
+  const ytResults = await searchInnerTube(query, signal);
+  if (signal?.aborted) return [];
+  if (jsResults.length > 0 || ytResults.length > 0) {
+    const merged = [...jsResults];
+    const seenTitles = new Set(merged.map((m) => m.title.toLowerCase()));
+    for (const y of ytResults) {
+      if (!seenTitles.has(y.title.toLowerCase())) {
+        merged.push(y);
       }
     }
-  } catch (err) {
-    console.warn('[VEENA Search] Fallback to local catalog:', err);
+    if (merged.length > 0) return rerankSongsStudioFirst(merged, query);
   }
 
-  const localMatches = CURATED_TRACKS.filter(t =>
+  // 3. Offline / Last-resort local catalog match
+  const localMatches = CURATED_TRACKS.filter((t) =>
     t.title.toLowerCase().includes(q) ||
     t.artist.toLowerCase().includes(q) ||
     t.album.toLowerCase().includes(q)
@@ -438,55 +431,23 @@ export async function searchAll(query: string, quality: AudioQuality): Promise<S
   return localMatches.length > 0 ? localMatches : CURATED_TRACKS;
 }
 
-export async function fetchTrendingTracks(): Promise<SearchResult[]> {
+export async function fetchTrendingTracks(quality: AudioQuality = 'high'): Promise<SearchResult[]> {
   try {
-    const res = await fetch('https://itunes.apple.com/us/rss/topsongs/limit=50/json', {
-      signal: getTimeoutSignal(5000),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const entries = data?.feed?.entry ?? [];
-      const trending: SearchResult[] = entries.map((entry: any, idx: number) => {
-        const title = entry?.['im:name']?.label || 'Unknown Track';
-        const artist = entry?.['im:artist']?.label || 'Unknown Artist';
-        const album = entry?.['im:collection']?.['im:name']?.label || title;
-        const images = entry?.['im:image'] ?? [];
-        const rawArt = images[images.length - 1]?.label || '';
-        const highResArt = rawArt.replace(/\/\d+x\d+bb\./, '/1000x1000bb.');
-
-        const links = entry?.link ?? [];
-        let previewUrl = '';
-        if (Array.isArray(links)) {
-          const audioLink = links.find((l: any) => l?.attributes?.type?.includes('audio') || l?.attributes?.href?.includes('.m4a'));
-          previewUrl = audioLink?.attributes?.href || '';
-        } else if (links?.attributes?.href?.includes('.m4a')) {
-          previewUrl = links.attributes.href;
+    const launch = await saavnGetLaunchData(quality);
+    if (launch) {
+      if (launch.trendingSongs.length >= 6) return launch.trendingSongs;
+      const firstPlaylist = launch.charts[0] || launch.playlists[0] || launch.trending[0];
+      if (firstPlaylist) {
+        const details = firstPlaylist.type === 'album'
+          ? await saavnGetAlbumDetails(firstPlaylist.id, quality)
+          : await saavnGetPlaylistDetails(firstPlaylist.id, quality);
+        if (details && details.tracks.length > 0) {
+          return details.tracks;
         }
-
-        const id = entry?.id?.attributes?.['im:id'] || `trending_${idx}`;
-
-        return {
-          id: `apple_${id}`,
-          title,
-          artist,
-          album,
-          artworkUrl: highResArt || CURATED_TRACKS[idx % CURATED_TRACKS.length].artworkUrl,
-          duration: 180,
-          source: 'apple' as const,
-          isLossless: true,
-          streamUrl: previewUrl || RELIABLE_STREAMS[idx % RELIABLE_STREAMS.length],
-          isExplicit: entry?.['im:contentType']?.attributes?.term === 'Explicit',
-          genre: entry?.category?.attributes?.label || 'Pop',
-          year: new Date().getFullYear(),
-        };
-      });
-
-      if (trending.length > 0) {
-        return trending;
       }
     }
   } catch (err) {
-    console.warn('[VEENA] Error fetching real Apple trending songs:', err);
+    console.warn('[VEENA] Live trending fetch failed, falling back to curated:', err);
   }
   return CURATED_TRACKS;
 }
@@ -495,19 +456,333 @@ export async function buildTrack(
   result: SearchResult,
   quality: AudioQuality
 ): Promise<Track> {
-  const streamUrl = result.streamUrl || RELIABLE_STREAMS[0];
+  // Fast non-blocking track construction; missing or YouTube streams resolve lazily when played (never 30s previews)
+  const rawStream = result.streamUrl || '';
+  const cleanStream = rawStream.includes('audio-ssl.itunes.apple.com') ? '' : rawStream;
+
   return {
     id: result.id,
     title: result.title,
     artist: result.artist,
     album: result.album,
     duration: result.duration,
-    artworkUrl: result.artworkUrl,
-    streamUrl,
+    artworkUrl: upgradeArtworkUrl(result.artworkUrl),
+    streamUrl: cleanStream || undefined,
+    has320kbps: result.has320kbps,
+    ytVideoId: result.ytVideoId,
     source: result.source === 'apple' ? 'lossless' : result.source,
     quality,
     isLossless: quality === 'lossless',
   };
+}
+
+export interface ResolvedStreamVariant {
+  streamUrl: string;
+  offlineBlob?: string;
+  source?: Track['source'];
+  isTrueLossless: boolean;
+  formatBadge: string;
+}
+
+/**
+ * Resolve exact bitrate/format variant for a track and quality tier.
+ * When quality === 'lossless', checks local/offline lossless (FLAC/WAV/ALAC) files first,
+ * otherwise fetches max-bitrate 320k studio master stream.
+ */
+export async function resolveTrackQualityVariant(
+  track: { id: string; title: string; artist: string; ytVideoId?: string; streamUrl?: string; source?: Track['source']; formatBadge?: string },
+  quality: AudioQuality = 'lossless'
+): Promise<ResolvedStreamVariant> {
+  const badgeForQuality = (q: AudioQuality, isLosslessFile = false, badgeHint?: string): string => {
+    if (isLosslessFile) return badgeHint || 'LOSSLESS';
+    if (q === 'low') return '96k AAC';
+    if (q === 'medium') return '160k AAC';
+    if (q === 'high') return '320k AAC';
+    return '320k MASTER';
+  };
+
+  // 1. If user already is playing a local lossless file, preserve it directly
+  if (track.source === 'local' && track.streamUrl) {
+    const isLosslessLocal = /flac|wav|alac|aiff/i.test(track.formatBadge || track.streamUrl);
+    return {
+      streamUrl: track.streamUrl,
+      source: 'local',
+      isTrueLossless: isLosslessLocal,
+      formatBadge: track.formatBadge || (isLosslessLocal ? 'LOSSLESS' : 'LOCAL'),
+    };
+  }
+
+  const normalizeCoreTitle = (s: string) =>
+    (s || '')
+      .toLowerCase()
+      .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+      .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+      .trim();
+
+  const isCloseTitleMatch = (reqTitle: string, candTitle: string) => {
+    const a = normalizeCoreTitle(reqTitle);
+    const b = normalizeCoreTitle(candTitle);
+    if (!a || !b) return false;
+    if (a === b || b.includes(a) || a.includes(b)) return true;
+    const wordsA = a.split(' ').filter((w) => w.length > 2);
+    const wordsB = new Set(b.split(' ').filter((w) => w.length > 2));
+    if (wordsA.length === 0) return false;
+    const overlap = wordsA.filter((w) => wordsB.has(w)).length;
+    return overlap / wordsA.length >= 0.6;
+  };
+
+  // 1b. Direct offline IndexedDB Blob hydration by exact track ID (0ms skip when not cached offline)
+  if (!track.id.startsWith('local_') && (await hasOfflineTrackByIdFast(track.id))) {
+    const liveBlobUrl = await getOfflineAudioUrl(track.id);
+    if (liveBlobUrl) {
+      const offlineMeta = await getAllOfflineTracks().catch(() => []);
+      const meta = offlineMeta.find((o) => o.id === track.id);
+      const isLosslessMeta = !!(meta?.isLossless || /flac|wav|alac|aiff/i.test(meta?.formatBadge || ''));
+      return {
+        streamUrl: liveBlobUrl,
+        offlineBlob: liveBlobUrl,
+        source: meta?.source || track.source,
+        isTrueLossless: isLosslessMeta,
+        formatBadge: meta?.formatBadge || (isLosslessMeta ? 'LOSSLESS' : badgeForQuality(quality)),
+      };
+    }
+  }
+
+  // 2. When Lossless is selected, try to locate a matching downloaded/offline lossless file first (0ms skip when empty)
+  if (quality === 'lossless' && (await hasAnyOfflineTrackFast())) {
+    try {
+      const offlineTracks = await getAllOfflineTracks();
+      const normTitle = track.title.toLowerCase().trim();
+      const normArtist = track.artist.split(',')[0].toLowerCase().trim();
+      const match = offlineTracks.find((ot) => {
+        const sameId = ot.id === track.id;
+        const sameMeta =
+          ot.title.toLowerCase().trim() === normTitle &&
+          (!normArtist || ot.artist.toLowerCase().includes(normArtist));
+        const hasBlob = !!(ot.offlineBlob || ot.streamUrl);
+        return (sameId || sameMeta) && hasBlob && (ot.isLossless || /flac|wav|alac|aiff/i.test(ot.formatBadge || ''));
+      });
+      if (match) {
+        const rehydrated = await getOfflineAudioUrl(match.id);
+        const finalOfflineUrl = rehydrated || match.streamUrl || '';
+        if (finalOfflineUrl) {
+          return {
+            streamUrl: finalOfflineUrl,
+            offlineBlob: rehydrated || undefined,
+            source: match.source,
+            isTrueLossless: true,
+            formatBadge: match.formatBadge || 'LOSSLESS',
+          };
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Fast path for existing JioSaavn CDN signed URLs when switching bitrate (96 / 160 / 320 kbps)
+  if (track.streamUrl && track.streamUrl.includes('saavncdn.com') && /_(96|160|320)\.mp4/.test(track.streamUrl)) {
+    const has320 = (track as { has320kbps?: boolean }).has320kbps;
+    const effectiveQuality = (quality === 'high' || quality === 'lossless') && has320 === false ? 'medium' : quality;
+    const suffix = effectiveQuality === 'low' ? '_96.mp4' : effectiveQuality === 'medium' ? '_160.mp4' : '_320.mp4';
+    const nextUrl = track.streamUrl.replace(/_(96|160|320)\.mp4/, suffix);
+    return {
+      streamUrl: nextUrl,
+      isTrueLossless: false,
+      formatBadge: badgeForQuality(effectiveQuality),
+    };
+  }
+
+  // 4. YouTube / InnerTube exact quality tier selection
+  if (track.ytVideoId) {
+    if (!Capacitor.isNativePlatform()) {
+      return {
+        streamUrl: `/api/innertube/stream?id=${encodeURIComponent(track.ytVideoId)}&play=1&quality=${encodeURIComponent(quality)}`,
+        source: 'youtube',
+        isTrueLossless: false,
+        formatBadge: quality === 'low' ? '64k OPUS' : quality === 'medium' ? '128k OPUS' : '256k OPUS',
+      };
+    }
+    const ytUrl = Capacitor.isNativePlatform()
+      ? await resolveNativeInnerTubeStream(track.ytVideoId, quality)
+      : `/api/innertube/stream?id=${encodeURIComponent(track.ytVideoId)}&play=1&quality=${encodeURIComponent(quality)}`;
+    if (ytUrl) {
+      return {
+        streamUrl: ytUrl,
+        source: 'youtube',
+        isTrueLossless: false,
+        formatBadge: quality === 'low' ? '64k OPUS' : quality === 'medium' ? '128k OPUS' : '256k OPUS',
+      };
+    }
+  }
+
+  // 5. Direct JioSaavn song details decryption at exact quality tier
+  if (track.id.startsWith('js_') || (!track.id.startsWith('yt_') && !track.id.startsWith('am_') && !track.id.startsWith('local_'))) {
+    const details = await saavnGetSongDetails(track.id, quality);
+    if (details?.streamUrl && !details.streamUrl.includes('itunes.apple.com')) {
+      const actual320 = details.streamUrl.includes('_320.mp4');
+      const actual160 = details.streamUrl.includes('_160.mp4');
+      const resolvedBadge = actual320
+        ? badgeForQuality(quality)
+        : actual160
+          ? '160k AAC'
+          : '96k AAC';
+      return {
+        streamUrl: details.streamUrl,
+        isTrueLossless: false,
+        formatBadge: resolvedBadge,
+      };
+    }
+  }
+
+  // 6. Search full-length match by title + artist (strict title verification so we never play a different track)
+  const q = `${track.title} ${track.artist.split(',')[0]}`.trim();
+  const jsMatches = await saavnSearchSongs(q, quality, 5);
+  const bestJs = jsMatches.find(
+    (m) => m.streamUrl && !m.streamUrl.includes('itunes.apple.com') && isCloseTitleMatch(track.title, m.title)
+  );
+  if (bestJs?.streamUrl) {
+    return {
+      streamUrl: bestJs.streamUrl,
+      isTrueLossless: false,
+      formatBadge: badgeForQuality(quality),
+    };
+  }
+
+  const ytMatches = await searchInnerTube(q);
+  for (const yt of ytMatches.slice(0, 3)) {
+    if (yt.ytVideoId && isCloseTitleMatch(track.title, yt.title)) {
+      const ytUrl = Capacitor.isNativePlatform()
+        ? await resolveNativeInnerTubeStream(yt.ytVideoId, quality)
+        : `/api/innertube/stream?id=${encodeURIComponent(yt.ytVideoId)}&play=1&quality=${encodeURIComponent(quality)}`;
+      if (ytUrl) {
+        return {
+          streamUrl: ytUrl,
+          source: 'youtube',
+          isTrueLossless: false,
+          formatBadge: quality === 'low' ? '64k OPUS' : quality === 'medium' ? '128k OPUS' : '256k OPUS',
+        };
+      }
+    }
+  }
+
+  return {
+    streamUrl: '',
+    isTrueLossless: false,
+    formatBadge: badgeForQuality(quality),
+  };
+}
+
+/**
+ * Resolve a full-length audio stream URL lazily for any track (JioSaavn -> YouTube InnerTube).
+ * Never returns 30-second iTunes preview clips.
+ */
+export async function resolveFullTrackStream(
+  track: { id: string; title: string; artist: string; ytVideoId?: string; streamUrl?: string; source?: Track['source']; formatBadge?: string },
+  quality: AudioQuality = 'lossless'
+): Promise<string> {
+  const variant = await resolveTrackQualityVariant(track, quality);
+  return variant.streamUrl;
+}
+
+/**
+ * Multi-tier automatic stream recovery when the primary CDN URL 403s, 404s, or stalls:
+ *   1. Downgrade JioSaavn CDN bitrate tier (_320 -> _160 -> _96) skipping failed URLs
+ *   2. Freshly re-decrypt JioSaavn song.getDetails (bypassing stale URL cache)
+ *   3. Search alternate JioSaavn upload matching title + artist
+ *   4. Cross-provider fallback to YouTube Audio (IOS InnerTube on Android / proxy on Web)
+ */
+export async function resolveFallbackStreamForTrack(
+  track: { id: string; title: string; artist: string; ytVideoId?: string; streamUrl?: string; source?: Track['source']; formatBadge?: string },
+  preferredQuality: AudioQuality = 'high',
+  failedUrls: ReadonlySet<string> = new Set()
+): Promise<ResolvedStreamVariant | null> {
+  const isFresh = (url?: string): url is string =>
+    !!url && !failedUrls.has(url) && !url.includes('audio-ssl.itunes.apple.com');
+
+  const normCore = (s: string) =>
+    (s || '')
+      .toLowerCase()
+      .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+      .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+      .trim();
+
+  const matchesTitle = (aTitle: string, bTitle: string) => {
+    const a = normCore(aTitle);
+    const b = normCore(bTitle);
+    if (!a || !b) return false;
+    if (a === b || b.includes(a) || a.includes(b)) return true;
+    const wordsA = a.split(' ').filter((w) => w.length > 2);
+    const wordsB = new Set(b.split(' ').filter((w) => w.length > 2));
+    if (!wordsA.length) return false;
+    return wordsA.filter((w) => wordsB.has(w)).length / wordsA.length >= 0.55;
+  };
+
+  // Step 1: Instant CDN bitrate cascade (_320 -> _160 -> _96) on existing JioSaavn URL
+  const baseUrl = track.streamUrl || '';
+  if (baseUrl.includes('saavncdn.com') && /_(96|160|320)\.mp4/.test(baseUrl)) {
+    const suffixes: Array<{ suffix: string; badge: string }> = [
+      { suffix: '_160.mp4', badge: '160k AAC' },
+      { suffix: '_96.mp4', badge: '96k AAC' },
+      { suffix: '_320.mp4', badge: '320k AAC' },
+    ];
+    for (const tier of suffixes) {
+      const candidate = baseUrl.replace(/_(96|160|320)\.mp4/, tier.suffix);
+      if (isFresh(candidate)) {
+        return { streamUrl: candidate, isTrueLossless: false, formatBadge: tier.badge };
+      }
+    }
+  }
+
+  // Step 2: Re-decrypt fresh signed URL bypassing details cache across quality tiers
+  if (!track.id.startsWith('yt_') && !track.id.startsWith('am_') && !track.id.startsWith('local_')) {
+    const tiers: AudioQuality[] =
+      preferredQuality === 'low' ? ['low', 'medium'] : [preferredQuality, 'medium', 'low'];
+    for (const q of tiers) {
+      const fresh = await saavnGetSongDetails(track.id, q, true);
+      if (isFresh(fresh?.streamUrl)) {
+        const b = fresh!.streamUrl!.includes('_320.mp4')
+          ? '320k AAC'
+          : fresh!.streamUrl!.includes('_160.mp4')
+            ? '160k AAC'
+            : '96k AAC';
+        return { streamUrl: fresh!.streamUrl!, isTrueLossless: false, formatBadge: b };
+      }
+    }
+  }
+
+  // Step 3: Search alternative JioSaavn upload or mirror
+  const cleanTitle = track.title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').trim();
+  const cleanArtist = track.artist.split(',')[0].replace(/feat\..*/i, '').trim();
+  const q = `${cleanTitle} ${cleanArtist}`.trim() || track.title;
+  const altSongs = await saavnSearchSongs(q, 'medium', 6);
+  for (const cand of altSongs) {
+    if (matchesTitle(track.title, cand.title) && isFresh(cand.streamUrl)) {
+      return { streamUrl: cand.streamUrl, isTrueLossless: false, formatBadge: '160k AAC' };
+    }
+  }
+
+  // Step 4: Cross-provider YouTube Audio fallback (IOS InnerTube on native, proxy on Web)
+  if (track.ytVideoId) {
+    const url = Capacitor.isNativePlatform()
+      ? await resolveNativeInnerTubeStream(track.ytVideoId, preferredQuality)
+      : `/api/innertube/stream?id=${encodeURIComponent(track.ytVideoId)}&play=1&quality=${encodeURIComponent(preferredQuality)}`;
+    if (isFresh(url)) {
+      return { streamUrl: url, source: 'youtube', isTrueLossless: false, formatBadge: '128k M4A' };
+    }
+  }
+
+  const ytHits = await searchInnerTube(q);
+  for (const yt of ytHits.slice(0, 3)) {
+    if (!yt.ytVideoId) continue;
+    if (!matchesTitle(track.title, yt.title)) continue;
+    const url = Capacitor.isNativePlatform()
+      ? await resolveNativeInnerTubeStream(yt.ytVideoId, preferredQuality)
+      : `/api/innertube/stream?id=${encodeURIComponent(yt.ytVideoId)}&play=1&quality=${encodeURIComponent(preferredQuality)}`;
+    if (isFresh(url)) {
+      return { streamUrl: url, source: 'youtube', isTrueLossless: false, formatBadge: '128k M4A' };
+    }
+  }
+
+  return null;
 }
 
 // Synced lyrics generator with real LRCLib integration
@@ -523,38 +798,44 @@ export async function fetchLyrics(
     const res = await fetch(`https://lrclib.net/api/get?${params}`, { signal: getTimeoutSignal(3500) });
     if (res.ok) {
       const json = await res.json();
-      const lrc: string = json.syncedLyrics || json.plainLyrics || '';
-      if (lrc) {
-        return parseLrc(lrc);
+      if (json.syncedLyrics) {
+        const parsed = parseLrc(json.syncedLyrics);
+        if (parsed.length > 0) return parsed;
+      }
+      if (json.plainLyrics) {
+        const lines = String(json.plainLyrics)
+          .split('\n')
+          .map((t: string) => t.trim())
+          .filter(Boolean);
+        if (lines.length > 0) {
+          const span = Math.max(lines.length * 4, duration || 180);
+          const step = span / lines.length;
+          return lines.map((text: string, idx: number) => ({
+            time: Math.round(idx * step * 10) / 10,
+            text,
+          }));
+        }
       }
     }
   } catch (_) {}
 
-  // Apple Music-styled dynamic rhythmic lyrics fallback
-  return [
-    { time: 2, text: `♪ ${title} — Apple Digital Master ♪` },
-    { time: 10, text: `Performed by ${artist}` },
-    { time: 24, text: 'Hear every pristine transient in lossless spatial audio' },
-    { time: 42, text: 'Immersive soundstage expanding into the room' },
-    { time: 65, text: '♪ High-Resolution Lossless · 24-bit / 192 kHz ALAC ♪' },
-    { time: 90, text: 'Crystal clear vocals, punchy analog low-end' },
-    { time: 120, text: 'Dynamic range mastered to the highest studio standard' },
-    { time: 160, text: '♪ Spatial Audio with Dolby Atmos ♪' },
-    { time: 200, text: 'Pure acoustic perfection' },
-  ];
+  return [];
 }
 
 function parseLrc(lrc: string): LyricLine[] {
   const lines: LyricLine[] = [];
-  for (const line of lrc.split('\n')) {
-    const m = line.match(/^\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)$/);
-    if (m) {
-      const time = parseInt(m[1]) * 60 + parseInt(m[2]) + parseInt(m[3]) / 100;
-      const text = m[4].trim();
-      if (text) lines.push({ time, text });
+  for (const rawLine of lrc.split('\n')) {
+    const tagRegex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+    const text = rawLine.replace(tagRegex, '').trim();
+    if (!text) continue;
+    let m: RegExpExecArray | null;
+    while ((m = tagRegex.exec(rawLine)) !== null) {
+      const frac = m[3] ? Number(`0.${m[3]}`) : 0;
+      const time = parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + frac;
+      lines.push({ time, text });
     }
   }
-  return lines;
+  return lines.sort((a, b) => a.time - b.time);
 }
 
 // ---- Live Radio Station Streams (Free 24/7 Internet Radio) ----------------
@@ -574,7 +855,7 @@ export const LIVE_RADIO_STATIONS: RadioStation[] = [
     id: 'soma_groovesalad',
     name: 'Veena Chillout Lounge · Groove Salad',
     description: 'A nicely chilled plate of ambient beats, downtempo & electronic grooves.',
-    artworkUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=1200&h=1200&fit=crop&q=92',
     streamUrl: 'https://ice2.somafm.com/groovesalad-128-mp3',
     genre: 'Ambient / Chillout',
     isLive: true,
@@ -584,7 +865,7 @@ export const LIVE_RADIO_STATIONS: RadioStation[] = [
     id: 'soma_defcon',
     name: 'Veena Live · Midnight Broadcast',
     description: 'Music for hacking, coding, and nocturnal electronic exploration.',
-    artworkUrl: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1200&h=1200&fit=crop&q=92',
     streamUrl: 'https://ice2.somafm.com/defcon-128-mp3',
     genre: 'Electronic / Synthwave',
     isLive: true,
@@ -594,7 +875,7 @@ export const LIVE_RADIO_STATIONS: RadioStation[] = [
     id: 'soma_indiepop',
     name: 'Veena Top Hits · Indie Pop',
     description: 'New and classic favorite indie pop tracks with guitars and punchy hooks.',
-    artworkUrl: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=1200&h=1200&fit=crop&q=92',
     streamUrl: 'https://ice2.somafm.com/indiepop-128-mp3',
     genre: 'Indie Pop / Rock',
     isLive: true,
@@ -604,7 +885,7 @@ export const LIVE_RADIO_STATIONS: RadioStation[] = [
     id: 'soma_secretagent',
     name: 'Secret Agent 007 Lounge',
     description: 'The soundtrack for your stylish, mysterious double life.',
-    artworkUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=1200&h=1200&fit=crop&q=92',
     streamUrl: 'https://ice2.somafm.com/secretagent-128-mp3',
     genre: 'Spy / Cinematic',
     isLive: true,
@@ -614,7 +895,7 @@ export const LIVE_RADIO_STATIONS: RadioStation[] = [
     id: 'soma_lush',
     name: 'Veena Vocal · Lush',
     description: 'Sensuous, mellow vocals with an ambient electronic influence.',
-    artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200&h=1200&fit=crop&q=92',
     streamUrl: 'https://ice2.somafm.com/lush-128-mp3',
     genre: 'Vocal / Chill',
     isLive: true,
@@ -624,7 +905,7 @@ export const LIVE_RADIO_STATIONS: RadioStation[] = [
     id: 'soma_dronezone',
     name: 'Deep Space Drone Zone',
     description: 'Atmospheric ambient space music and cosmic texture soundscapes.',
-    artworkUrl: 'https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=800&h=800&fit=crop&q=90',
+    artworkUrl: 'https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=1200&h=1200&fit=crop&q=92',
     streamUrl: 'https://ice2.somafm.com/dronezone-128-mp3',
     genre: 'Ambient / Space',
     isLive: true,
@@ -662,37 +943,232 @@ export async function fetchRadioStations(): Promise<RadioStation[]> {
   return LIVE_RADIO_STATIONS;
 }
 
-// ---- InnerTube proxy integration (embedded in main VEENA server on port 8765) ----
-function getInnerTubeBaseUrl(): string {
-  if (typeof window !== 'undefined' && window.location?.hostname && window.location.hostname !== 'localhost') {
-    return `http://${window.location.hostname}:8765`;
+// =========================================================
+// Unified Search Suggestions, Artist Essentials & InnerTube Fallback
+// Zero extra server required on Android (CapacitorHttp) & built-in on Web
+// =========================================================
+
+export {
+  saavnSearchAlbums,
+  saavnSearchPlaylists,
+  saavnSearchArtists,
+  saavnTopSearches,
+  saavnGetSongDetails,
+  saavnGetAlbumDetails,
+  saavnGetPlaylistDetails,
+  saavnGetArtistDetails,
+  saavnGetRecommendations,
+  saavnGetLaunchData,
+  saavnRichAutocomplete,
+};
+
+export async function fetchRichSuggestions(query: string, signal?: AbortSignal): Promise<RichSuggestion[]> {
+  const cleanQ = query.trim();
+  if (!cleanQ) return [];
+
+  const richHits = await saavnRichAutocomplete(cleanQ, signal);
+  if (signal?.aborted) return [];
+  if (richHits.length >= 3) {
+    return richHits.slice(0, 8);
   }
-  return 'http://localhost:8765';
+
+  let ytText: string[] = [];
+  try {
+    const target = Capacitor.isNativePlatform()
+      ? `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(cleanQ)}`
+      : `/api/suggest?q=${encodeURIComponent(cleanQ)}`;
+    const res = await fetch(target, { signal: getTimeoutSignal(1300, signal) });
+    if (res.ok) {
+      const arr = await res.json();
+      ytText = Array.isArray(arr?.[1]) ? arr[1].slice(0, 4) : [];
+    }
+  } catch {}
+  const out: RichSuggestion[] = [...richHits];
+  const seenTitles = new Set(out.map((x) => x.title.toLowerCase()));
+
+  for (const text of ytText) {
+    const cleanText = String(text || '').trim();
+    if (!cleanText || seenTitles.has(cleanText.toLowerCase())) continue;
+    seenTitles.add(cleanText.toLowerCase());
+    out.push({
+      id: `q_${cleanText.toLowerCase()}`,
+      type: 'query',
+      title: cleanText,
+      subtitle: 'Search query',
+    });
+  }
+  return out.slice(0, 8);
 }
 
-export async function searchInnerTube(query: string): Promise<SearchResult[]> {
+export async function fetchSearchSuggestions(query: string): Promise<string[]> {
+  if (!query.trim()) return [];
+  const suggestPromise = (async (): Promise<string[]> => {
+    try {
+      const target = Capacitor.isNativePlatform()
+        ? `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(query)}`
+        : `/api/suggest?q=${encodeURIComponent(query)}`;
+      const res = await fetch(target, { signal: getTimeoutSignal(2500) });
+      if (!res.ok) return [];
+      const arr = await res.json();
+      return Array.isArray(arr?.[1]) ? arr[1].slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const [saavnSug, ytSug] = await Promise.all([saavnAutocomplete(query), suggestPromise]);
+  const merged = new Set<string>();
+  for (const s of saavnSug) merged.add(s);
+  for (const y of ytSug) merged.add(y);
+  return Array.from(merged).slice(0, 8);
+}
+
+export async function buildArtistMixTracks(artistId: string, quality: AudioQuality = 'high'): Promise<SearchResult[]> {
+  const details = await saavnGetArtistDetails(artistId, quality);
+  if (!details || details.tracks.length === 0) return [];
+  const seedTrack = details.tracks[0];
+  const reco = seedTrack?.id ? await saavnGetRecommendations(seedTrack.id, quality) : [];
+  const combined = [...details.tracks];
+  const seen = new Set(combined.map((t) => t.id));
+  for (const r of reco) {
+    if (!seen.has(r.id)) {
+      seen.add(r.id);
+      combined.push(r);
+    }
+  }
+  return combined.slice(0, 30);
+}
+
+export async function resolveNativeInnerTubeStream(
+  videoId: string,
+  quality: AudioQuality = 'lossless'
+): Promise<string> {
   try {
-    const res = await fetch(`${getInnerTubeBaseUrl()}/api/innertube/search?q=${encodeURIComponent(query)}`);
+    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      },
+      body: JSON.stringify({
+        videoId,
+        context: {
+          client: {
+            clientName: 'IOS',
+            clientVersion: '20.10.4',
+            deviceModel: 'iPhone16,2',
+            hl: 'en',
+            gl: 'IN',
+          },
+        },
+      }),
+      signal: getTimeoutSignal(4500),
+    });
+    if (!res.ok) return '';
+    const json = await res.json();
+    const formats = [
+      ...(json?.streamingData?.adaptiveFormats || []),
+      ...(json?.streamingData?.formats || []),
+    ].filter((f: any) => (f.mimeType || '').includes('audio') && f.url);
+    if (!formats.length) {
+      const fallbackCombined = (json?.streamingData?.formats || []).find((f: any) => f?.url);
+      return fallbackCombined?.url || '';
+    }
+
+    formats.sort((a: any, b: any) => (a.bitrate || 0) - (b.bitrate || 0));
+    if (quality === 'low') {
+      return formats[0]?.url || '';
+    }
+    if (quality === 'medium') {
+      const mid = formats.find((f: any) => (f.bitrate || 0) >= 110000) || formats[Math.floor(formats.length / 2)];
+      return mid?.url || formats[formats.length - 1]?.url || '';
+    }
+    return formats[formats.length - 1]?.url || '';
+  } catch {
+    return '';
+  }
+}
+
+function parseInnerTubeDuration(text?: string): number {
+  if (!text) return 0;
+  const parts = text.split(':').map(Number);
+  if (parts.some(isNaN)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+export async function searchInnerTube(query: string, signal?: AbortSignal): Promise<SearchResult[]> {
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        },
+        body: JSON.stringify({
+          query: `${query} song`,
+          params: 'EgWKAQIIAWoMEAMQBBAJEAoQBRAV',
+          context: {
+            client: { clientName: 'WEB', clientVersion: '2.20241101.00.00', hl: 'en', gl: 'IN' },
+          },
+        }),
+        signal: getTimeoutSignal(2800, signal),
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      const contents =
+        data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents?.[0]
+          ?.itemSectionRenderer?.contents || [];
+      const out: SearchResult[] = [];
+      for (const entry of contents) {
+        const vr = entry?.videoRenderer;
+        if (!vr?.videoId) continue;
+        const thumbs = vr.thumbnail?.thumbnails || [];
+        const rawArt = thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${vr.videoId}/sddefault.jpg`;
+        out.push({
+          id: `yt_${vr.videoId}`,
+          title: vr.title?.runs?.[0]?.text || 'Unknown Track',
+          artist: vr.ownerText?.runs?.[0]?.text || 'YouTube Audio',
+          album: 'YouTube Music',
+          artworkUrl: upgradeArtworkUrl(rawArt),
+          duration: parseInnerTubeDuration(vr.lengthText?.simpleText) || 210,
+          source: 'youtube',
+          ytVideoId: vr.videoId,
+        });
+        if (out.length >= 15) break;
+      }
+      return out;
+    }
+
+    const res = await fetch(`/api/innertube/search?q=${encodeURIComponent(query)}`, {
+      signal: getTimeoutSignal(5000, signal),
+    });
+    if (!res.ok) return [];
     const data = await res.json();
     const items = data?.results ?? [];
-    return items.map((v: any, i: number) => {
-      const videoId = v?.id || `yt_${i}`;
-      const title = (typeof v?.title === 'string' ? v.title : v?.title?.text) || 'Unknown';
-      const artist = v?.author?.name || v?.author?.text || 'Unknown';
-      const art = v?.thumbnails?.[0]?.url || '';
-      const dur = v?.duration?.seconds || 0;
-      return {
-        id: `yt_${videoId}`,
-        title,
-        artist,
-        album: '',
-        artworkUrl: art,
-        duration: dur,
-        source: 'youtube' as const,
-        streamUrl: `${getInnerTubeBaseUrl()}/api/innertube/stream?id=${videoId}`,
-        ytVideoId: videoId,
-      };
-    });
+    return items
+      .filter((v: any) => Boolean(v?.video_id || v?.id))
+      .slice(0, 15)
+      .map((v: any, i: number) => {
+        const videoId = v?.video_id || v?.id || `yt_${i}`;
+        const title = (typeof v?.title === 'string' ? v.title : v?.title?.text) || 'Unknown';
+        const artist = v?.author?.name || v?.author?.text || 'YouTube Audio';
+        const art = upgradeArtworkUrl(v?.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${videoId}/sddefault.jpg`);
+        const dur = v?.duration?.seconds || parseInnerTubeDuration(v?.length_text?.text || v?.length_text?.simpleText) || 210;
+        return {
+          id: `yt_${videoId}`,
+          title,
+          artist,
+          album: 'YouTube Music',
+          artworkUrl: art,
+          duration: dur,
+          source: 'youtube' as const,
+          streamUrl: `/api/innertube/stream?id=${videoId}&play=1`,
+          ytVideoId: videoId,
+        };
+      });
   } catch {
     return [];
   }

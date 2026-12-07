@@ -15,6 +15,7 @@ import android.util.Size;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.FileInputStream;
@@ -30,17 +31,26 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -60,6 +70,7 @@ public class PartyServer {
     private DatagramSocket udpSocket;
     private volatile boolean udpRunning = false;
     private ExecutorService threadPool;
+    private ScheduledExecutorService barrierScheduler;
     private volatile boolean running = false;
 
     public interface DiscoveryCallback {
@@ -110,6 +121,50 @@ public class PartyServer {
             }
         }
 
+        public synchronized void sendWsPong(byte[] payload) {
+            if (closed || socket.isClosed()) return;
+            try {
+                int len = payload != null ? Math.min(payload.length, 125) : 0;
+                byte[] frame = new byte[2 + len];
+                frame[0] = (byte) 0x8A; // FIN + opcode 0xA (Pong)
+                frame[1] = (byte) len;
+                if (len > 0) {
+                    System.arraycopy(payload, 0, frame, 2, len);
+                }
+                out.write(frame);
+                out.flush();
+            } catch (Exception e) {
+                close();
+            }
+        }
+
+        public synchronized void sendWsPing() {
+            if (closed || socket.isClosed()) return;
+            try {
+                out.write(new byte[]{(byte) 0x89, 0x00});
+                out.flush();
+            } catch (Exception e) {
+                close();
+            }
+        }
+
+        public synchronized void sendWsClose(int statusCode) {
+            if (closed || socket.isClosed()) return;
+            try {
+                byte[] frame = new byte[]{
+                        (byte) 0x88,
+                        0x02,
+                        (byte) ((statusCode >> 8) & 0xFF),
+                        (byte) (statusCode & 0xFF)
+                };
+                out.write(frame);
+                out.flush();
+            } catch (Exception ignored) {
+            } finally {
+                close();
+            }
+        }
+
         public void close() {
             closed = true;
             try {
@@ -118,9 +173,27 @@ public class PartyServer {
         }
     }
 
+    public static class BarrierState {
+        public final String id;
+        public final JSONObject track;
+        public final int queueIndex;
+        public final double position;
+        public final Set<String> readyPeers = new HashSet<>();
+        public long maxLeadMs = 140L;
+        public ScheduledFuture<?> timeoutFuture;
+
+        public BarrierState(String id, JSONObject track, int queueIndex, double position) {
+            this.id = id;
+            this.track = track;
+            this.queueIndex = queueIndex;
+            this.position = position;
+        }
+    }
+
     public static class Room {
+        public final Object lock = new Object();
         public final String code;
-        public Peer host;
+        public volatile Peer host;
         public final Map<String, Peer> peers = new ConcurrentHashMap<>();
         public volatile String currentPlaybackMsg = null;
         public volatile boolean djDemocracy = false;
@@ -131,13 +204,15 @@ public class PartyServer {
         public volatile double position = 0;
         public volatile long anchorServerTime = 0;
         public volatile long lastActionTime = 0;
+        public BarrierState activeBarrier = null;
 
         public Room(String code) {
             this.code = code;
         }
 
         public void broadcast(String text, Peer exclude) {
-            for (Peer p : peers.values()) {
+            List<Peer> snapshot = new ArrayList<>(peers.values());
+            for (Peer p : snapshot) {
                 if (p != exclude && !p.closed) {
                     p.sendWsText(text);
                 }
@@ -165,7 +240,17 @@ public class PartyServer {
             serverSocket.setReuseAddress(true);
             serverSocket.bind(new java.net.InetSocketAddress("0.0.0.0", port), 50);
             if (threadPool == null || threadPool.isShutdown()) {
-                threadPool = Executors.newCachedThreadPool();
+                threadPool = new ThreadPoolExecutor(
+                        8,
+                        96,
+                        60L,
+                        TimeUnit.SECONDS,
+                        new SynchronousQueue<>(),
+                        new ThreadPoolExecutor.AbortPolicy()
+                );
+            }
+            if (barrierScheduler == null || barrierScheduler.isShutdown()) {
+                barrierScheduler = Executors.newScheduledThreadPool(2);
             }
             running = true;
 
@@ -207,7 +292,14 @@ public class PartyServer {
                     }
                 }
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+        } finally {
+            udpRunning = false;
+            if (udpSocket != null) {
+                try { udpSocket.close(); } catch (Exception ignored) {}
+                udpSocket = null;
+            }
+        }
     }
 
     public synchronized void stop() {
@@ -226,11 +318,21 @@ public class PartyServer {
             serverSocket = null;
         }
         for (Room r : rooms.values()) {
+            synchronized (r.lock) {
+                if (r.activeBarrier != null && r.activeBarrier.timeoutFuture != null) {
+                    r.activeBarrier.timeoutFuture.cancel(false);
+                    r.activeBarrier = null;
+                }
+            }
             for (Peer p : r.peers.values()) {
                 p.close();
             }
         }
         rooms.clear();
+        if (barrierScheduler != null) {
+            barrierScheduler.shutdownNow();
+            barrierScheduler = null;
+        }
         if (threadPool != null) {
             threadPool.shutdownNow();
             threadPool = null;
@@ -245,10 +347,16 @@ public class PartyServer {
     private void acceptLoop() {
         while (running && serverSocket != null && !serverSocket.isClosed()) {
             try {
-                Socket client = serverSocket.accept();
+                final Socket client = serverSocket.accept();
                 client.setTcpNoDelay(true);
                 if (threadPool != null && !threadPool.isShutdown()) {
-                    threadPool.execute(() -> handleConnection(client));
+                    try {
+                        threadPool.execute(() -> handleConnection(client));
+                    } catch (Exception rejected) {
+                        try { client.close(); } catch (Exception ignored) {}
+                    }
+                } else {
+                    try { client.close(); } catch (Exception ignored) {}
                 }
             } catch (Exception e) {
                 if (!running) break;
@@ -259,7 +367,8 @@ public class PartyServer {
 
     private void handleConnection(Socket client) {
         try {
-            InputStream in = client.getInputStream();
+            client.setSoTimeout(10000);
+            InputStream in = new BufferedInputStream(client.getInputStream(), 8192);
             OutputStream out = client.getOutputStream();
 
             // Read raw HTTP headers until \r\n\r\n
@@ -267,6 +376,7 @@ public class PartyServer {
             int b;
             int match = 0;
             byte[] endPattern = new byte[]{'\r', '\n', '\r', '\n'};
+            boolean headerTooLarge = false;
 
             while ((b = in.read()) != -1) {
                 headerBuf.write(b);
@@ -276,7 +386,18 @@ public class PartyServer {
                 } else {
                     match = (b == endPattern[0]) ? 1 : 0;
                 }
-                if (headerBuf.size() > 16384) break; // Limit header size
+                if (headerBuf.size() > 16384) {
+                    headerTooLarge = true;
+                    break;
+                }
+            }
+
+            if (headerTooLarge) {
+                String resp = "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n";
+                out.write(resp.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                client.close();
+                return;
             }
 
             if (headerBuf.size() == 0) {
@@ -293,8 +414,15 @@ public class PartyServer {
 
             String requestLine = lines[0];
             String[] reqParts = requestLine.split(" ");
-            String method = reqParts.length > 0 ? reqParts[0] : "GET";
-            String path = reqParts.length > 1 ? reqParts[1] : "/";
+            if (reqParts.length < 2) {
+                String resp = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
+                out.write(resp.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                client.close();
+                return;
+            }
+            String method = reqParts[0];
+            String path = reqParts[1];
 
             // Parse headers
             Map<String, String> headers = new ConcurrentHashMap<>();
@@ -311,6 +439,7 @@ public class PartyServer {
             String wsKey = headers.get("sec-websocket-key");
 
             if ("websocket".equalsIgnoreCase(upgrade) && wsKey != null && !wsKey.isEmpty()) {
+                client.setSoTimeout(30000);
                 handleWebSocket(client, in, out, wsKey);
             } else {
                 handleHttpRequest(method, path, headers, out);
@@ -339,6 +468,26 @@ public class PartyServer {
 
         if (url.startsWith("/local-art")) {
             handleLocalArt(url, out);
+            return;
+        }
+
+        if (url.startsWith("/api/saavn")) {
+            String qs = "";
+            int qIdx = url.indexOf('?');
+            if (qIdx != -1) qs = url.substring(qIdx);
+            String langHeader = headers.get("x-saavn-lang");
+            String cookieVal = (langHeader != null && !langHeader.isEmpty())
+                    ? "L=" + langHeader
+                    : "L=english%2Chindi%2Cpunjabi";
+            proxyRemoteGet("https://www.jiosaavn.com/api.php" + qs, "https://www.jiosaavn.com/", cookieVal, out);
+            return;
+        }
+
+        if (url.startsWith("/api/suggest")) {
+            String qParam = getQueryParam(url, "q");
+            String target = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q="
+                    + java.net.URLEncoder.encode(qParam != null ? qParam : "", "UTF-8");
+            proxyRemoteGet(target, "https://www.youtube.com/", null, out);
             return;
         }
 
@@ -397,11 +546,18 @@ public class PartyServer {
             return;
         }
 
-        // Clean query string
+        // Clean query string & prevent asset path traversal
         String path = url;
         int q = path.indexOf('?');
         if (q != -1) {
             path = path.substring(0, q);
+        }
+        try {
+            path = URLDecoder.decode(path, "UTF-8");
+        } catch (Exception ignored) {}
+        if (path.indexOf('\0') != -1 || path.contains("\\") || path.contains("..")) {
+            send404(out);
+            return;
         }
         if (path.isEmpty() || path.equals("/")) {
             path = "/index.html";
@@ -468,10 +624,129 @@ public class PartyServer {
         return "application/octet-stream";
     }
 
+    private void proxyRemoteGet(String targetUrl, String referer, String cookie, OutputStream out) throws IOException {
+        HttpURLConnection conn = null;
+        boolean headersSent = false;
+        try {
+            URL u = new URL(targetUrl);
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8000);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+            conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+            if (referer != null) conn.setRequestProperty("Referer", referer);
+            if (cookie != null) conn.setRequestProperty("Cookie", cookie);
+
+            int status = conn.getResponseCode();
+            InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            if (is != null) {
+                try (InputStream src = is) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    int total = 0;
+                    final int maxProxyBytes = 4 * 1024 * 1024;
+                    while ((n = src.read(buf)) != -1) {
+                        total += n;
+                        if (total > maxProxyBytes) break;
+                        baos.write(buf, 0, n);
+                    }
+                }
+            }
+            byte[] body = baos.toByteArray();
+            String cacheHeader = (status >= 200 && status < 300)
+                    ? "Cache-Control: public, max-age=120\r\n"
+                    : "Cache-Control: no-store\r\n";
+            String statusText = status >= 400 ? "Upstream Error" : "OK";
+            String resp = "HTTP/1.1 " + status + " " + statusText + "\r\n" +
+                          "Content-Type: application/json; charset=utf-8\r\n" +
+                          "Access-Control-Allow-Origin: *\r\n" +
+                          cacheHeader +
+                          "Content-Length: " + body.length + "\r\n" +
+                          "Connection: close\r\n\r\n";
+            out.write(resp.getBytes(StandardCharsets.UTF_8));
+            headersSent = true;
+            out.write(body);
+            out.flush();
+        } catch (Exception e) {
+            if (!headersSent) {
+                byte[] err = "{\"error\":\"proxy_failed\"}".getBytes(StandardCharsets.UTF_8);
+                String resp = "HTTP/1.1 502 Bad Gateway\r\n" +
+                              "Content-Type: application/json\r\n" +
+                              "Access-Control-Allow-Origin: *\r\n" +
+                              "Content-Length: " + err.length + "\r\n" +
+                              "Connection: close\r\n\r\n";
+                out.write(resp.getBytes(StandardCharsets.UTF_8));
+                out.write(err);
+                out.flush();
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void releaseBarrier(Room room, String barrierId) {
+        if (room == null) return;
+        JSONObject payload = null;
+        synchronized (room.lock) {
+            if (room.activeBarrier == null || (barrierId != null && !barrierId.equals(room.activeBarrier.id))) {
+                return;
+            }
+            BarrierState b = room.activeBarrier;
+            room.activeBarrier = null;
+            if (b.timeoutFuture != null) {
+                b.timeoutFuture.cancel(false);
+                b.timeoutFuture = null;
+            }
+            long now = System.currentTimeMillis();
+            long leadMs = Math.min(450L, Math.max(140L, b.maxLeadMs));
+            long scheduledAt = now + leadMs;
+
+            room.isPlaying = true;
+            room.position = b.position;
+            room.anchorServerTime = scheduledAt;
+            room.lastActionTime = now;
+
+            try {
+                payload = new JSONObject();
+                payload.put("type", "sync_play");
+                payload.put("barrierId", b.id);
+                payload.put("track", b.track);
+                payload.put("queueIndex", b.queueIndex);
+                payload.put("position", b.position);
+                payload.put("scheduledAt", scheduledAt);
+                payload.put("serverTime", now);
+            } catch (Exception ignored) {
+                payload = null;
+            }
+        }
+        if (payload != null) {
+            room.broadcast(payload.toString(), null);
+        }
+    }
+
+    private void maybeReleaseBarrier(Room room) {
+        String idToRelease = null;
+        synchronized (room.lock) {
+            BarrierState b = room.activeBarrier;
+            if (b == null) return;
+            for (Peer p : room.peers.values()) {
+                if (!p.closed && !b.readyPeers.contains(p.id)) {
+                    return;
+                }
+            }
+            idToRelease = b.id;
+        }
+        releaseBarrier(room, idToRelease);
+    }
+
     private void handleWebSocket(Socket client, InputStream in, OutputStream out, String wsKey) {
         Peer peer = null;
         Room currentRoom = null;
         try {
+            client.setKeepAlive(true);
+            client.setTcpNoDelay(true);
             // Handshake
             String acceptKey = Base64.encodeToString(
                     MessageDigest.getInstance("SHA-1").digest((wsKey + WS_MAGIC_GUID).getBytes(StandardCharsets.UTF_8)),
@@ -487,17 +762,40 @@ public class PartyServer {
             String peerId = UUID.randomUUID().toString().substring(0, 8);
             peer = new Peer(peerId, client, out);
 
+            // RFC 6455 fragmented message reassembly buffer
+            ByteArrayOutputStream fragmentBuf = null;
+            int fragmentOpcode = 0;
+            boolean awaitingPong = false;
+
             // Frame reading loop
             while (running && !peer.closed && !client.isClosed()) {
-                int b0 = in.read();
+                int b0;
+                try {
+                    b0 = in.read();
+                } catch (SocketTimeoutException timeoutEx) {
+                    if (!awaitingPong) {
+                        awaitingPong = true;
+                        peer.sendWsPing();
+                        continue;
+                    }
+                    Log.w(TAG, "Closing stale half-open peer " + peer.id);
+                    break;
+                }
                 if (b0 == -1) break;
+                awaitingPong = false;
 
+                boolean fin = (b0 & 0x80) != 0;
                 int opcode = b0 & 0x0F;
 
                 int b1 = in.read();
                 if (b1 == -1) break;
                 boolean masked = (b1 & 0x80) != 0;
                 long len = b1 & 0x7F;
+
+                if (!masked) {
+                    peer.sendWsClose(1002);
+                    break;
+                }
 
                 if (len == 126) {
                     int h = in.read();
@@ -513,32 +811,85 @@ public class PartyServer {
                     }
                 }
 
-                byte[] mask = new byte[4];
-                if (masked) {
-                    readFully(in, mask);
+                // Control frames MUST NOT be fragmented and payload MUST be <= 125 bytes per RFC 6455
+                if (opcode >= 0x8 && (!fin || len < 0 || len > 125)) {
+                    peer.sendWsClose(1002);
+                    break;
                 }
+
+                if (len < 0 || len > 16L * 1024L * 1024L) {
+                    Log.w(TAG, "Rejecting oversized WS frame: " + len);
+                    peer.sendWsClose(1009);
+                    break;
+                }
+
+                byte[] mask = new byte[4];
+                readFully(in, mask);
 
                 byte[] payload = new byte[(int) len];
                 readFully(in, payload);
 
-                if (masked) {
-                    for (int i = 0; i < payload.length; i++) {
-                        payload[i] ^= mask[i % 4];
-                    }
+                for (int i = 0; i < payload.length; i++) {
+                    payload[i] ^= mask[i % 4];
                 }
 
                 if (opcode == 0x8) {
-                    // Close frame
+                    // Close frame -> echo RFC 6455 close response cleanly
+                    peer.sendWsClose(1000);
                     break;
                 } else if (opcode == 0x9) {
-                    // Ping -> reply Pong
-                    synchronized (peer) {
-                        out.write(new byte[]{(byte) 0x8A, 0x00});
-                        out.flush();
+                    // Ping -> echo payload in Pong
+                    peer.sendWsPong(payload);
+                } else if (opcode == 0xA) {
+                    // Pong -> keepalive ack
+                    continue;
+                } else if (opcode == 0x2) {
+                    // Binary frames unsupported -> reject without buffering
+                    peer.sendWsClose(1003);
+                    break;
+                } else if (opcode == 0x0 || opcode == 0x1) {
+                    byte[] completePayload = null;
+                    int effectiveOpcode = opcode;
+
+                    if (opcode == 0x0) {
+                        if (fragmentBuf == null) {
+                            peer.sendWsClose(1002);
+                            break;
+                        }
+                        if ((long) fragmentBuf.size() + payload.length > 16L * 1024L * 1024L) {
+                            fragmentBuf = null;
+                            peer.sendWsClose(1009);
+                            break;
+                        }
+                        fragmentBuf.write(payload);
+                        if (!fin) continue;
+                        completePayload = fragmentBuf.toByteArray();
+                        effectiveOpcode = fragmentOpcode;
+                        fragmentBuf = null;
+                        fragmentOpcode = 0;
+                    } else if (!fin) {
+                        if (fragmentBuf != null) {
+                            peer.sendWsClose(1002);
+                            break;
+                        }
+                        fragmentBuf = new ByteArrayOutputStream();
+                        fragmentBuf.write(payload);
+                        fragmentOpcode = opcode;
+                        continue;
+                    } else {
+                        if (fragmentBuf != null) {
+                            peer.sendWsClose(1002);
+                            break;
+                        }
+                        completePayload = payload;
                     }
-                } else if (opcode == 0x1) {
+
+                    if (effectiveOpcode != 0x1 || completePayload == null) {
+                        continue;
+                    }
+
                     // Text frame
-                    String msgText = new String(payload, StandardCharsets.UTF_8);
+                    String msgText = new String(completePayload, StandardCharsets.UTF_8);
                     try {
                         JSONObject msg = new JSONObject(msgText);
                         String type = msg.optString("type", "");
@@ -547,6 +898,16 @@ public class PartyServer {
                             String code = msg.optString("code", "").trim();
                             String role = msg.optString("role", "guest");
                             String name = msg.optString("name", "Listener");
+
+                            // Remove peer from any prior room if re-joining on same WebSocket
+                            if (currentRoom != null && !code.equals(currentRoom.code)) {
+                                synchronized (currentRoom.lock) {
+                                    currentRoom.peers.remove(peer.id);
+                                    if (currentRoom.host == peer) {
+                                        currentRoom.host = null;
+                                    }
+                                }
+                            }
 
                             peer.name = name;
                             peer.isHost = "host".equalsIgnoreCase(role);
@@ -566,65 +927,84 @@ public class PartyServer {
                             } else {
                                 if (currentRoom == null) {
                                     currentRoom = new Room(code);
-                                    rooms.put(code, currentRoom);
+                                    Room existing = rooms.putIfAbsent(code, currentRoom);
+                                    if (existing != null) currentRoom = existing;
                                 }
-                                currentRoom.host = peer;
-                                JSONArray q = msg.optJSONArray("queue");
-                                if (q != null && q.length() > 0) {
-                                    currentRoom.queue = q;
-                                    currentRoom.currentTrackIndex = msg.optInt("currentTrackIndex", 0);
-                                    if (currentRoom.currentTrackIndex < currentRoom.queue.length()) {
-                                        currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
+                                synchronized (currentRoom.lock) {
+                                    boolean preservingExisting = currentRoom.peers.size() > 0 && currentRoom.queue != null && currentRoom.queue.length() > 0;
+                                    if (currentRoom.host != null && currentRoom.host != peer) {
+                                        currentRoom.host.close();
+                                    }
+                                    currentRoom.host = peer;
+                                    JSONArray q = msg.optJSONArray("queue");
+                                    if (q != null && q.length() > 0) {
+                                        currentRoom.queue = q;
+                                        currentRoom.currentTrackIndex = Math.max(0, msg.optInt("currentTrackIndex", 0));
+                                        if (currentRoom.currentTrackIndex < currentRoom.queue.length()) {
+                                            currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
+                                        }
+                                    } else if (!preservingExisting) {
+                                        currentRoom.isPlaying = false;
+                                        currentRoom.position = 0.0;
+                                        currentRoom.anchorServerTime = 0L;
+                                        currentRoom.queue = new JSONArray();
+                                        currentRoom.currentTrackIndex = 0;
+                                        currentRoom.currentTrack = null;
                                     }
                                 }
                             }
 
-                            currentRoom.peers.put(peer.id, peer);
-
-                            // Reply room_state with full state and synchronized queue
                             JSONObject roomState = new JSONObject();
-                            roomState.put("type", "room_state");
-                            JSONObject rObj = new JSONObject();
-                            rObj.put("code", currentRoom.code);
-                            rObj.put("hostName", currentRoom.host != null ? currentRoom.host.name : "Host");
-                            rObj.put("djDemocracy", currentRoom.djDemocracy);
-                            rObj.put("queue", currentRoom.queue != null ? currentRoom.queue : new JSONArray());
-                            rObj.put("currentTrackIndex", currentRoom.currentTrackIndex);
-                            if (currentRoom.currentTrack != null) {
-                                rObj.put("currentTrack", currentRoom.currentTrack);
-                            }
-                            JSONObject playbackObj = new JSONObject();
-                            playbackObj.put("isPlaying", currentRoom.isPlaying);
-                            playbackObj.put("position", currentRoom.position);
-                            playbackObj.put("anchorServerTime", currentRoom.anchorServerTime);
-                            rObj.put("playback", playbackObj);
-
-                            JSONArray peersArr = new JSONArray();
-                            for (Peer p : currentRoom.peers.values()) {
-                                JSONObject pObj = new JSONObject();
-                                pObj.put("id", p.id);
-                                pObj.put("name", p.name);
-                                pObj.put("isHost", p.isHost);
-                                pObj.put("lagMs", p.lagMs);
-                                pObj.put("driftMs", 0);
-                                pObj.put("connected", true);
-                                peersArr.put(pObj);
-                            }
-                            rObj.put("peers", peersArr);
-                            roomState.put("room", rObj);
-                            peer.sendWsText(roomState.toString());
-
-                            // Broadcast peer_joined to other members
                             JSONObject joinedObj = new JSONObject();
-                            joinedObj.put("type", "peer_joined");
-                            JSONObject pInfo = new JSONObject();
-                            pInfo.put("id", peer.id);
-                            pInfo.put("name", peer.name);
-                            pInfo.put("isHost", peer.isHost);
-                            pInfo.put("lagMs", peer.lagMs);
-                            pInfo.put("driftMs", 0);
-                            pInfo.put("connected", true);
-                            joinedObj.put("peer", pInfo);
+                            synchronized (currentRoom.lock) {
+                                currentRoom.peers.put(peer.id, peer);
+                                long now = System.currentTimeMillis();
+                                double livePos = currentRoom.position;
+                                if (currentRoom.isPlaying && currentRoom.anchorServerTime > 0) {
+                                    livePos += Math.max(0.0, (now - currentRoom.anchorServerTime) / 1000.0);
+                                }
+
+                                roomState.put("type", "room_state");
+                                JSONObject rObj = new JSONObject();
+                                rObj.put("code", currentRoom.code);
+                                rObj.put("hostName", currentRoom.host != null ? currentRoom.host.name : "Host");
+                                rObj.put("djDemocracy", currentRoom.djDemocracy);
+                                rObj.put("queue", currentRoom.queue != null ? currentRoom.queue : new JSONArray());
+                                rObj.put("currentTrackIndex", currentRoom.currentTrackIndex);
+                                if (currentRoom.currentTrack != null) {
+                                    rObj.put("currentTrack", currentRoom.currentTrack);
+                                }
+                                JSONObject playbackObj = new JSONObject();
+                                playbackObj.put("isPlaying", currentRoom.isPlaying);
+                                playbackObj.put("position", livePos);
+                                playbackObj.put("anchorServerTime", now);
+                                rObj.put("playback", playbackObj);
+
+                                JSONArray peersArr = new JSONArray();
+                                for (Peer p : currentRoom.peers.values()) {
+                                    JSONObject pObj = new JSONObject();
+                                    pObj.put("id", p.id);
+                                    pObj.put("name", p.name);
+                                    pObj.put("isHost", p.isHost);
+                                    pObj.put("lagMs", p.lagMs);
+                                    pObj.put("driftMs", 0);
+                                    pObj.put("connected", true);
+                                    peersArr.put(pObj);
+                                }
+                                rObj.put("peers", peersArr);
+                                roomState.put("room", rObj);
+
+                                joinedObj.put("type", "peer_joined");
+                                JSONObject pInfo = new JSONObject();
+                                pInfo.put("id", peer.id);
+                                pInfo.put("name", peer.name);
+                                pInfo.put("isHost", peer.isHost);
+                                pInfo.put("lagMs", peer.lagMs);
+                                pInfo.put("driftMs", 0);
+                                pInfo.put("connected", true);
+                                joinedObj.put("peer", pInfo);
+                            }
+                            peer.sendWsText(roomState.toString());
                             currentRoom.broadcast(joinedObj.toString(), peer);
 
                         } else if (("set_dj_democracy".equals(type) || "toggle_dj_democracy".equals(type)) && currentRoom != null) {
@@ -653,6 +1033,154 @@ public class PartyServer {
                                 currentRoom.broadcast(updatedObj.toString(), null);
                             }
 
+                        } else if ("prepare_track".equals(type) && currentRoom != null) {
+                            boolean isAuth = peer.isHost || currentRoom.djDemocracy;
+                            if (!isAuth) {
+                                JSONObject err = new JSONObject();
+                                err.put("type", "error");
+                                err.put("code", "DJ_DEMOCRACY_DISABLED");
+                                err.put("message", "Only the host can prepare tracks.");
+                                peer.sendWsText(err.toString());
+                            } else {
+                                JSONObject trk = msg.optJSONObject("track");
+                                if (trk != null) {
+                                    final Room targetRoom = currentRoom;
+                                    final String barrierId = msg.optString("barrierId", UUID.randomUUID().toString().substring(0, 8));
+                                    double pos = msg.optDouble("position", 0.0);
+                                    JSONObject prepMsg = new JSONObject();
+                                    synchronized (currentRoom.lock) {
+                                        if (currentRoom.activeBarrier != null && currentRoom.activeBarrier.timeoutFuture != null) {
+                                            currentRoom.activeBarrier.timeoutFuture.cancel(false);
+                                        }
+                                        currentRoom.currentTrack = trk;
+                                        if (msg.has("queueIndex") && msg.optInt("queueIndex", -1) >= 0) {
+                                            currentRoom.currentTrackIndex = msg.optInt("queueIndex");
+                                        }
+                                        currentRoom.isPlaying = false;
+                                        currentRoom.position = pos;
+                                        currentRoom.anchorServerTime = System.currentTimeMillis();
+
+                                        BarrierState b = new BarrierState(barrierId, trk, currentRoom.currentTrackIndex, pos);
+                                        if (barrierScheduler != null && !barrierScheduler.isShutdown()) {
+                                            b.timeoutFuture = barrierScheduler.schedule(() -> releaseBarrier(targetRoom, barrierId), 1600, TimeUnit.MILLISECONDS);
+                                        }
+                                        currentRoom.activeBarrier = b;
+
+                                        prepMsg.put("type", "prepare_track");
+                                        prepMsg.put("barrierId", barrierId);
+                                        prepMsg.put("track", trk);
+                                        prepMsg.put("queueIndex", currentRoom.currentTrackIndex);
+                                        prepMsg.put("position", pos);
+                                        prepMsg.put("timeoutMs", 1600);
+                                    }
+                                    currentRoom.broadcast(prepMsg.toString(), null);
+                                }
+                            }
+
+                        } else if ("ready_ack".equals(type) && currentRoom != null) {
+                            String bId = msg.optString("barrierId", "");
+                            long lead = Math.min(450L, Math.max(140L, msg.optLong("minLeadMs", 140L)));
+                            synchronized (currentRoom.lock) {
+                                if (currentRoom.activeBarrier != null && currentRoom.activeBarrier.id.equals(bId)) {
+                                    currentRoom.activeBarrier.readyPeers.add(peer.id);
+                                    if (lead > currentRoom.activeBarrier.maxLeadMs) {
+                                        currentRoom.activeBarrier.maxLeadMs = lead;
+                                    }
+                                }
+                            }
+                            maybeReleaseBarrier(currentRoom);
+
+                        } else if ("host_sync_state".equals(type) && currentRoom != null) {
+                            if (peer.isHost) {
+                                JSONObject beaconMsg = null;
+                                synchronized (currentRoom.lock) {
+                                    JSONArray q = msg.optJSONArray("queue");
+                                    if (q != null) {
+                                        currentRoom.queue = q;
+                                    }
+                                    if (msg.has("currentTrackIndex")) {
+                                        currentRoom.currentTrackIndex = msg.optInt("currentTrackIndex", 0);
+                                    }
+                                    JSONObject trk = msg.optJSONObject("track");
+                                    if (trk != null) {
+                                        currentRoom.currentTrack = trk;
+                                    }
+                                    currentRoom.isPlaying = msg.optBoolean("isPlaying", false);
+                                    currentRoom.position = msg.optDouble("position", 0.0);
+                                    currentRoom.anchorServerTime = msg.optLong("anchorServerTime", System.currentTimeMillis());
+
+                                    if (msg.optBoolean("beacon", false) && currentRoom.currentTrack != null) {
+                                        beaconMsg = new JSONObject();
+                                        beaconMsg.put("type", "host_phase_beacon");
+                                        beaconMsg.put("track", currentRoom.currentTrack);
+                                        beaconMsg.put("currentTrackIndex", currentRoom.currentTrackIndex);
+                                        beaconMsg.put("isPlaying", currentRoom.isPlaying);
+                                        beaconMsg.put("position", currentRoom.position);
+                                        beaconMsg.put("anchorServerTime", currentRoom.anchorServerTime);
+                                    }
+                                }
+                                if (beaconMsg != null) {
+                                    currentRoom.broadcast(beaconMsg.toString(), peer);
+                                }
+                            }
+
+                        } else if ("request_sync_state".equals(type) && currentRoom != null) {
+                            JSONObject stateResp = new JSONObject();
+                            synchronized (currentRoom.lock) {
+                                long now = System.currentTimeMillis();
+                                double livePos = currentRoom.position;
+                                if (currentRoom.isPlaying && currentRoom.anchorServerTime > 0) {
+                                    livePos += Math.max(0.0, (now - currentRoom.anchorServerTime) / 1000.0);
+                                }
+                                stateResp.put("type", "room_state");
+                                JSONObject rObj = new JSONObject();
+                                rObj.put("code", currentRoom.code);
+                                rObj.put("hostName", currentRoom.host != null ? currentRoom.host.name : "Host");
+                                rObj.put("djDemocracy", currentRoom.djDemocracy);
+                                rObj.put("queue", currentRoom.queue != null ? currentRoom.queue : new JSONArray());
+                                rObj.put("currentTrackIndex", currentRoom.currentTrackIndex);
+                                if (currentRoom.currentTrack != null) {
+                                    rObj.put("currentTrack", currentRoom.currentTrack);
+                                }
+                                JSONObject playbackObj = new JSONObject();
+                                playbackObj.put("isPlaying", currentRoom.isPlaying);
+                                playbackObj.put("position", livePos);
+                                playbackObj.put("anchorServerTime", now);
+                                rObj.put("playback", playbackObj);
+                                JSONArray peersArr = new JSONArray();
+                                for (Peer p : currentRoom.peers.values()) {
+                                    JSONObject pObj = new JSONObject();
+                                    pObj.put("id", p.id);
+                                    pObj.put("name", p.name);
+                                    pObj.put("isHost", p.isHost);
+                                    pObj.put("lagMs", p.lagMs);
+                                    pObj.put("driftMs", 0);
+                                    pObj.put("connected", true);
+                                    peersArr.put(pObj);
+                                }
+                                rObj.put("peers", peersArr);
+                                stateResp.put("room", rObj);
+                            }
+                            peer.sendWsText(stateResp.toString());
+
+                        } else if ("request_add_queue".equals(type) && currentRoom != null) {
+                            JSONObject trk = msg.optJSONObject("track");
+                            if (trk != null) {
+                                String reqBy = msg.optString("requestedBy", peer.name != null ? peer.name : "Guest");
+                                JSONObject qUpdate = new JSONObject();
+                                synchronized (currentRoom.lock) {
+                                    if (currentRoom.queue == null) currentRoom.queue = new JSONArray();
+                                    currentRoom.queue.put(trk);
+                                    qUpdate.put("type", "queue_update");
+                                    qUpdate.put("track", trk);
+                                    qUpdate.put("requestedBy", reqBy);
+                                }
+                                currentRoom.broadcast(qUpdate.toString(), null);
+                            }
+
+                        } else if (("request_acoustic_chirp".equals(type) || "acoustic_ping".equals(type)) && currentRoom != null) {
+                            currentRoom.broadcast(msgText, peer);
+
                         } else if ("sync_queue".equals(type) && currentRoom != null) {
                             boolean isAuth = peer.isHost || currentRoom.djDemocracy;
                             if (!isAuth) {
@@ -664,17 +1192,19 @@ public class PartyServer {
                             } else {
                                 JSONArray q = msg.optJSONArray("queue");
                                 if (q != null) {
-                                    currentRoom.queue = q;
-                                    currentRoom.currentTrackIndex = msg.optInt("currentTrackIndex", 0);
-                                    if (currentRoom.currentTrackIndex < currentRoom.queue.length()) {
-                                        currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
-                                    }
                                     JSONObject syncQ = new JSONObject();
-                                    syncQ.put("type", "queue_synced");
-                                    syncQ.put("queue", currentRoom.queue);
-                                    syncQ.put("currentTrackIndex", currentRoom.currentTrackIndex);
-                                    if (currentRoom.currentTrack != null) {
-                                        syncQ.put("currentTrack", currentRoom.currentTrack);
+                                    synchronized (currentRoom.lock) {
+                                        currentRoom.queue = q;
+                                        currentRoom.currentTrackIndex = Math.max(0, msg.optInt("currentTrackIndex", 0));
+                                        if (currentRoom.currentTrackIndex < currentRoom.queue.length()) {
+                                            currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
+                                        }
+                                        syncQ.put("type", "queue_synced");
+                                        syncQ.put("queue", currentRoom.queue);
+                                        syncQ.put("currentTrackIndex", currentRoom.currentTrackIndex);
+                                        if (currentRoom.currentTrack != null) {
+                                            syncQ.put("currentTrack", currentRoom.currentTrack);
+                                        }
                                     }
                                     currentRoom.broadcast(syncQ.toString(), null);
                                 }
@@ -689,21 +1219,26 @@ public class PartyServer {
                                 err.put("message", "Only the host can change tracks.");
                                 peer.sendWsText(err.toString());
                             } else {
-                                long now = System.currentTimeMillis();
-                                if (now - currentRoom.lastActionTime >= 400 && currentRoom.queue != null && currentRoom.queue.length() > 0) {
-                                    currentRoom.lastActionTime = now;
-                                    currentRoom.currentTrackIndex = (currentRoom.currentTrackIndex + 1) % currentRoom.queue.length();
-                                    currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
-                                    currentRoom.isPlaying = true;
-                                    currentRoom.position = 0;
-                                    currentRoom.anchorServerTime = now + 350;
+                                JSONObject change = null;
+                                synchronized (currentRoom.lock) {
+                                    long now = System.currentTimeMillis();
+                                    if (now - currentRoom.lastActionTime >= 400 && currentRoom.queue != null && currentRoom.queue.length() > 0) {
+                                        currentRoom.lastActionTime = now;
+                                        currentRoom.currentTrackIndex = (currentRoom.currentTrackIndex + 1) % currentRoom.queue.length();
+                                        currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
+                                        currentRoom.isPlaying = true;
+                                        currentRoom.position = 0;
+                                        currentRoom.anchorServerTime = now + 350;
 
-                                    JSONObject change = new JSONObject();
-                                    change.put("type", "track_changed");
-                                    change.put("track", currentRoom.currentTrack);
-                                    change.put("queueIndex", currentRoom.currentTrackIndex);
-                                    change.put("position", 0);
-                                    change.put("scheduledAt", currentRoom.anchorServerTime);
+                                        change = new JSONObject();
+                                        change.put("type", "track_changed");
+                                        change.put("track", currentRoom.currentTrack);
+                                        change.put("queueIndex", currentRoom.currentTrackIndex);
+                                        change.put("position", 0);
+                                        change.put("scheduledAt", currentRoom.anchorServerTime);
+                                    }
+                                }
+                                if (change != null) {
                                     currentRoom.broadcast(change.toString(), null);
                                 }
                             }
@@ -717,21 +1252,26 @@ public class PartyServer {
                                 err.put("message", "Only the host can change tracks.");
                                 peer.sendWsText(err.toString());
                             } else {
-                                long now = System.currentTimeMillis();
-                                if (now - currentRoom.lastActionTime >= 400 && currentRoom.queue != null && currentRoom.queue.length() > 0) {
-                                    currentRoom.lastActionTime = now;
-                                    currentRoom.currentTrackIndex = Math.max(0, currentRoom.currentTrackIndex - 1);
-                                    currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
-                                    currentRoom.isPlaying = true;
-                                    currentRoom.position = 0;
-                                    currentRoom.anchorServerTime = now + 350;
+                                JSONObject change = null;
+                                synchronized (currentRoom.lock) {
+                                    long now = System.currentTimeMillis();
+                                    if (now - currentRoom.lastActionTime >= 400 && currentRoom.queue != null && currentRoom.queue.length() > 0) {
+                                        currentRoom.lastActionTime = now;
+                                        currentRoom.currentTrackIndex = Math.max(0, currentRoom.currentTrackIndex - 1);
+                                        currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
+                                        currentRoom.isPlaying = true;
+                                        currentRoom.position = 0;
+                                        currentRoom.anchorServerTime = now + 350;
 
-                                    JSONObject change = new JSONObject();
-                                    change.put("type", "track_changed");
-                                    change.put("track", currentRoom.currentTrack);
-                                    change.put("queueIndex", currentRoom.currentTrackIndex);
-                                    change.put("position", 0);
-                                    change.put("scheduledAt", currentRoom.anchorServerTime);
+                                        change = new JSONObject();
+                                        change.put("type", "track_changed");
+                                        change.put("track", currentRoom.currentTrack);
+                                        change.put("queueIndex", currentRoom.currentTrackIndex);
+                                        change.put("position", 0);
+                                        change.put("scheduledAt", currentRoom.anchorServerTime);
+                                    }
+                                }
+                                if (change != null) {
                                     currentRoom.broadcast(change.toString(), null);
                                 }
                             }
@@ -756,20 +1296,24 @@ public class PartyServer {
                                 err.put("message", "Only the host can control room playback.");
                                 peer.sendWsText(err.toString());
                             } else {
-                                long now = System.currentTimeMillis();
-                                if ("broadcast_play".equals(type)) {
-                                    JSONObject trk = msg.optJSONObject("track");
-                                    if (trk != null) currentRoom.currentTrack = trk;
-                                    currentRoom.isPlaying = true;
-                                    currentRoom.position = msg.optDouble("position", 0.0);
-                                    currentRoom.anchorServerTime = msg.optLong("scheduledAt", now + 250);
-                                } else if ("broadcast_pause".equals(type)) {
-                                    currentRoom.isPlaying = false;
-                                    currentRoom.position = msg.optDouble("position", currentRoom.position);
-                                    currentRoom.anchorServerTime = now;
-                                } else if ("broadcast_seek".equals(type)) {
-                                    currentRoom.position = msg.optDouble("position", 0.0);
-                                    currentRoom.anchorServerTime = now + 200;
+                                synchronized (currentRoom.lock) {
+                                    long now = System.currentTimeMillis();
+                                    if ("broadcast_play".equals(type)) {
+                                        JSONObject trk = msg.optJSONObject("track");
+                                        if (trk != null) currentRoom.currentTrack = trk;
+                                        currentRoom.isPlaying = true;
+                                        currentRoom.position = msg.optDouble("position", 0.0);
+                                        currentRoom.anchorServerTime = msg.optLong("scheduledAt", now + 250);
+                                    } else if ("broadcast_pause".equals(type)) {
+                                        currentRoom.isPlaying = false;
+                                        if (msg.has("position")) {
+                                            currentRoom.position = msg.optDouble("position", currentRoom.position);
+                                        }
+                                        currentRoom.anchorServerTime = msg.optLong("serverTime", now);
+                                    } else if ("broadcast_seek".equals(type)) {
+                                        currentRoom.position = msg.optDouble("position", 0.0);
+                                        currentRoom.anchorServerTime = msg.optLong("serverTime", now);
+                                    }
                                 }
                                 currentRoom.broadcast(msgText, peer);
                             }
@@ -785,19 +1329,44 @@ public class PartyServer {
             if (peer != null) {
                 peer.close();
                 if (currentRoom != null) {
-                    currentRoom.peers.remove(peer.id);
-                    if (currentRoom.host == peer) {
-                        currentRoom.host = null;
+                    boolean hostLeft = false;
+                    synchronized (currentRoom.lock) {
+                        currentRoom.peers.remove(peer.id);
+                        if (currentRoom.host == peer) {
+                            currentRoom.host = null;
+                            hostLeft = true;
+                            if (currentRoom.activeBarrier != null) {
+                                if (currentRoom.activeBarrier.timeoutFuture != null) {
+                                    currentRoom.activeBarrier.timeoutFuture.cancel(false);
+                                }
+                                currentRoom.activeBarrier = null;
+                            }
+                        }
                     }
                     try {
                         JSONObject leftObj = new JSONObject();
                         leftObj.put("type", "peer_left");
                         leftObj.put("peerId", peer.id);
                         currentRoom.broadcast(leftObj.toString(), null);
+                        if (hostLeft) {
+                            JSONObject hostLost = new JSONObject();
+                            hostLost.put("type", "error");
+                            hostLost.put("code", "HOST_DISCONNECTED");
+                            hostLost.put("message", "Host disconnected from room.");
+                            currentRoom.broadcast(hostLost.toString(), null);
+                        }
                     } catch (Exception ignored) {}
 
-                    if (currentRoom.peers.isEmpty()) {
+                    if (currentRoom.peers.isEmpty() && currentRoom.host == null) {
+                        synchronized (currentRoom.lock) {
+                            if (currentRoom.activeBarrier != null && currentRoom.activeBarrier.timeoutFuture != null) {
+                                currentRoom.activeBarrier.timeoutFuture.cancel(false);
+                                currentRoom.activeBarrier = null;
+                            }
+                        }
                         rooms.remove(currentRoom.code);
+                    } else if (!hostLeft) {
+                        maybeReleaseBarrier(currentRoom);
                     }
                 }
             }
@@ -828,6 +1397,7 @@ public class PartyServer {
 
         ParcelFileDescriptor pfd = null;
         FileInputStream fis = null;
+        boolean headersSent = false;
         try {
             long id = Long.parseLong(idStr);
             Uri audioUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
@@ -851,26 +1421,62 @@ public class PartyServer {
             String mime = getQueryParam(url, "mime");
             if (mime == null || mime.isEmpty()) {
                 mime = "audio/mpeg";
+            } else {
+                mime = mime.replaceAll("[\\r\\n]", "");
             }
 
-            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+            if (totalLength < 0) {
+                // Unknown size (virtual/cloud/pipe descriptor) -> stream without Content-Length or Range
+                String header = "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: " + mime + "\r\n" +
+                                "Access-Control-Allow-Origin: *\r\n" +
+                                "Connection: close\r\n\r\n";
+                out.write(header.getBytes(StandardCharsets.UTF_8));
+                headersSent = true;
+                byte[] buf = new byte[65536];
+                int r;
+                while ((r = fis.read(buf)) != -1) {
+                    out.write(buf, 0, r);
+                }
+                out.flush();
+            } else if (rangeHeader != null && rangeHeader.toLowerCase().startsWith("bytes=")) {
                 String rangeVal = rangeHeader.substring(6).trim();
                 long start = 0;
                 long end = totalLength - 1;
+                boolean invalidRange = false;
 
-                int dash = rangeVal.indexOf('-');
-                if (dash != -1) {
-                    String startStr = rangeVal.substring(0, dash).trim();
-                    String endStr = rangeVal.substring(dash + 1).trim();
-                    if (!startStr.isEmpty()) {
-                        start = Long.parseLong(startStr);
+                try {
+                    int comma = rangeVal.indexOf(',');
+                    if (comma != -1) {
+                        rangeVal = rangeVal.substring(0, comma).trim();
                     }
-                    if (!endStr.isEmpty()) {
-                        end = Long.parseLong(endStr);
+                    int dash = rangeVal.indexOf('-');
+                    if (dash == -1) {
+                        invalidRange = true;
+                    } else {
+                        String startStr = rangeVal.substring(0, dash).trim();
+                        String endStr = rangeVal.substring(dash + 1).trim();
+                        if (startStr.isEmpty() && endStr.isEmpty()) {
+                            invalidRange = true;
+                        } else if (startStr.isEmpty()) {
+                            // RFC 7233 suffix-byte-range: last N bytes
+                            long suffixLen = Long.parseLong(endStr);
+                            if (suffixLen <= 0) {
+                                invalidRange = true;
+                            } else {
+                                start = Math.max(0L, totalLength - suffixLen);
+                                end = totalLength - 1;
+                            }
+                        } else {
+                            start = Long.parseLong(startStr);
+                            end = endStr.isEmpty() ? (totalLength - 1) : Math.min(totalLength - 1, Long.parseLong(endStr));
+                        }
                     }
+                } catch (NumberFormatException nfe) {
+                    invalidRange = true;
                 }
 
-                if (start >= totalLength) {
+                if (invalidRange || start < 0 || start >= totalLength || end < start) {
                     String resp = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
                                   "Content-Range: bytes */" + totalLength + "\r\n" +
                                   "Access-Control-Allow-Origin: *\r\n" +
@@ -880,9 +1486,6 @@ public class PartyServer {
                     return;
                 }
 
-                if (end >= totalLength) {
-                    end = totalLength - 1;
-                }
                 long contentLength = end - start + 1;
 
                 fis.getChannel().position(start);
@@ -893,8 +1496,10 @@ public class PartyServer {
                                 "Content-Range: bytes " + start + "-" + end + "/" + totalLength + "\r\n" +
                                 "Content-Length: " + contentLength + "\r\n" +
                                 "Access-Control-Allow-Origin: *\r\n" +
+                                "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n" +
                                 "Connection: close\r\n\r\n";
                 out.write(header.getBytes(StandardCharsets.UTF_8));
+                headersSent = true;
 
                 byte[] buf = new byte[65536];
                 long remaining = contentLength;
@@ -912,8 +1517,10 @@ public class PartyServer {
                                 "Accept-Ranges: bytes\r\n" +
                                 "Content-Length: " + totalLength + "\r\n" +
                                 "Access-Control-Allow-Origin: *\r\n" +
+                                "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n" +
                                 "Connection: close\r\n\r\n";
                 out.write(header.getBytes(StandardCharsets.UTF_8));
+                headersSent = true;
 
                 byte[] buf = new byte[65536];
                 int r;
@@ -925,7 +1532,9 @@ public class PartyServer {
         } catch (Exception e) {
             Log.w(TAG, "Error streaming local audio track " + idStr + ": " + e.getMessage());
             try {
-                send404(out);
+                if (!headersSent) {
+                    send404(out);
+                }
             } catch (Exception ignored) {}
         } finally {
             if (fis != null) {
@@ -984,24 +1593,30 @@ public class PartyServer {
             try {
                 long albumId = Long.parseLong(albumIdStr);
                 Uri albumArtUri = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), albumId);
-                InputStream is = context.getContentResolver().openInputStream(albumArtUri);
-                if (is != null) {
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int r;
-                    while ((r = is.read(buf)) != -1) {
-                        baos.write(buf, 0, r);
+                try (InputStream is = context.getContentResolver().openInputStream(albumArtUri)) {
+                    if (is != null) {
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int r;
+                        while ((r = is.read(buf)) != -1) {
+                            baos.write(buf, 0, r);
+                        }
+                        artBytes = baos.toByteArray();
                     }
-                    is.close();
-                    artBytes = baos.toByteArray();
                 }
             } catch (Exception ignored) {}
         }
 
         if (artBytes != null && artBytes.length > 0) {
             try {
+                String artMime = "image/jpeg";
+                if (artBytes.length >= 4 && artBytes[0] == (byte) 0x89 && artBytes[1] == 0x50) {
+                    artMime = "image/png";
+                } else if (artBytes.length >= 12 && artBytes[0] == 'R' && artBytes[8] == 'W') {
+                    artMime = "image/webp";
+                }
                 String header = "HTTP/1.1 200 OK\r\n" +
-                                "Content-Type: image/jpeg\r\n" +
+                                "Content-Type: " + artMime + "\r\n" +
                                 "Content-Length: " + artBytes.length + "\r\n" +
                                 "Access-Control-Allow-Origin: *\r\n" +
                                 "Cache-Control: public, max-age=604800\r\n" +
@@ -1074,8 +1689,7 @@ public class PartyServer {
             }
 
             // 3. UDP Broadcast query on port 8766
-            try {
-                DatagramSocket clientUdp = new DatagramSocket();
+            try (DatagramSocket clientUdp = new DatagramSocket()) {
                 clientUdp.setBroadcast(true);
                 clientUdp.setSoTimeout(450);
 
@@ -1092,10 +1706,9 @@ public class PartyServer {
                 clientUdp.receive(recvPacket);
 
                 String resp = new String(recvPacket.getData(), 0, recvPacket.getLength(), StandardCharsets.UTF_8).trim();
-                clientUdp.close();
 
                 if (resp.startsWith("VEENA_REPLY:")) {
-                    String[] parts = resp.split(":");
+                    String[] parts = resp.split(":", 5);
                     if (parts.length >= 5 && parts[1].equals(code)) {
                         String hostIp = parts[2];
                         String hostName = parts[4];
@@ -1113,24 +1726,27 @@ public class PartyServer {
                     String prefix = localIp.substring(0, lastDot + 1);
                     AtomicBoolean found = new AtomicBoolean(false);
                     ExecutorService scanPool = Executors.newFixedThreadPool(25);
-
-                    for (int i = 1; i <= 254; i++) {
-                        final String targetIp = prefix + i;
-                        if (targetIp.equals(localIp)) continue; // Skip self
-
-                        scanPool.submit(() -> {
-                            if (found.get()) return;
-                            String hostName = probeHttpRoom(targetIp, code, 300);
-                            if (hostName != null && found.compareAndSet(false, true)) {
-                                cb.onResult(true, targetIp, hostName);
-                            }
-                        });
-                    }
-
-                    scanPool.shutdown();
                     try {
-                        scanPool.awaitTermination(1200, java.util.concurrent.TimeUnit.MILLISECONDS);
-                    } catch (Exception ignored) {}
+                        for (int i = 1; i <= 254; i++) {
+                            final String targetIp = prefix + i;
+                            if (targetIp.equals(localIp)) continue; // Skip self
+
+                            scanPool.submit(() -> {
+                                if (found.get()) return;
+                                String hostName = probeHttpRoom(targetIp, code, 300);
+                                if (hostName != null && found.compareAndSet(false, true)) {
+                                    cb.onResult(true, targetIp, hostName);
+                                }
+                            });
+                        }
+
+                        scanPool.shutdown();
+                        try {
+                            scanPool.awaitTermination(1200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        } catch (Exception ignored) {}
+                    } finally {
+                        scanPool.shutdownNow();
+                    }
 
                     if (found.get()) return;
                 }
@@ -1141,45 +1757,39 @@ public class PartyServer {
     }
 
     private String probeHttpRoom(String ip, String code, int timeoutMs) {
+        HttpURLConnection conn = null;
         try {
             URL url = new URL("http://" + ip + ":" + DEFAULT_PORT + "/api/party/room?code=" + code);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestMethod("GET");
             int codeResp = conn.getResponseCode();
             if (codeResp == 200) {
-                InputStream is = conn.getInputStream();
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] b = new byte[512];
-                int n;
-                while ((n = is.read(b)) != -1) baos.write(b, 0, n);
-                String jsonStr = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-                JSONObject obj = new JSONObject(jsonStr);
-                if (obj.optBoolean("found", false)) {
-                    return obj.optString("hostName", "Host");
-                }
-            }
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-    public String getLocalWifiIp() {
-        try {
-            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
-            for (NetworkInterface intf : interfaces) {
-                if (!intf.isUp()) continue;
-                String name = intf.getName().toLowerCase();
-                if (name.startsWith("ap") || name.contains("softap") || name.startsWith("swlan") || name.startsWith("wlan") || name.startsWith("rndis")) {
-                    List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
-                    for (InetAddress addr : addrs) {
-                        if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
-                            return addr.getHostAddress();
-                        }
+                try (InputStream is = conn.getInputStream()) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] b = new byte[512];
+                    int n;
+                    while ((n = is.read(b)) != -1) baos.write(b, 0, n);
+                    String jsonStr = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                    JSONObject obj = new JSONObject(jsonStr);
+                    if (obj.optBoolean("found", false)) {
+                        return obj.optString("hostName", "Host");
                     }
                 }
             }
         } catch (Exception ignored) {}
+        finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
+    public String getLocalWifiIp() {
+        String[] ips = MediaNotificationPlugin.resolveLocalNetworkIps(context);
+        if (ips[0] != null && !ips[0].isEmpty()) return ips[0];
+        if (ips[1] != null && !ips[1].isEmpty()) return ips[1];
+        if (ips[2] != null && !ips[2].isEmpty()) return ips[2];
         return "127.0.0.1";
     }
 }

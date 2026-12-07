@@ -4,18 +4,23 @@ import jsQR from 'jsqr';
 import {
   X, Radio, Wifi, WifiOff, Users, Copy, Check, ExternalLink, QrCode,
   Camera, CameraOff, AlertTriangle, AlertCircle, ArrowLeft, KeyRound, Sparkles,
-  RefreshCw, Crown, Edit3, Volume2, Music2, LogOut, Disc,
-  Sliders, Headphones, Speaker, Bluetooth, ShieldCheck, ToggleLeft, ToggleRight
+  RefreshCw, Crown, Edit3, Volume2, Music2, LogOut, Disc, Lock, Play, Pause, SkipBack, SkipForward,
+  Sliders, Headphones, Speaker, Bluetooth, ShieldCheck, ToggleLeft, ToggleRight, RotateCcw, Loader2, Activity, ChevronDown
 } from 'lucide-react';
+import { App as CapApp } from '@capacitor/app';
 import { cn } from '@/lib/utils';
 import { Capacitor } from '@capacitor/core';
 import type { PartyPeer, Track } from '@/types/music';
 import { hapticMedium, hapticSuccess, hapticError, hapticSelection, hapticImpact, hapticLight, hapticKeyTick } from '@/services/haptics';
+import { registerBackHandler } from '@/services/backHandler';
 import { mediaNotificationService } from '@/services/mediaNotification';
 import { partyClient } from '@/services/partySync';
 import { vLock, type AudioRouteType } from '@/services/vLock';
+import { engine } from '@/services/audioEngine';
+import { usePlaybackProgress } from '@/services/playbackProgress';
 import CachedImage from '@/components/ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
+import MarqueeText from '@/components/ui/MarqueeText';
 
 interface PartyModeModalProps {
   isHost: boolean;
@@ -25,6 +30,13 @@ interface PartyModeModalProps {
   connectionState?: string;
   currentTrack?: Track | null;
   isPlaying?: boolean;
+  isBuffering?: boolean;
+  progress?: number;
+  onPlay?: () => void;
+  onPause?: () => void;
+  onNextTrack?: () => void;
+  onPrevTrack?: () => void;
+  onSeek?: (ratio: number) => void;
   onStartHost: () => void;
   onJoinRoom: (code: string, hostIp?: string) => void;
   onStopParty: () => void;
@@ -93,6 +105,13 @@ export default function PartyModeModal({
   connectionState = 'idle',
   currentTrack,
   isPlaying = false,
+  isBuffering = false,
+  progress = 0,
+  onPlay,
+  onPause,
+  onNextTrack,
+  onPrevTrack,
+  onSeek,
   onStartHost,
   onJoinRoom,
   onStopParty,
@@ -120,13 +139,18 @@ export default function PartyModeModal({
   const [detectedIp, setDetectedIp] = useState<string>('');
   const [networkDetails, setNetworkDetails] = useState<{
     ip: string;
+    wifiIp?: string;
+    hotspotIp?: string;
     networkType: 'wifi' | 'hotspot' | 'cellular' | 'none';
     isWifiOrHotspotActive: boolean;
   }>({
     ip: '',
+    wifiIp: '',
+    hotspotIp: '',
     networkType: 'none',
     isWifiOrHotspotActive: false,
   });
+  const [preferredNetMode, setPreferredNetMode] = useState<'wifi' | 'hotspot'>('wifi');
   const [isVerifying, setIsVerifying] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [shakeError, setShakeError] = useState(false);
@@ -180,36 +204,87 @@ export default function PartyModeModal({
   // V-Lock Hardware Latency & Arbitration state
   const [audioRoute, setAudioRoute] = useState<AudioRouteType>('speaker');
   const [manualOffset, setManualOffset] = useState<number>(() => vLock.manualOffset);
+  const [totalCompMs, setTotalCompMs] = useState<number>(() => vLock.totalCompensationMs);
   const [isDjDemocracy, setIsDjDemocracy] = useState<boolean>(() => partyClient.djDemocracy);
+  const [liveStats, setLiveStats] = useState<{ lag: number; drift: number }>({ lag: lagMs, drift: driftMs });
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [diag, setDiag] = useState(() => partyClient.getSyncDiagnostics(engine));
 
   useEffect(() => {
+    let cancelled = false;
+    let routeInFlight = false;
     const checkRoute = async () => {
+      if (routeInFlight || cancelled) return;
+      routeInFlight = true;
       try {
         const res = await mediaNotificationService.getAudioOutputRoute();
-        if (res && res.route) {
+        if (!cancelled && res && res.route) {
           setAudioRoute(res.route as AudioRouteType);
-          vLock.setRoute(res.route as AudioRouteType);
+          vLock.setNativeAudioTelemetry({
+            route: res.route as AudioRouteType,
+            deviceName: res.deviceName,
+            defaultLatencyMs: res.defaultLatencyMs,
+            nativeHalLatencyMs: res.nativeHalLatencyMs,
+            sampleRateHz: res.sampleRateHz,
+            framesPerBuffer: res.framesPerBuffer,
+            bufferFrameMs: res.bufferFrameMs,
+          });
+          setManualOffset(vLock.manualOffset);
         }
-      } catch (_) {}
+      } catch (_) {} finally {
+        routeInFlight = false;
+      }
+      if (!cancelled) {
+        setTotalCompMs(vLock.totalCompensationMs);
+      }
     };
     checkRoute();
-    const interval = setInterval(checkRoute, 2500);
-    return () => clearInterval(interval);
+    const unsub = vLock.subscribe(() => {
+      if (cancelled) return;
+      setManualOffset(vLock.manualOffset);
+      setTotalCompMs(vLock.totalCompensationMs);
+    });
+    const interval = setInterval(() => {
+      if (cancelled) return;
+      checkRoute();
+      if (partyClient.isConnected) {
+        setLiveStats({ lag: partyClient.lagMs, drift: partyClient.driftMs });
+      }
+      setDiag(partyClient.getSyncDiagnostics(engine));
+    }, 600);
+    return () => {
+      cancelled = true;
+      unsub();
+      clearInterval(interval);
+    };
   }, []);
 
   useEffect(() => {
     setIsDjDemocracy(partyClient.djDemocracy);
-  }, [partyClient.djDemocracy]);
+    return partyClient.subscribeDjDemocracy(setIsDjDemocracy);
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'joining' || roomCode) return;
+    return registerBackHandler(() => {
+      stopCamera();
+      setMode('menu');
+      return true;
+    }, 100);
+  }, [mode, roomCode]);
 
   const handleOffsetChange = (val: number) => {
-    setManualOffset(val);
-    vLock.setManualOffset(val);
+    const clamped = Math.max(-500, Math.min(500, Math.round(val)));
+    setManualOffset(clamped);
+    vLock.setManualOffset(clamped);
+    setTotalCompMs(vLock.totalCompensationMs);
     hapticKeyTick();
   };
 
   const handleResetOffset = () => {
     setManualOffset(0);
-    vLock.setManualOffset(0);
+    vLock.reset();
+    setTotalCompMs(vLock.totalCompensationMs);
     hapticSelection();
   };
 
@@ -220,116 +295,178 @@ export default function PartyModeModal({
     hapticMedium();
   };
 
-  const renderVLockCard = () => (
-    <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-4 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] space-y-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Sliders size={14} className="text-[#FA2D48]" />
-          <span className="text-white text-xs font-bold tracking-wider uppercase">V-Lock Hardware Calibration</span>
-        </div>
-        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-          {vLock.totalCompensationMs >= 0 ? `+${vLock.totalCompensationMs}ms` : `${vLock.totalCompensationMs}ms`}
-        </span>
-      </div>
+  const renderVLockCard = () => {
+    const offsetLabel =
+      totalCompMs === 0
+        ? '0ms · Aligned'
+        : totalCompMs > 0
+          ? `Total +${totalCompMs}ms · Ahead`
+          : `Total ${totalCompMs}ms · Later`;
 
-      {/* Detected Route Badge */}
-      <div className="flex items-center justify-between bg-white/[0.04] rounded-xl px-3 py-2.5 border border-white/10">
-        <div className="flex items-center gap-2.5">
-          {audioRoute.includes('bluetooth') ? (
-            <Bluetooth size={16} className="text-cyan-400 flex-shrink-0" />
-          ) : audioRoute === 'wired' || audioRoute === 'usb_dac' ? (
-            <Headphones size={16} className="text-amber-400 flex-shrink-0" />
-          ) : (
-            <Speaker size={16} className="text-emerald-400 flex-shrink-0" />
-          )}
-          <div>
-            <p className="text-white text-xs font-semibold leading-tight">{vLock.currentRoute.label}</p>
-            <p className="text-white/40 text-[10px]">Profile: {vLock.currentRoute.defaultLatencyMs}ms physical buffer</p>
+    const quickSteps = [-25, -10, -5, 5, 10, 25];
+
+    return (
+      <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-3.5 sm:p-4 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] space-y-3 min-w-0 overflow-hidden">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Sliders size={14} className="text-[#FA2D48] shrink-0" />
+              <span className="text-white text-xs font-bold tracking-wider uppercase truncate">
+                Device Latency
+              </span>
+            </div>
+            <p className="text-[10px] text-white/50 mt-0.5 truncate">
+              {vLock.deviceName} · Auto +{vLock.routeLatencyMs}ms {manualOffset !== 0 ? `· Fine ${manualOffset >= 0 ? `+${manualOffset}` : manualOffset}ms` : ''}
+            </p>
           </div>
-        </div>
-        <span className="text-[9px] font-mono font-medium text-white/70 bg-black/40 px-2 py-0.5 rounded-md border border-white/10">
-          Auto Lock
-        </span>
-      </div>
-
-      {/* Manual Micro-Offset Slider & Quick Nudges */}
-      <div className="space-y-2 pt-0.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-white/50 text-[11px] font-medium">Acoustic Phase Fine-Tune</span>
-          <div className="flex items-center gap-2">
-            <span className="text-white font-mono font-bold text-xs bg-white/10 px-2 py-0.5 rounded-md border border-white/10">
-              {manualOffset >= 0 ? `+${manualOffset}ms` : `${manualOffset}ms`}
-            </span>
+          <div className="flex items-center gap-1.5 shrink-0">
             {manualOffset !== 0 && (
               <button
+                type="button"
                 onClick={handleResetOffset}
-                className="text-[10px] text-[#FA2D48] hover:underline font-semibold"
+                className="flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-white/85 border border-white/15 active:scale-95 transition-all"
               >
+                <RotateCcw size={10} />
                 Reset
               </button>
             )}
+            <span
+              className={cn(
+                'text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full border',
+                totalCompMs === 0
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : totalCompMs > 0
+                    ? 'bg-[#FA2D48]/15 border-[#FA2D48]/35 text-rose-200'
+                    : 'bg-sky-500/15 border-sky-400/35 text-sky-200'
+              )}
+            >
+              {offsetLabel}
+            </span>
           </div>
         </div>
-        <input
-          type="range"
-          min={-200}
-          max={200}
-          step={5}
-          value={manualOffset}
-          onChange={(e) => handleOffsetChange(Number(e.target.value))}
-          className="w-full accent-[#FA2D48] h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer"
-        />
-        <div className="flex justify-between text-[9px] text-white/30 font-mono">
-          <span>-200ms Lead</span>
-          <span>0ms (Balanced)</span>
-          <span>+200ms Lag</span>
+
+        {/* Clean Bidirectional Slider (-500ms Play Later ← 0 → +500ms Play Ahead) */}
+        <div className="space-y-1.5 pt-1">
+          <div className="relative flex items-center">
+            <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 w-[1.5px] h-3.5 bg-white/40 rounded-full" />
+            <input
+              type="range"
+              min={-500}
+              max={500}
+              step={5}
+              value={manualOffset}
+              onChange={(e) => handleOffsetChange(Number(e.target.value))}
+              aria-label="Device Latency Offset"
+              className="w-full accent-[#FA2D48] h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer relative z-10"
+            />
+          </div>
+          <div className="flex justify-between text-[9.5px] text-white/45 font-mono">
+            <span>-500ms · Play Later</span>
+            <span className="text-white/60">0ms</span>
+            <span>Play Ahead · +500ms</span>
+          </div>
         </div>
 
-        {/* Quick Micro-Nudge Buttons */}
-        <div className="grid grid-cols-5 gap-1.5 pt-1">
+        {/* Small Quick-Adjust Steps (-25, -10, -5, Reset, +5, +10, +25) */}
+        <div className="grid grid-cols-7 gap-1 pt-0.5 min-w-0">
+          {quickSteps.slice(0, 3).map((step) => (
+            <button
+              key={step}
+              type="button"
+              onClick={() => handleOffsetChange(manualOffset + step)}
+              className="min-w-0 px-0.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.13] active:scale-90 text-[9.5px] sm:text-[10px] font-mono font-medium text-white/80 border border-white/10 transition-all truncate"
+            >
+              {step}ms
+            </button>
+          ))}
           <button
-            onClick={() => handleOffsetChange(Math.max(-200, manualOffset - 25))}
-            className="py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] active:scale-90 text-[10px] font-mono text-white/70 border border-white/10 transition-transform"
-          >
-            -25ms
-          </button>
-          <button
-            onClick={() => handleOffsetChange(Math.max(-200, manualOffset - 5))}
-            className="py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] active:scale-90 text-[10px] font-mono text-white/70 border border-white/10 transition-transform"
-          >
-            -5ms
-          </button>
-          <button
+            type="button"
             onClick={handleResetOffset}
             className={cn(
-              "py-1 rounded-lg text-[10px] font-mono border transition-transform active:scale-90",
+              'min-w-0 px-0.5 py-1.5 rounded-lg text-[9.5px] sm:text-[10px] font-mono font-semibold border transition-all active:scale-90 truncate',
               manualOffset === 0
-                ? "bg-white/15 text-white font-bold border-white/20"
-                : "bg-white/[0.06] text-white/50 border-white/10 hover:text-white"
+                ? 'bg-white/15 text-white border-white/25'
+                : 'bg-white/[0.06] text-white/65 border-white/10 hover:text-white'
             )}
           >
             0ms
           </button>
+          {quickSteps.slice(3).map((step) => (
+            <button
+              key={step}
+              type="button"
+              onClick={() => handleOffsetChange(manualOffset + step)}
+              className="min-w-0 px-0.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.13] active:scale-90 text-[9.5px] sm:text-[10px] font-mono font-medium text-white/80 border border-white/10 transition-all truncate"
+            >
+              +{step}ms
+            </button>
+          ))}
+        </div>
+
+        {/* Collapsible Live Hardware & Clock Sync Diagnostics */}
+        <div className="border-t border-white/10 pt-2.5">
           <button
-            onClick={() => handleOffsetChange(Math.min(200, manualOffset + 5))}
-            className="py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] active:scale-90 text-[10px] font-mono text-white/70 border border-white/10 transition-transform"
+            type="button"
+            onClick={() => {
+              hapticSelection();
+              setShowDiagnostics((prev) => !prev);
+            }}
+            className="w-full flex items-center justify-between text-[11px] text-white/65 hover:text-white transition-colors"
           >
-            +5ms
+            <span className="flex items-center gap-1.5 font-medium">
+              <Activity size={12} className="text-emerald-400" />
+              Sync Diagnostics
+            </span>
+            <span className="flex items-center gap-2 font-mono text-[10px] text-white/50">
+              <span>
+                {diag.clock.minRttMs.toFixed(0)}ms RTT · {diag.clock.driftPpm >= 0 ? `+${diag.clock.driftPpm}` : diag.clock.driftPpm}ppm
+              </span>
+              <ChevronDown size={13} className={cn('transition-transform', showDiagnostics && 'rotate-180')} />
+            </span>
           </button>
-          <button
-            onClick={() => handleOffsetChange(Math.min(200, manualOffset + 25))}
-            className="py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] active:scale-90 text-[10px] font-mono text-white/70 border border-white/10 transition-transform"
-          >
-            +25ms
-          </button>
+
+          {showDiagnostics && (
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[10px] font-mono">
+              <div className="bg-white/[0.04] rounded-lg px-2.5 py-1.5 border border-white/[0.07]">
+                <div className="text-white/40 text-[9px] uppercase">V-Clock Skew / Jitter</div>
+                <div className="text-white/90 mt-0.5">
+                  {diag.clock.driftPpm >= 0 ? `+${diag.clock.driftPpm}` : diag.clock.driftPpm}ppm · ±{diag.clock.jitterMs}ms
+                </div>
+              </div>
+              <div className="bg-white/[0.04] rounded-lg px-2.5 py-1.5 border border-white/[0.07]">
+                <div className="text-white/40 text-[9px] uppercase">Min RTT / Conf</div>
+                <div className="text-white/90 mt-0.5">
+                  {diag.clock.minRttMs}ms · {Math.round(diag.clock.confidence * 100)}%
+                </div>
+              </div>
+              <div className="bg-white/[0.04] rounded-lg px-2.5 py-1.5 border border-white/[0.07]">
+                <div className="text-white/40 text-[9px] uppercase">DSP Buffer / Trim</div>
+                <div className="text-white/90 mt-0.5">
+                  {diag.delayNodeMs}ms · {diag.dspTrimMs >= 0 ? `+${diag.dspTrimMs}` : diag.dspTrimMs}ms
+                </div>
+              </div>
+              <div className="bg-white/[0.04] rounded-lg px-2.5 py-1.5 border border-white/[0.07]">
+                <div className="text-white/40 text-[9px] uppercase">Audio HAL / Rate</div>
+                <div className="text-white/90 mt-0.5">
+                  {diag.halLatencyMs >= 0 ? `${diag.halLatencyMs}ms` : `${diag.dacLatencyMs}ms`} · {diag.activeRate.toFixed(4)}x
+                </div>
+              </div>
+              <div className="col-span-2 bg-white/[0.03] rounded-lg px-2.5 py-1 border border-white/[0.06] flex items-center justify-between text-[9.5px] text-white/55">
+                <span className="truncate">{diag.syncMode}</span>
+                <span>Err: {diag.driftErrMs >= 0 ? `+${diag.driftErrMs}` : diag.driftErrMs}ms</span>
+              </div>
+            </div>
+          )}
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
-  const refreshIp = useCallback(async () => {
+  const refreshIp = useCallback(async (ensureHostServer?: unknown) => {
     try {
-      await mediaNotificationService.startPartyServer().catch(() => {});
+      if (ensureHostServer === true || isHost) {
+        await mediaNotificationService.startPartyServer().catch(() => {});
+      }
       const details = await mediaNotificationService.getNetworkDetails();
       setNetworkDetails(details);
       if (details.ip && details.ip !== '127.0.0.1' && details.ip !== 'localhost') {
@@ -341,37 +478,36 @@ export default function PartyModeModal({
     } catch (e) {
       console.warn('[VEENA] Failed to get device network details', e);
     }
-  }, []);
+  }, [isHost]);
 
-  useEffect(() => {
-    refreshIp();
-  }, [refreshIp]);
-
-  // Keep mode in sync with session state
+  // Keep mode in sync with session state and ensure Host LAN IP is fresh
   useEffect(() => {
     if (roomCode) {
       if (isHost) {
         setMode('hosting');
+        refreshIp(true);
       } else {
         setMode('guest_session');
       }
     } else {
       setMode('menu');
     }
-  }, [roomCode, isHost]);
+  }, [roomCode, isHost, refreshIp]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const scannerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraSessionIdRef = useRef(0);
+  const uiTimersRef = useRef<{ copyCode?: number; copyUrl?: number; shake?: number }>({});
 
   const lastScanTime = useRef(0);
 
   // Check network status (Wi-Fi or LAN) and listen for changes
   useEffect(() => {
-    refreshIp();
+    refreshIp(isHost);
     const checkNetwork = () => {
-      refreshIp();
+      refreshIp(isHost);
     };
     window.addEventListener('online', checkNetwork);
     window.addEventListener('offline', checkNetwork);
@@ -382,11 +518,15 @@ export default function PartyModeModal({
       window.removeEventListener('offline', checkNetwork);
       window.removeEventListener('focus', checkNetwork);
       document.removeEventListener('visibilitychange', checkNetwork);
+      if (uiTimersRef.current.copyCode) clearTimeout(uiTimersRef.current.copyCode);
+      if (uiTimersRef.current.copyUrl) clearTimeout(uiTimersRef.current.copyUrl);
+      if (uiTimersRef.current.shake) clearTimeout(uiTimersRef.current.shake);
     };
-  }, [refreshIp]);
+  }, [refreshIp, isHost]);
 
   // Stop camera stream on cleanup
   const stopCamera = useCallback(() => {
+    cameraSessionIdRef.current++;
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
@@ -408,6 +548,7 @@ export default function PartyModeModal({
   }, [stopCamera]);
 
   const scanLoop = useCallback(() => {
+    if (!streamRef.current) return;
     const video = videoRef.current;
     const canvas = scannerCanvasRef.current;
     if (!video || !canvas || video.readyState !== video.HAVE_ENOUGH_DATA) {
@@ -457,8 +598,9 @@ export default function PartyModeModal({
   }, [onJoinRoom, stopCamera]);
 
   // Start Camera QR Scanner when joining in camera mode
-  const startCamera = useCallback(async () => {
+  const startCamera = useCallback(async (promptIfDenied = true) => {
     stopCamera();
+    const sessionId = ++cameraSessionIdRef.current;
     setCameraError(null);
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setCameraError('Live video stream is restricted by browser security. Please enter the 6-digit code.');
@@ -466,29 +608,60 @@ export default function PartyModeModal({
     }
     try {
       if (Capacitor.isNativePlatform()) {
-        const granted = await mediaNotificationService.requestCameraPermission();
+        let granted = await mediaNotificationService.hasCameraPermission();
+        if (sessionId !== cameraSessionIdRef.current) return;
+        if (!granted && promptIfDenied) {
+          granted = await mediaNotificationService.requestCameraPermission();
+          if (sessionId !== cameraSessionIdRef.current) return;
+        }
         if (!granted) {
           setCameraError('permission_denied');
           return;
         }
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        if (sessionId !== cameraSessionIdRef.current) return;
       }
       const constraints: MediaStreamConstraints = {
         video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.setAttribute('playsinline', 'true');
-        videoRef.current.setAttribute('autoplay', 'true');
-        videoRef.current.muted = true;
-        await videoRef.current.play();
-        setIsScanning(true);
-        scanLoop();
+      let stream: MediaStream | null = null;
+      let lastErr: any = null;
+      const delays = [0, 200, 500];
+      for (const delay of delays) {
+        if (delay > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          if (sessionId !== cameraSessionIdRef.current) return;
+        }
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          if (err?.name !== 'NotAllowedError' && err?.name !== 'PermissionDeniedError' && err?.name !== 'NotReadableError') {
+            break;
+          }
+        }
       }
+      if (!stream) throw lastErr || new Error('Failed to open camera stream');
+      if (sessionId !== cameraSessionIdRef.current || !videoRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      streamRef.current = stream;
+      videoRef.current.srcObject = stream;
+      videoRef.current.setAttribute('playsinline', 'true');
+      videoRef.current.setAttribute('autoplay', 'true');
+      videoRef.current.muted = true;
+      await videoRef.current.play();
+      if (sessionId !== cameraSessionIdRef.current) {
+        stopCamera();
+        return;
+      }
+      setIsScanning(true);
+      scanLoop();
     } catch (err: any) {
+      if (sessionId !== cameraSessionIdRef.current) return;
       console.warn('[VEENA Camera Scan Error]', err);
       stopCamera();
       const isDenied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
@@ -498,25 +671,93 @@ export default function PartyModeModal({
 
   useEffect(() => {
     if (mode === 'joining' && joinTab === 'camera') {
-      startCamera();
+      startCamera(true);
     } else {
       stopCamera();
     }
   }, [mode, joinTab, startCamera, stopCamera]);
 
-  // Determine LAN / accessible host IP address
-  const activeHost = hostIp || detectedIp || '';
+  // Instant Camera Permission Recovery: when user grants Camera in OS dialog or returns from App Settings,
+  // auto-detect grant and restart scanner cleanly without forcing a tab switch.
+  useEffect(() => {
+    if (mode !== 'joining' || joinTab !== 'camera') return;
+    let cancelled = false;
+    let listenerSub: { remove: () => Promise<void> } | null = null;
+
+    const retryIfPermitted = async () => {
+      if (cancelled || streamRef.current) return;
+      try {
+        if (Capacitor.isNativePlatform()) {
+          const granted = await mediaNotificationService.hasCameraPermission();
+          if (!granted || cancelled) return;
+        }
+        startCamera(false);
+      } catch (_) {}
+    };
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        retryIfPermitted();
+      }
+    };
+
+    if (Capacitor.isNativePlatform()) {
+      CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) retryIfPermitted();
+      }).then((sub) => {
+        if (cancelled) sub.remove().catch(() => {});
+        else listenerSub = sub;
+      }).catch(() => {});
+    }
+
+    window.addEventListener('focus', retryIfPermitted);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      if (listenerSub) listenerSub.remove().catch(() => {});
+      window.removeEventListener('focus', retryIfPermitted);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [mode, joinTab, startCamera]);
+
+  const isLoopbackHost = (ip?: string) =>
+    !ip || ip === '127.0.0.1' || ip === 'localhost' || ip === '::1';
+
+  const cleanWifiIp = !isLoopbackHost(networkDetails.wifiIp) ? networkDetails.wifiIp : undefined;
+  const cleanHotspotIp = !isLoopbackHost(networkDetails.hotspotIp) ? networkDetails.hotspotIp : undefined;
+  const canSwitchNetwork = Boolean(isHost && cleanWifiIp && cleanHotspotIp && cleanWifiIp !== cleanHotspotIp);
+
+  const selectedHostIp = canSwitchNetwork
+    ? (preferredNetMode === 'hotspot' ? cleanHotspotIp : cleanWifiIp)
+    : (cleanWifiIp || cleanHotspotIp || (!isLoopbackHost(detectedIp) ? detectedIp : ''));
+
+  const activeNetworkLabel = canSwitchNetwork
+    ? (preferredNetMode === 'hotspot' ? 'Hotspot' : 'Wi-Fi')
+    : cleanWifiIp
+      ? 'Wi-Fi'
+      : (cleanHotspotIp || networkDetails.networkType === 'hotspot')
+        ? 'Hotspot'
+        : 'LAN';
+
+  // Determine real LAN / Hotspot host IP address (never expose loopback 127.0.0.1 in Host QR/link)
+  const activeHost = isHost
+    ? (selectedHostIp || (!isLoopbackHost(hostIp) ? hostIp : ''))
+    : (!isLoopbackHost(hostIp) ? hostIp : (selectedHostIp || ''));
 
   const joinUrl = activeHost
     ? `http://${activeHost}:8765/?party=${roomCode}&host=${activeHost}`
     : `/?party=${roomCode}`;
+  const displayJoinUrl = activeHost
+    ? `http://${activeHost}:8765/?party=${roomCode}`
+    : 'Connect Wi-Fi or Hotspot for LAN link';
 
   const copyCode = async () => {
     try {
       await navigator.clipboard.writeText(roomCode);
       hapticSuccess();
       setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
+      if (uiTimersRef.current.copyCode) clearTimeout(uiTimersRef.current.copyCode);
+      uiTimersRef.current.copyCode = window.setTimeout(() => setCopiedCode(false), 2000);
     } catch {}
   };
 
@@ -525,7 +766,8 @@ export default function PartyModeModal({
       await navigator.clipboard.writeText(joinUrl);
       hapticSuccess();
       setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 2000);
+      if (uiTimersRef.current.copyUrl) clearTimeout(uiTimersRef.current.copyUrl);
+      uiTimersRef.current.copyUrl = window.setTimeout(() => setCopiedUrl(false), 2000);
     } catch {}
   };
 
@@ -560,7 +802,8 @@ export default function PartyModeModal({
     setIsVerifying(false);
     setJoinError(msg);
     setShakeError(true);
-    setTimeout(() => setShakeError(false), 800);
+    if (uiTimersRef.current.shake) clearTimeout(uiTimersRef.current.shake);
+    uiTimersRef.current.shake = window.setTimeout(() => setShakeError(false), 800);
   };
 
   const handleManualJoin = async (overrideCode?: string) => {
@@ -609,6 +852,156 @@ export default function PartyModeModal({
     }
   };
 
+  const liveProgress = usePlaybackProgress();
+  const effectiveProgress = liveProgress || progress;
+
+  const renderTransportCard = (canControl: boolean) => {
+    if (!currentTrack) {
+      return (
+        <div className="bg-black/40 backdrop-blur-xl rounded-2xl p-3.5 border border-white/15 flex items-center gap-3 text-white/45 text-xs">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center flex-shrink-0">
+            <Music2 size={18} className="text-white/40" />
+          </div>
+          <span>Select a track to start synchronized playback</span>
+        </div>
+      );
+    }
+
+    const dur = currentTrack.duration || 0;
+    const pct = Math.max(0, Math.min(100, (effectiveProgress || 0) * 100));
+
+    return (
+      <div className="bg-black/45 backdrop-blur-2xl rounded-2xl p-3.5 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] space-y-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-white/5 flex-shrink-0 border border-white/15">
+            <CachedImage src={currentTrack.artworkUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
+            {isPlaying && (
+              <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px] flex items-center justify-center">
+                <MusicalWaves isPlaying={isPlaying} size="sm" color="#FA2D48" />
+              </div>
+            )}
+          </div>
+          <div className="flex-1 min-w-0">
+            <MarqueeText
+              text={currentTrack.title}
+              active
+              className="text-white font-bold text-sm leading-tight"
+            />
+            <MarqueeText
+              text={currentTrack.artist}
+              active
+              className="text-white/55 text-xs mt-0.5 leading-tight"
+            />
+          </div>
+          {!canControl && (
+            <span
+              title="Host controls playback"
+              className="flex items-center gap-1 px-2 py-1 rounded-full bg-white/[0.06] border border-white/10 text-[10px] font-semibold text-white/45 flex-shrink-0"
+            >
+              <Lock size={10} />
+              <span>Locked</span>
+            </span>
+          )}
+        </div>
+
+        {/* Interactive Timeline Bar */}
+        <div
+          role="slider"
+          aria-label="Party Playback Position"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(pct)}
+          onClick={(e) => {
+            if (!canControl || !onSeek) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+            hapticSelection();
+            onSeek(ratio);
+          }}
+          className={cn(
+            'relative h-2 rounded-full bg-white/10 overflow-hidden',
+            canControl ? 'cursor-pointer' : 'cursor-default opacity-80'
+          )}
+        >
+          <div
+            className="h-full bg-gradient-to-r from-[#FA2D48] to-[#FF5E74] rounded-full transition-[width] duration-150"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+
+        {/* Play / Pause / Prev / Next Controls */}
+        <div className="flex items-center justify-between pt-0.5">
+          <span className="text-[10px] font-mono text-white/40 w-10">
+            {dur > 0 ? `${Math.floor(((effectiveProgress || 0) * dur) / 60)}:${String(Math.floor(((effectiveProgress || 0) * dur) % 60)).padStart(2, '0')}` : '0:00'}
+          </span>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={!canControl}
+              onClick={() => {
+                if (!canControl) return;
+                hapticLight();
+                onPrevTrack?.();
+              }}
+              aria-label="Previous track"
+              className={cn(
+                'w-9 h-9 rounded-full flex items-center justify-center transition-all',
+                canControl
+                  ? 'bg-white/[0.08] hover:bg-white/[0.14] text-white active:scale-90 border border-white/10'
+                  : 'bg-white/[0.03] text-white/25 cursor-not-allowed border border-white/5'
+              )}
+            >
+              <SkipBack size={16} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                hapticMedium();
+                if (isPlaying) onPause?.();
+                else onPlay?.();
+              }}
+              aria-label={isBuffering ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
+              className="w-10 h-10 rounded-full flex items-center justify-center transition-all shadow-md bg-[#FA2D48] text-white hover:bg-[#ff3b56] active:scale-90 shadow-[0_4px_16px_rgba(250,45,72,0.45)]"
+            >
+              {isBuffering ? (
+                <Loader2 size={18} className="animate-spin text-white" />
+              ) : isPlaying ? (
+                <Pause size={18} fill="currentColor" />
+              ) : (
+                <Play size={18} fill="currentColor" className="ml-0.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={!canControl}
+              onClick={() => {
+                if (!canControl) return;
+                hapticLight();
+                onNextTrack?.();
+              }}
+              aria-label="Next track"
+              className={cn(
+                'w-9 h-9 rounded-full flex items-center justify-center transition-all',
+                canControl
+                  ? 'bg-white/[0.08] hover:bg-white/[0.14] text-white active:scale-90 border border-white/10'
+                  : 'bg-white/[0.03] text-white/25 cursor-not-allowed border border-white/5'
+              )}
+            >
+              <SkipForward size={16} />
+            </button>
+          </div>
+
+          <span className="text-[10px] font-mono text-white/40 w-10 text-right">
+            {dur > 0 ? `${Math.floor(dur / 60)}:${String(Math.floor(dur % 60)).padStart(2, '0')}` : '0:00'}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
   // Desktop / Physical Keyboard input support for Party Room Code (0-9, Backspace, Delete, Enter)
   useEffect(() => {
     if (mode !== 'joining') return;
@@ -646,26 +1039,29 @@ export default function PartyModeModal({
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 select-none animate-in fade-in duration-200"
+      className="fixed inset-0 z-[200] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 select-none veena-fade-in"
       role="dialog"
       aria-modal="true"
       aria-label="VEENA Party Mode"
     >
-      <div className="absolute inset-0 bg-black/80 backdrop-blur-md" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/75" onClick={onClose} />
 
       <div
         onClick={(e) => e.stopPropagation()}
         className={cn(
-          'relative z-10 w-full max-w-md landscape:max-w-4xl md:max-w-3xl max-h-[92vh] overflow-y-auto rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
-          'bg-[#0C0C10]/95 backdrop-blur-3xl border border-white/20 shadow-[0_24px_80px_rgba(0,0,0,0.95),inset_0_1px_1.5px_rgba(255,255,255,0.3)]',
+          'relative z-10 w-full max-w-[min(96vw,28rem)] landscape:max-w-[min(95vw,52rem)] md:max-w-[min(94vw,48rem)] lg:max-w-[min(92vw,54rem)] max-h-[92vh] overflow-y-auto overflow-x-hidden rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
+          'veena-liquid-sheet veena-sheet-in',
           'flex flex-col p-4 sm:p-6 space-y-4'
         )}
       >
+        <div className="absolute top-0 left-8 right-8 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.08] pb-4 flex-shrink-0">
           <div className="flex items-center gap-3">
             {mode !== 'menu' && !roomCode && (
               <button
+                type="button"
+                aria-label="Back"
                 onClick={() => {
                   hapticSelection();
                   stopCamera();
@@ -823,17 +1219,17 @@ export default function PartyModeModal({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 landscape:grid-cols-2 md:grid-cols-2 gap-4 items-start">
+              <div className="grid grid-cols-1 landscape:grid-cols-2 md:grid-cols-2 gap-4 items-start min-w-0">
                 {/* Left Column: Metrics, Room Code & QR */}
-                <div className="space-y-4">
+                <div className="space-y-4 min-w-0">
                   {/* Sync metrics bar */}
                 <div className="grid grid-cols-3 gap-2">
                   <div className="bg-black/40 backdrop-blur-xl rounded-2xl p-2.5 text-center border border-white/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]">
-                    <p className="text-white text-sm font-black">{Math.round(lagMs)}ms</p>
+                    <p className="text-white text-sm font-black">{Math.round(liveStats.lag)}ms</p>
                     <p className="text-white/40 text-[9px] uppercase tracking-wider font-semibold">Latency</p>
                   </div>
                   <div className="bg-black/40 backdrop-blur-xl rounded-2xl p-2.5 text-center border border-white/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]">
-                    <p className="text-white text-sm font-black">{Math.round(driftMs)}ms</p>
+                    <p className="text-white text-sm font-black">{Math.round(liveStats.drift)}ms</p>
                     <p className="text-white/40 text-[9px] uppercase tracking-wider font-semibold">Offset</p>
                   </div>
                   <div className="bg-black/40 backdrop-blur-xl rounded-2xl p-2.5 text-center border border-white/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]">
@@ -844,16 +1240,50 @@ export default function PartyModeModal({
 
                 {/* Room code display */}
                 <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-4 space-y-3 border border-white/15 text-center shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)]">
-                  <div className="flex items-center justify-between px-1">
-                    <p className="text-white/50 text-[10px] font-bold tracking-widest uppercase">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <p className="text-white/50 text-[10px] font-bold tracking-widest uppercase whitespace-nowrap shrink-0">
                       Veena Sync Code
                     </p>
                     {activeHost && (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-                        {networkDetails.networkType === 'hotspot' ? 'Hotspot' : 'LAN'}: {activeHost}
+                      <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 whitespace-nowrap shrink-0">
+                        {activeNetworkLabel}: {activeHost}
                       </span>
                     )}
                   </div>
+                  {canSwitchNetwork && (
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hapticSelection();
+                          setPreferredNetMode('wifi');
+                        }}
+                        className={cn(
+                          'min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all active:scale-95 truncate',
+                          preferredNetMode === 'wifi'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
+                            : 'text-white/55 hover:text-white border border-transparent'
+                        )}
+                      >
+                        Wi-Fi · {cleanWifiIp}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hapticSelection();
+                          setPreferredNetMode('hotspot');
+                        }}
+                        className={cn(
+                          'min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all active:scale-95 truncate',
+                          preferredNetMode === 'hotspot'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm'
+                            : 'text-white/55 hover:text-white border border-transparent'
+                        )}
+                      >
+                        Hotspot · {cleanHotspotIp}
+                      </button>
+                    </div>
+                  )}
                   <div className="flex items-center justify-center gap-1.5 sm:gap-2">
                     {roomCode.split('').map((digit, i) => (
                       <span
@@ -876,21 +1306,25 @@ export default function PartyModeModal({
                 {/* Real QR Code Display */}
                 <div className="flex flex-col items-center gap-3 bg-black/40 backdrop-blur-2xl p-4 rounded-2xl border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)]">
                   <RealQrCodeDisplay url={joinUrl} size={150} />
-                  <div className="text-center space-y-1">
+                  <div className="w-full text-center space-y-2">
                     <p className="text-white font-bold text-xs flex items-center justify-center gap-1.5">
                       <QrCode size={14} className="text-[#FA2D48]" />
                       <span>Scan to Join Instantly</span>
                     </p>
-                    <div className="flex items-center justify-center gap-1.5 px-2">
-                      <p className="text-white/50 text-[11px] font-mono break-all">
-                        {joinUrl}
-                      </p>
+                    <div className="flex items-center justify-center gap-2 w-full min-w-0 px-1">
+                      <span
+                        title={joinUrl}
+                        className="min-w-0 truncate px-3 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-white/70 text-[11px] font-mono select-all"
+                      >
+                        {displayJoinUrl}
+                      </span>
                       <button
                         onClick={refreshIp}
                         title="Refresh Local IP"
-                        className="p-1 rounded-full bg-white/10 text-white/50 hover:text-white transition-colors"
+                        aria-label="Refresh Local IP"
+                        className="flex-shrink-0 w-9 h-9 flex items-center justify-center rounded-full bg-white/10 text-white/60 hover:text-white transition-colors"
                       >
-                        <RefreshCw size={11} />
+                        <RefreshCw size={13} />
                       </button>
                     </div>
                   </div>
@@ -905,18 +1339,24 @@ export default function PartyModeModal({
                 </div>
                 </div>
 
-                {/* Right Column: V-Lock, DJ Democracy, Participants & End */}
-                <div className="space-y-4">
+                {/* Right Column: Transport Controls, V-Lock, DJ Democracy, Participants & End */}
+                <div className="space-y-4 min-w-0">
+
+            {/* Live Synced Transport Controls */}
+            {renderTransportCard(true)}
 
             {/* V-Lock Hardware Latency & Audio Route Card */}
             {renderVLockCard()}
 
             {/* Host Toggle: DJ Democracy */}
-            <div
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isDjDemocracy}
               onClick={handleToggleDemocracy}
-              className="bg-black/40 backdrop-blur-2xl rounded-2xl p-4 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex items-center justify-between cursor-pointer active:scale-[0.98] transition-all"
+              className="w-full text-left bg-black/40 backdrop-blur-2xl rounded-2xl p-4 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex items-center justify-between cursor-pointer active:scale-[0.98] transition-all"
             >
-              <div className="space-y-0.5 pr-2">
+              <div className="space-y-0.5 pr-2 min-w-0">
                 <div className="flex items-center gap-2">
                   <ShieldCheck size={14} className={isDjDemocracy ? "text-emerald-400" : "text-amber-400"} />
                   <span className="text-white text-xs font-bold">DJ Democracy</span>
@@ -939,7 +1379,7 @@ export default function PartyModeModal({
                   <ToggleLeft size={32} className="text-white/30" />
                 )}
               </div>
-            </div>
+            </button>
 
             {/* User Management / Participants List */}
             <div className="space-y-2">
@@ -1003,9 +1443,9 @@ export default function PartyModeModal({
 
         {/* 3. GUEST SESSION DASHBOARD (When connected as listener) */}
         {mode === 'guest_session' && roomCode && (
-          <div className="grid grid-cols-1 landscape:grid-cols-2 md:grid-cols-2 gap-4 items-start">
+          <div className="grid grid-cols-1 landscape:grid-cols-2 md:grid-cols-2 gap-4 items-start min-w-0">
             {/* Left Column: Status, Track & Nickname */}
-            <div className="space-y-4">
+            <div className="space-y-4 min-w-0">
               {/* Status & Room Badge */}
             <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-4 border border-white/15 space-y-3">
               <div className="flex items-center justify-between">
@@ -1021,33 +1461,18 @@ export default function PartyModeModal({
               {/* Sync metrics */}
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <div className="bg-white/[0.04] rounded-xl p-2.5 text-center border border-white/10">
-                  <p className="text-white text-sm font-bold font-mono">{Math.round(lagMs)}ms</p>
+                  <p className="text-white text-sm font-bold font-mono">{Math.round(liveStats.lag)}ms</p>
                   <p className="text-white/40 text-[10px] uppercase font-semibold">Latency</p>
                 </div>
                 <div className="bg-white/[0.04] rounded-xl p-2.5 text-center border border-white/10">
-                  <p className="text-white text-sm font-bold font-mono">{Math.round(driftMs)}ms</p>
+                  <p className="text-white text-sm font-bold font-mono">{Math.round(liveStats.drift)}ms</p>
                   <p className="text-white/40 text-[10px] uppercase font-semibold">Clock Offset</p>
                 </div>
               </div>
             </div>
 
-            {/* Currently Synced Track */}
-            {currentTrack && (
-              <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-3.5 border border-white/15 flex items-center gap-3.5">
-                <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-white/5 flex-shrink-0 border border-white/10">
-                  <CachedImage src={currentTrack.artworkUrl} alt={currentTrack.title} className="w-full h-full object-cover" />
-                  {isPlaying && (
-                    <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px] flex items-center justify-center">
-                      <MusicalWaves isPlaying={isPlaying} size="sm" color="#FA2D48" />
-                    </div>
-                  )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-white font-bold text-sm truncate">{currentTrack.title}</p>
-                  <p className="text-white/50 text-xs truncate mt-0.5">{currentTrack.artist}</p>
-                </div>
-              </div>
-            )}
+            {/* Currently Synced Track + Conditional Transport Controls */}
+            {renderTransportCard(isDjDemocracy)}
 
             {/* User Management: Set Display Nickname */}
             <div className="bg-black/40 backdrop-blur-2xl rounded-2xl p-3.5 border border-white/15 space-y-2">
@@ -1085,16 +1510,16 @@ export default function PartyModeModal({
                   </button>
                 </div>
               ) : (
-                <div className="flex items-center gap-2">
-                  <span className="text-white text-sm font-bold">{userName}</span>
-                  <span className="text-white/30 text-[11px]">(Visible to everyone in room)</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-white text-sm font-bold truncate">{userName}</span>
+                  <span className="text-white/30 text-[11px] flex-shrink-0">(Visible to everyone in room)</span>
                 </div>
               )}
             </div>
             </div>
 
             {/* Right Column: Participants, V-Lock & Leave */}
-            <div className="space-y-4">
+            <div className="space-y-4 min-w-0">
             {/* Connected Participants */}
             {peers.length > 0 && (
               <div className="space-y-1.5">
@@ -1107,9 +1532,9 @@ export default function PartyModeModal({
                       key={peer.id}
                       className="flex items-center justify-between bg-black/30 backdrop-blur-md rounded-xl px-3 py-2 border border-white/15 shadow-sm"
                     >
-                      <div className="flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                        <span className="text-white text-xs font-medium">{peer.name}</span>
+                      <div className="flex items-center gap-2 min-w-0 flex-1 pr-2">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 flex-shrink-0" />
+                        <span className="text-white text-xs font-medium truncate">{peer.name}</span>
                       </div>
                       <span className="text-white/40 text-[11px] font-mono">{Math.round(peer.lagMs)}ms</span>
                     </div>
@@ -1146,7 +1571,7 @@ export default function PartyModeModal({
                 <div className="flex items-center gap-2.5 min-w-0">
                   <WifiOff size={16} className="text-amber-400 flex-shrink-0" />
                   <p className="text-white/80 text-xs leading-tight">
-                    Connect to the host's Wi-Fi or Hotspot to join.
+                    Join host Wi-Fi or Hotspot
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -1289,9 +1714,18 @@ export default function PartyModeModal({
                         <button
                           onClick={() => {
                             hapticLight();
-                            mediaNotificationService.openAppSettings();
+                            startCamera(true);
                           }}
                           className="w-full py-2.5 rounded-full bg-white text-black font-semibold text-xs active:scale-95 transition-all shadow-md"
+                        >
+                          Try Again
+                        </button>
+                        <button
+                          onClick={() => {
+                            hapticLight();
+                            mediaNotificationService.openAppSettings();
+                          }}
+                          className="w-full py-2 rounded-full bg-white/[0.12] hover:bg-white/[0.18] border border-white/20 text-white font-semibold text-xs active:scale-95 transition-all"
                         >
                           Open Settings
                         </button>
@@ -1300,7 +1734,7 @@ export default function PartyModeModal({
                             hapticKeyTick();
                             setJoinTab('keypad');
                           }}
-                          className="w-full py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.12] border border-white/15 text-white/80 font-medium text-xs active:scale-95 transition-all"
+                          className="w-full py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-white/75 font-medium text-xs active:scale-95 transition-all"
                         >
                           Enter Code Instead
                         </button>
@@ -1350,7 +1784,7 @@ export default function PartyModeModal({
 
                 {/* Real connection error message if join fails */}
                 {joinError && (
-                  <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/25 flex items-start gap-2.5 animate-in fade-in duration-200">
+                  <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/25 flex items-start gap-2.5 veena-fade-in">
                     <AlertCircle size={16} className="text-red-400 flex-shrink-0 mt-0.5" />
                     <p className="text-red-200 text-xs leading-relaxed font-medium">
                       {joinError}

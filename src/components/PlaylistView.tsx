@@ -10,19 +10,22 @@ import {
   deleteOfflineTrack, downloadPlaylist, getLikedPlaylist, LIKED_PLAYLIST_ID,
   removeTrackFromPlaylist, addTrackToPlaylist,
 } from '@/services/offlineStorage';
-import { CURATED_TRACKS, searchAll, type SearchResult } from '@/services/musicApi';
+import { CURATED_TRACKS, searchAll, buildTrack, type SearchResult } from '@/services/musicApi';
+import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 import { hapticSelection, hapticMedium, hapticSuccess, hapticLight } from '@/services/haptics';
 import { registerBackHandler } from '@/services/backHandler';
 import { CachedImage } from './ui/CachedImage';
+import MarqueeText from './ui/MarqueeText';
 import LocalMusicView from './LocalMusicView';
 import { localMusicService } from '@/services/localMusicService';
 
 interface PlaylistViewProps {
   onPlayTracks: (tracks: Track[], title: string) => void;
+  currentTrackId?: string;
   className?: string;
 }
 
-export default function PlaylistView({ onPlayTracks, className }: PlaylistViewProps) {
+export default function PlaylistView({ onPlayTracks, currentTrackId, className }: PlaylistViewProps) {
   const [activeTab, setActiveTab] = useState<'playlists' | 'downloads'>('playlists');
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [likedPlaylist, setLikedPlaylist] = useState<Playlist | null>(null);
@@ -71,10 +74,19 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
 
   useEffect(() => {
     loadData();
+    const onTaste = () => { loadData(); };
+    window.addEventListener('veena_taste_updated', onTaste);
+    return () => {
+      window.removeEventListener('veena_taste_updated', onTaste);
+      if (deleteTimeoutRef.current) clearTimeout(deleteTimeoutRef.current);
+      if (deletePlTimeoutRef.current) clearTimeout(deletePlTimeoutRef.current);
+      if (removeTrackTimeoutRef.current) clearTimeout(removeTrackTimeoutRef.current);
+    };
   }, [loadData]);
 
-  // Handle back gesture for track picker modal, create modal, playlist detail, and local music sub-view
+  // Handle back gesture for track picker modal & create modal at high priority, playlist detail & local music at tab priority
   useEffect(() => {
+    if (!showTrackPicker && !showCreateModal) return;
     return registerBackHandler(() => {
       if (showTrackPicker) {
         setShowTrackPicker(false);
@@ -84,6 +96,12 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
         setShowCreateModal(false);
         return true;
       }
+      return false;
+    }, 80);
+  }, [showTrackPicker, showCreateModal]);
+
+  useEffect(() => {
+    return registerBackHandler(() => {
       if (showLocalMusic) {
         setShowLocalMusic(false);
         setLocalStats(localMusicService.getCachedStats());
@@ -94,8 +112,8 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
         return true;
       }
       return false;
-    });
-  }, [showTrackPicker, showCreateModal, showLocalMusic, selectedPlaylist]);
+    }, 10);
+  }, [showLocalMusic, selectedPlaylist]);
 
   const handleCreatePlaylist = async () => {
     if (!newTitle.trim()) return;
@@ -104,7 +122,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
       id: 'pl_' + Date.now(),
       title: newTitle.trim(),
       description: newDesc.trim(),
-      artworkUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&fit=crop&q=80',
+      artworkUrl: VEENA_DEFAULT_ARTWORK,
       tracks: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -160,11 +178,16 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
     e.stopPropagation();
     hapticSelection();
     setDownloadProgress(10);
-    await downloadPlaylist(pl, (prog, overall) => {
-      setDownloadProgress(overall);
-    });
-    setDownloadProgress(null);
-    await loadData();
+    try {
+      await downloadPlaylist(pl, (_prog, overall) => {
+        setDownloadProgress(overall);
+      });
+      await loadData();
+    } catch (err) {
+      console.warn('Playlist download failed:', err);
+    } finally {
+      setDownloadProgress(null);
+    }
   };
 
   const handleRemoveTrack = async (trackId: string, e: React.MouseEvent) => {
@@ -193,32 +216,26 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
     await loadData();
   };
 
-  // Search in picker
+  // Search in picker (preserve full ytVideoId & artwork upgrades via buildTrack)
   useEffect(() => {
     if (!pickerSearchQuery.trim()) {
       setSearchResults(CURATED_TRACKS as Track[]);
       return;
     }
+    let active = true;
     const timer = setTimeout(async () => {
       try {
         const results = await searchAll(pickerSearchQuery, 'lossless');
-        const mapped: Track[] = results.map((r: SearchResult) => ({
-          id: r.id,
-          title: r.title,
-          artist: r.artist,
-          album: r.album,
-          duration: r.duration,
-          artworkUrl: r.artworkUrl,
-          streamUrl: r.streamUrl,
-          source: 'lossless',
-          quality: 'lossless',
-        }));
-        setSearchResults(mapped);
+        const mapped = await Promise.all(results.map((r: SearchResult) => buildTrack(r, 'lossless')));
+        if (active) setSearchResults(mapped);
       } catch {
-        setSearchResults([]);
+        if (active) setSearchResults([]);
       }
     }, 300);
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [pickerSearchQuery]);
 
   // If viewing local music sub-view
@@ -230,6 +247,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
           setLocalStats(localMusicService.getCachedStats());
         }}
         onPlayTracks={onPlayTracks}
+        currentTrackId={currentTrackId}
         className={className}
       />
     );
@@ -241,23 +259,23 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
     return (
       <div className={cn('h-full flex flex-col px-3 sm:px-6 md:px-8 py-4 short-land:py-2 space-y-4 short-land:space-y-2 select-none max-w-[1600px] mx-auto w-full', className)}>
         {/* Navigation & Actions */}
-        <div className="flex items-center justify-between flex-shrink-0">
+        <div className="flex items-center justify-between gap-2 flex-shrink-0">
           <button
             onClick={() => {
               hapticSelection();
               setSelectedPlaylist(null);
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 short-land:py-1 rounded-full bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-all active:scale-95 cursor-pointer z-10"
+            className="flex items-center gap-1.5 px-3 py-1.5 short-land:py-1 rounded-full bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition-all active:scale-95 cursor-pointer z-10 whitespace-nowrap shrink-0"
           >
-            <ArrowLeft size={14} className="pointer-events-none" />
+            <ArrowLeft size={14} className="pointer-events-none shrink-0" />
             <span className="pointer-events-none">Back to Library</span>
           </button>
 
           <button
             onClick={() => setShowTrackPicker(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 short-land:py-1 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-xs font-bold text-white transition-all active:scale-95 shadow-md"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 short-land:py-1 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-xs font-bold text-white transition-all active:scale-95 shadow-md whitespace-nowrap shrink-0"
           >
-            <Plus size={14} />
+            <Plus size={14} className="shrink-0" />
             <span>Add Songs</span>
           </button>
         </div>
@@ -283,9 +301,12 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
             <span className="text-[10px] font-bold text-[#FA2D48] uppercase tracking-wider">
               {isLiked ? 'Favorites Collection' : 'Custom Playlist'}
             </span>
-            <h2 className="text-white font-extrabold text-lg sm:text-xl truncate tracking-tight">
-              {selectedPlaylist.title}
-            </h2>
+            <MarqueeText
+              as="h2"
+              text={selectedPlaylist.title}
+              active={!!currentTrackId && selectedPlaylist.tracks.some((t) => t.id === currentTrackId)}
+              className="text-white font-extrabold text-lg sm:text-xl tracking-tight"
+            />
             <p className="text-white/40 text-xs">
               {selectedPlaylist.tracks.length} tracks {selectedPlaylist.description ? `· ${selectedPlaylist.description}` : ''}
             </p>
@@ -309,9 +330,9 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
               </button>
 
               <button
-                disabled={selectedPlaylist.tracks.length === 0}
+                disabled={selectedPlaylist.tracks.length === 0 || downloadProgress !== null}
                 onClick={(e) => handleDownloadPlaylist(selectedPlaylist, e)}
-                className="p-1.5 rounded-full bg-white/10 hover:bg-white/15 text-white/70 hover:text-white transition-colors"
+                className="p-2 -m-0.5 rounded-full bg-white/10 hover:bg-white/15 text-white/70 hover:text-white transition-colors disabled:opacity-40"
                 title="Download for offline"
               >
                 <Download size={14} />
@@ -320,8 +341,21 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
           </div>
         </div>
 
+        {/* Detail Download Progress Banner */}
+        {downloadProgress !== null && (
+          <div className="bg-white/[0.06] rounded-xl p-3 space-y-1.5 border border-[#FA2D48]/30 flex-shrink-0">
+            <div className="flex justify-between text-xs text-[#FA2D48]">
+              <span>Downloading playlist to offline storage...</span>
+              <span className="font-mono">{downloadProgress}%</span>
+            </div>
+            <div className="w-full bg-white/10 h-1.5 rounded-full overflow-hidden">
+              <div className="bg-[#FA2D48] h-full transition-all duration-300" style={{ width: `${downloadProgress}%` }} />
+            </div>
+          </div>
+        )}
+
         {/* Tracks List */}
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y space-y-1.5 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
           {selectedPlaylist.tracks.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-48 gap-3 text-center">
               <Music size={32} className="text-white/20" />
@@ -339,25 +373,47 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
           ) : (
             selectedPlaylist.tracks.map((tr, idx) => (
               <div
-                key={tr.id}
+                key={`${tr.id}_${idx}`}
                 onClick={() => onPlayTracks(selectedPlaylist.tracks.slice(idx), selectedPlaylist.title)}
-                className="bg-white/[0.04] hover:bg-white/[0.08] border border-white/5 rounded-2xl p-2.5 flex items-center justify-between cursor-pointer transition-all group"
+                className="veena-list-row bg-white/[0.04] hover:bg-white/[0.08] border border-white/5 rounded-2xl p-2.5 flex items-center justify-between cursor-pointer transition-colors group"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="text-xs font-mono text-white/30 w-4 text-center">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <span className="text-xs font-mono text-white/30 w-4 text-center shrink-0">
                     {idx + 1}
                   </span>
                   <div className="w-10 h-10 rounded-xl bg-white/5 overflow-hidden flex-shrink-0">
                     <CachedImage src={tr.artworkUrl} alt={tr.title} className="w-full h-full object-cover" />
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-white font-semibold text-xs truncate">{tr.title}</p>
-                    <p className="text-white/40 text-[11px] truncate">{tr.artist}</p>
+                  <div className="min-w-0 flex-1">
+                    {currentTrackId === tr.id ? (
+                      <MarqueeText
+                        as="p"
+                        text={tr.title}
+                        active
+                        className="font-semibold text-xs text-[#FA2D48]"
+                      />
+                    ) : (
+                      <p className="truncate font-semibold text-xs text-white">
+                        {tr.title}
+                      </p>
+                    )}
+                    {currentTrackId === tr.id ? (
+                      <MarqueeText
+                        as="p"
+                        text={tr.artist}
+                        active
+                        className="text-white/40 text-[11px]"
+                      />
+                    ) : (
+                      <p className="truncate text-white/40 text-[11px]">
+                        {tr.artist}
+                      </p>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 pl-2 flex-shrink-0">
-                  <span className="text-white/30 text-[11px] font-mono">
+                <div className="flex items-center gap-2 pl-2 flex-shrink-0">
+                  <span className="w-11 text-right text-white/35 text-[11px] font-mono tabular-nums shrink-0">
                     {Math.floor(tr.duration / 60)}:{(tr.duration % 60).toString().padStart(2, '0')}
                   </span>
                   <button
@@ -382,9 +438,14 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
 
         {/* Track Picker Modal */}
         {showTrackPicker && (
-          <div className="fixed inset-0 z-[250] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Add songs to ${selectedPlaylist.title}`}
+            className="fixed inset-0 z-[250] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-md veena-fade-in"
+          >
             <div className="absolute inset-0" onClick={() => setShowTrackPicker(false)} />
-            <div className="relative z-10 w-full max-w-md max-h-[85vh] rounded-t-3xl sm:rounded-3xl bg-black/60 backdrop-blur-3xl border border-white/20 shadow-[0_24px_80px_rgba(0,0,0,0.95),inset_0_1px_1.5px_rgba(255,255,255,0.3)] flex flex-col p-5 space-y-4">
+            <div className="relative z-10 w-full max-w-md max-h-[85vh] rounded-t-3xl sm:rounded-3xl veena-liquid-sheet veena-sheet-in flex flex-col p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 flex-shrink-0">
                 <div className="flex items-center gap-2">
                   <Plus size={16} className="text-[#FA2D48]" />
@@ -476,7 +537,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
               hapticSelection();
               setShowCreateModal(true);
             }}
-            className="short-land:hidden px-3.5 py-1.5 rounded-full flex items-center gap-1.5 text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm"
+            className="short-land:hidden min-h-[36px] px-3.5 py-1.5 rounded-full flex items-center gap-1.5 text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm"
           >
             <Plus size={14} />
             <span>New Playlist</span>
@@ -491,7 +552,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
               setActiveTab('playlists');
             }}
             className={cn(
-              'flex-1 py-2 short-land:py-1 rounded-xl short-land:rounded-lg text-xs short-land:text-[11px] font-semibold transition-all whitespace-nowrap px-2',
+              'flex-1 min-h-[36px] py-2 short-land:min-h-[32px] short-land:py-1 rounded-xl short-land:rounded-lg text-xs short-land:text-[11px] font-semibold transition-all whitespace-nowrap px-2',
               activeTab === 'playlists'
                 ? 'bg-white/[0.18] backdrop-blur-xl border border-white/25 shadow-sm text-white font-bold'
                 : 'text-white/60 hover:text-white border border-transparent'
@@ -505,7 +566,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
               setActiveTab('downloads');
             }}
             className={cn(
-              'flex-1 py-2 short-land:py-1 rounded-xl short-land:rounded-lg text-xs short-land:text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap px-2',
+              'flex-1 min-h-[36px] py-2 short-land:min-h-[32px] short-land:py-1 rounded-xl short-land:rounded-lg text-xs short-land:text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap px-2',
               activeTab === 'downloads'
                 ? 'bg-white/[0.18] backdrop-blur-xl border border-white/25 shadow-sm text-white font-bold'
                 : 'text-white/60 hover:text-white border border-transparent'
@@ -531,9 +592,9 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
       {/* Download progress banner */}
       {downloadProgress !== null && (
         <div className="bg-white/[0.06] rounded-xl p-3 space-y-1.5 border border-[#FA2D48]/30">
-          <div className="flex justify-between text-xs text-[#FA2D48]">
-            <span>Downloading playlist to offline storage...</span>
-            <span className="font-mono">{downloadProgress}%</span>
+          <div className="flex items-center justify-between gap-2 text-xs text-[#FA2D48]">
+            <span className="truncate min-w-0">Downloading offline...</span>
+            <span className="font-mono whitespace-nowrap shrink-0">{downloadProgress}%</span>
           </div>
           <div className="w-full bg-white/10 h-1.5 rounded-full overflow-hidden">
             <div className="bg-[#FA2D48] h-full transition-all duration-300" style={{ width: `${downloadProgress}%` }} />
@@ -542,7 +603,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
       )}
 
       {/* Content list (multi-column grid on foldables/tablets/desktop & short-landscape) */}
-      <div className="flex-1 overflow-y-auto space-y-2.5 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-3 md:auto-rows-max short-land:space-y-0 short-land:grid short-land:grid-cols-2 md:short-land:grid-cols-3 short-land:gap-2.5 short-land:auto-rows-max pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y space-y-2.5 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-3 md:auto-rows-max short-land:space-y-0 short-land:grid short-land:grid-cols-2 md:short-land:grid-cols-3 short-land:gap-2.5 short-land:auto-rows-max pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
         {activeTab === 'playlists' ? (
           <>
             {/* On This Device (Local Storage Hub Card) */}
@@ -551,9 +612,9 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
                 hapticSelection();
                 setShowLocalMusic(true);
               }}
-              className="bg-black/40 backdrop-blur-2xl border border-white/15 shadow-[0_8px_30px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] rounded-2xl p-3.5 flex items-center gap-3.5 cursor-pointer hover:border-white/30 transition-all group active:scale-[0.99]"
+              className="bg-[#121216]/90 border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.45)] rounded-2xl p-3.5 flex items-center gap-3.5 cursor-pointer hover:border-white/30 transition-colors group active:scale-[0.99]"
             >
-              <div className="w-12 h-12 rounded-xl bg-white/[0.08] backdrop-blur-2xl border border-white/20 flex items-center justify-center flex-shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.25)]">
+              <div className="w-12 h-12 rounded-xl bg-white/[0.08] border border-white/20 flex items-center justify-center flex-shrink-0">
                 <HardDrive size={20} strokeWidth={1.5} className="text-white/90" />
               </div>
 
@@ -576,9 +637,9 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
                   hapticSelection();
                   setSelectedPlaylist(likedPlaylist);
                 }}
-                className="bg-black/40 backdrop-blur-2xl border border-white/15 shadow-[0_8px_30px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] rounded-2xl p-3.5 flex items-center gap-3.5 cursor-pointer hover:border-white/30 transition-all group active:scale-[0.99]"
+                className="bg-[#121216]/90 border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.45)] rounded-2xl p-3.5 flex items-center gap-3.5 cursor-pointer hover:border-white/30 transition-colors group active:scale-[0.99]"
               >
-                <div className="w-12 h-12 rounded-xl bg-white/[0.08] backdrop-blur-2xl border border-white/20 flex items-center justify-center flex-shrink-0 shadow-[0_8px_24px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.25)]">
+                <div className="w-12 h-12 rounded-xl bg-white/[0.08] border border-white/20 flex items-center justify-center flex-shrink-0">
                   <Heart size={20} strokeWidth={1.5} className="text-white/90" />
                 </div>
                 <div className="flex-1 min-w-0">
@@ -610,7 +671,7 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
                     hapticSelection();
                     setSelectedPlaylist(pl);
                   }}
-                  className="bg-black/40 backdrop-blur-2xl border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.15)] rounded-2xl p-3 flex items-center gap-3.5 cursor-pointer hover:border-white/30 transition-all group active:scale-[0.99]"
+                  className="veena-list-row bg-[#121216]/90 border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.4)] rounded-2xl p-3 flex items-center gap-3.5 cursor-pointer hover:border-white/30 transition-colors group active:scale-[0.99]"
                 >
                   <div className="w-12 h-12 rounded-xl bg-white/5 overflow-hidden flex-shrink-0">
                     <CachedImage src={pl.artworkUrl} alt={pl.title} className="w-full h-full object-cover" />
@@ -662,14 +723,36 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
             <div
               key={tr.id}
               onClick={() => onPlayTracks([tr], tr.title)}
-              className="bg-black/40 backdrop-blur-2xl border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.15)] rounded-2xl p-3 flex items-center gap-3 cursor-pointer hover:border-white/30 transition-all group"
+              className="veena-list-row bg-[#121216]/90 border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.4)] rounded-2xl p-3 flex items-center gap-3 cursor-pointer hover:border-white/30 transition-colors group"
             >
               <div className="w-10 h-10 rounded-xl bg-white/5 overflow-hidden flex-shrink-0">
                 <CachedImage src={tr.artworkUrl} alt={tr.title} className="w-full h-full object-cover" />
               </div>
               <div className="flex-1 min-w-0">
-                <h3 className="text-white font-semibold text-sm truncate">{tr.title}</h3>
-                <p className="text-white/40 text-xs truncate">{tr.artist}</p>
+                {currentTrackId === tr.id ? (
+                  <MarqueeText
+                    as="h3"
+                    text={tr.title}
+                    active
+                    className="font-semibold text-sm text-[#FA2D48]"
+                  />
+                ) : (
+                  <h3 className="truncate font-semibold text-sm text-white">
+                    {tr.title}
+                  </h3>
+                )}
+                {currentTrackId === tr.id ? (
+                  <MarqueeText
+                    as="p"
+                    text={tr.artist}
+                    active
+                    className="text-white/40 text-xs"
+                  />
+                ) : (
+                  <p className="truncate text-white/40 text-xs">
+                    {tr.artist}
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-emerald-400 text-[10px] flex items-center gap-1 font-medium">
@@ -699,9 +782,20 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
 
       {/* Create Playlist Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create New Playlist"
+          className="fixed inset-0 z-[250] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md veena-fade-in"
+        >
           <div className="absolute inset-0" onClick={() => setShowCreateModal(false)} />
-          <div className="relative z-10 bg-black/60 backdrop-blur-3xl border border-white/20 rounded-3xl w-full max-w-sm p-5 space-y-4 shadow-[0_24px_80px_rgba(0,0,0,0.95),inset_0_1px_1.5px_rgba(255,255,255,0.3)]">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleCreatePlaylist();
+            }}
+            className="relative z-10 veena-liquid-sheet veena-sheet-in rounded-3xl w-full max-w-sm p-5 space-y-4"
+          >
             <h2 className="text-white font-bold text-sm">Create New Playlist</h2>
             <div className="space-y-3">
               <input
@@ -722,19 +816,21 @@ export default function PlaylistView({ onPlayTracks, className }: PlaylistViewPr
             </div>
             <div className="flex gap-2">
               <button
+                type="button"
                 onClick={() => setShowCreateModal(false)}
                 className="flex-1 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-xs text-white/70 hover:text-white font-semibold"
               >
                 Cancel
               </button>
               <button
-                onClick={handleCreatePlaylist}
-                className="flex-1 py-2.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-semibold text-xs shadow-md"
+                type="submit"
+                disabled={!newTitle.trim()}
+                className="flex-1 py-2.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-40 text-white font-semibold text-xs shadow-md"
               >
                 Create
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

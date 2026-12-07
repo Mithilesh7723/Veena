@@ -44,22 +44,78 @@ export const ROUTE_PROFILES: Record<AudioRouteType, VLockRouteProfile> = {
   },
 };
 
+export interface NativeAudioTelemetry {
+  route: AudioRouteType;
+  deviceName: string;
+  defaultLatencyMs: number;
+  nativeHalLatencyMs: number;
+  sampleRateHz: number;
+  framesPerBuffer: number;
+  bufferFrameMs: number;
+}
+
+const DEVICE_OFFSETS_KEY = 'veena_vlock_device_offsets_v2';
+
 export class VLock {
   private activeRoute: AudioRouteType = 'speaker';
-  private manualOffsetMs = 0; // User manual nudge from -200ms to +200ms
+  private activeDeviceName = 'Built-in Speaker';
+  private manualOffsetMs = 0; // User manual nudge from -500ms (Late) to +500ms (Ahead)
+  private webPipelineLatencyMs = 0;
+  private nativeHalLatencyMs = -1;
+  private nativeDefaultLatencyMs: number | null = null;
+  private sampleRateHz = 48000;
+  private bufferFrameMs = 0;
+  private perDeviceOffsets: Record<string, number> = {};
+  private listeners = new Set<(deltaMs: number) => void>();
 
   constructor() {
     this._loadSavedSettings();
   }
 
+  public subscribe(listener: (deltaMs: number) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private _emitDelta(deltaMs: number) {
+    if (deltaMs === 0) return;
+    this.listeners.forEach((cb) => {
+      try { cb(deltaMs); } catch (_) {}
+    });
+  }
+
+  private getDeviceKey(route = this.activeRoute, name = this.activeDeviceName): string {
+    const cleanName = (name || route).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return `${route}:${cleanName || 'default'}`;
+  }
+
   private _loadSavedSettings(): void {
     try {
       if (typeof localStorage !== 'undefined') {
+        const rawMap = localStorage.getItem(DEVICE_OFFSETS_KEY);
+        if (rawMap) {
+          const parsed = JSON.parse(rawMap);
+          if (parsed && typeof parsed === 'object') {
+            for (const [k, v] of Object.entries(parsed)) {
+              const num = Number(v);
+              if (!isNaN(num)) {
+                this.perDeviceOffsets[k] = Math.max(-500, Math.min(500, Math.round(num)));
+              }
+            }
+          }
+        }
+        const curKey = this.getDeviceKey();
+        if (typeof this.perDeviceOffsets[curKey] === 'number') {
+          this.manualOffsetMs = this.perDeviceOffsets[curKey];
+          return;
+        }
         const saved = localStorage.getItem('veena_vlock_manual_offset_ms');
         if (saved !== null) {
           const val = Number(saved);
-          if (!isNaN(val) && val >= -300 && val <= 300) {
-            this.manualOffsetMs = val;
+          if (!isNaN(val)) {
+            this.manualOffsetMs = Math.max(-500, Math.min(500, Math.round(val)));
           }
         }
       }
@@ -67,49 +123,115 @@ export class VLock {
   }
 
   /**
-   * Sets the detected or reported audio route.
+   * Ingests real Android HAL / AudioDeviceInfo telemetry and auto-restores per-device user offset memory.
    */
-  public setRoute(route: AudioRouteType): void {
-    this.activeRoute = route;
+  public setNativeAudioTelemetry(info: NativeAudioTelemetry): void {
+    const prevComp = this.totalCompensationMs;
+    const prevKey = this.getDeviceKey();
+    const nextRoute = info.route || 'speaker';
+    const nextName = (info.deviceName || '').trim() || (ROUTE_PROFILES[nextRoute]?.label ?? 'Speaker');
+    const nextKey = this.getDeviceKey(nextRoute, nextName);
+
+    this.activeRoute = nextRoute;
+    this.activeDeviceName = nextName;
+    this.nativeDefaultLatencyMs = typeof info.defaultLatencyMs === 'number' ? Math.max(0, info.defaultLatencyMs) : null;
+    this.nativeHalLatencyMs = typeof info.nativeHalLatencyMs === 'number' ? info.nativeHalLatencyMs : -1;
+    this.sampleRateHz = info.sampleRateHz || 48000;
+    this.bufferFrameMs = info.bufferFrameMs || 0;
+
+    if (nextKey !== prevKey) {
+      this.manualOffsetMs = typeof this.perDeviceOffsets[nextKey] === 'number' ? this.perDeviceOffsets[nextKey] : 0;
+    }
+
+    const delta = this.totalCompensationMs - prevComp;
+    this._emitDelta(delta);
   }
 
   /**
-   * Updates user's manual micro-offset in milliseconds (-200ms to +200ms).
+   * Sets detected Web Audio pipeline latency (Chrome/Edge on Windows/macOS).
+   */
+  public setWebPipelineLatencyMs(ms: number): void {
+    const clean = Math.max(0, Math.min(250, Math.round(ms)));
+    if (clean === this.webPipelineLatencyMs) return;
+    const prev = this.totalCompensationMs;
+    this.webPipelineLatencyMs = clean;
+    this._emitDelta(this.totalCompensationMs - prev);
+  }
+
+  /**
+   * Sets the detected or reported audio route.
+   */
+  public setRoute(route: AudioRouteType): void {
+    if (route === this.activeRoute) return;
+    const prev = this.totalCompensationMs;
+    this.activeRoute = route;
+    this._emitDelta(this.totalCompensationMs - prev);
+  }
+
+  /**
+   * Updates user's manual micro-offset in milliseconds (-500ms Late to +500ms Ahead)
+   * and persists it per audio device (e.g. specific Bluetooth earbuds vs Speaker).
    */
   public setManualOffset(ms: number): void {
-    this.manualOffsetMs = Math.max(-300, Math.min(300, Math.round(ms)));
+    const next = Math.max(-500, Math.min(500, Math.round(ms)));
+    if (next === this.manualOffsetMs) return;
+    const delta = next - this.manualOffsetMs;
+    this.manualOffsetMs = next;
+    const devKey = this.getDeviceKey();
+    this.perDeviceOffsets[devKey] = next;
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('veena_vlock_manual_offset_ms', String(this.manualOffsetMs));
+        localStorage.setItem(DEVICE_OFFSETS_KEY, JSON.stringify(this.perDeviceOffsets));
       }
     } catch (_) {}
+    this._emitDelta(delta);
+  }
+
+  public reset(): void {
+    this.setManualOffset(0);
   }
 
   public get manualOffset(): number {
     return this.manualOffsetMs;
   }
 
+  public get deviceName(): string {
+    return this.activeDeviceName;
+  }
+
+  public get halTelemetry() {
+    return {
+      nativeHalLatencyMs: this.nativeHalLatencyMs,
+      webPipelineLatencyMs: this.webPipelineLatencyMs,
+      sampleRateHz: this.sampleRateHz,
+      bufferFrameMs: this.bufferFrameMs,
+    };
+  }
+
   public get currentRoute(): VLockRouteProfile {
     return ROUTE_PROFILES[this.activeRoute] || ROUTE_PROFILES.unknown;
   }
 
+  public get routeLatencyMs(): number {
+    const profileBase = this.nativeDefaultLatencyMs ?? this.currentRoute.defaultLatencyMs;
+    return profileBase > 0 ? profileBase : this.webPipelineLatencyMs;
+  }
+
   /**
    * Total compensation offset in seconds.
-   * If Bluetooth latency is +135ms, the client must anticipate audio by 135ms so acoustic output is simultaneous.
+   * Positive (+ms) plays THIS device AHEAD in source timeline; negative (-ms) plays LATER.
    */
   public get totalCompensationSeconds(): number {
-    const routeMs = this.currentRoute.defaultLatencyMs;
-    const totalMs = routeMs + this.manualOffsetMs;
-    return totalMs / 1000;
+    return this.totalCompensationMs / 1000;
   }
 
   public get totalCompensationMs(): number {
-    return this.currentRoute.defaultLatencyMs + this.manualOffsetMs;
+    return this.routeLatencyMs + this.manualOffsetMs;
   }
 
   /**
-   * Adjusts the target playhead position by the hardware route latency.
-   * (Advances the target so physical waves emerge in phase).
+   * Adjusts the target playhead position by hardware route latency + manual offset.
    */
   public applyCompensation(rawTargetSeconds: number): number {
     return rawTargetSeconds + this.totalCompensationSeconds;

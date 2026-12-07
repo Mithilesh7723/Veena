@@ -58,7 +58,7 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 sm:p-4 bg-black/75 backdrop-blur-md veena-fade-in"
       role="dialog"
       aria-modal="true"
       aria-label="Sleep Timer"
@@ -71,8 +71,7 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
         onClick={(e) => e.stopPropagation()}
         className={cn(
           'relative z-10 w-full max-w-sm landscape:max-w-3xl md:max-w-2xl rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
-          'bg-[#101014]/90 backdrop-blur-3xl border border-white/20',
-          'shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_1.5px_rgba(255,255,255,0.3)]',
+          'veena-liquid-sheet veena-sheet-in',
           'flex flex-col max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-3'
         )}
       >

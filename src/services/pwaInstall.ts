@@ -69,12 +69,13 @@ class PwaInstallService {
       const choice = await this.deferredPrompt.userChoice;
       if (choice.outcome === 'accepted') {
         this.installed = true;
-        this.deferredPrompt = null;
-        this.notifyListeners();
         return true;
       }
     } catch (err) {
       console.warn('[PWA] Install prompt failed:', err);
+    } finally {
+      this.deferredPrompt = null;
+      this.notifyListeners();
     }
     return false;
   }

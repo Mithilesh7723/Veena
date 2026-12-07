@@ -14,6 +14,9 @@ const config: CapacitorConfig = {
     scrollEnabled: true,
   },
   plugins: {
+    CapacitorHttp: {
+      enabled: true,
+    },
     StatusBar: {
       style: 'DARK',
       backgroundColor: '#070709',

@@ -1,15 +1,22 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ShieldCheck, X, FileText, Lock, HardDrive, Cpu, Mail, Scale } from 'lucide-react';
 import { hapticLight } from '@/services/haptics';
+import { registerBackHandler } from '@/services/backHandler';
 
 interface PrivacyPolicyModalProps {
   onClose: () => void;
 }
 
 export default function PrivacyPolicyModal({ onClose }: PrivacyPolicyModalProps) {
+  useEffect(() => {
+    return registerBackHandler(() => {
+      onClose();
+      return true;
+    }, 100);
+  }, [onClose]);
   return (
     <div
-      className="fixed inset-0 z-[230] flex items-center justify-center p-3 sm:p-4 short-land:p-2 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[230] flex items-center justify-center p-3 sm:p-4 short-land:p-2 bg-black/85 backdrop-blur-md veena-fade-in"
       role="dialog"
       aria-modal="true"
       aria-label="Privacy Policy, Terms & Copyright Notice"
@@ -17,7 +24,7 @@ export default function PrivacyPolicyModal({ onClose }: PrivacyPolicyModalProps)
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative z-10 w-full max-w-lg landscape:max-w-3xl md:max-w-2xl rounded-3xl bg-[#0B0B0E]/95 backdrop-blur-3xl border border-white/20 shadow-[0_24px_80px_rgba(0,0,0,0.95),inset_0_1px_1.5px_rgba(255,255,255,0.3)] flex flex-col max-h-[88vh] short-land:max-h-[94vh] overflow-hidden"
+        className="relative z-10 w-full max-w-lg landscape:max-w-3xl md:max-w-2xl rounded-3xl veena-liquid-sheet veena-sheet-in flex flex-col max-h-[88vh] short-land:max-h-[94vh] overflow-hidden"
       >
         {/* Specular top rim highlight */}
         <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />

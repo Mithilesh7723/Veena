@@ -6,6 +6,7 @@
 
 import { registerPlugin, Capacitor } from '@capacitor/core';
 import { engine } from './audioEngine';
+import { VEENA_DEFAULT_ARTWORK } from './saavnApi';
 
 interface MediaNotificationPluginType {
   show(options: {
@@ -24,7 +25,7 @@ interface MediaNotificationPluginType {
   openWifiSettings(): Promise<void>;
   openHotspotSettings(): Promise<void>;
   openAppSettings(): Promise<void>;
-  getDeviceIp(): Promise<{ ip: string; networkType?: string; isWifiOrHotspotActive?: boolean }>;
+  getDeviceIp(): Promise<{ ip: string; wifiIp?: string; hotspotIp?: string; networkType?: string; isWifiOrHotspotActive?: boolean }>;
   findPartyHost(options: { code: string }): Promise<{ found: boolean; hostIp: string; hostName: string }>;
   startPartyServer(options?: { port?: number }): Promise<{ started: boolean; port: number }>;
   stopPartyServer(): Promise<{ stopped: boolean }>;
@@ -33,9 +34,18 @@ interface MediaNotificationPluginType {
   hasCameraPermission(): Promise<{ granted: boolean }>;
   setScreenOrientation(options: { orientation: 'landscape' | 'portrait' | 'unspecified' }): Promise<void>;
   setImmersiveMode(options: { enable: boolean }): Promise<void>;
-  getLocalAudioTracks(): Promise<{ permissionDenied: boolean; tracks: any[]; count: number }>;
+  getLocalAudioTracks(options?: { includeAllAudio?: boolean }): Promise<{ permissionDenied: boolean; tracks: any[]; count: number }>;
   requestStoragePermissions(): Promise<{ granted: boolean; requested?: boolean }>;
-  getAudioOutputRoute(): Promise<{ route: string; defaultLatencyMs: number }>;
+  getAudioOutputRoute(): Promise<{
+    route: string;
+    defaultLatencyMs: number;
+    deviceName?: string;
+    nativeHalLatencyMs?: number;
+    sampleRateHz?: number;
+    framesPerBuffer?: number;
+    bufferFrameMs?: number;
+  }>;
+  getMonotonicTime(): Promise<{ monoMs: number }>;
   getDeviceName(): Promise<{ deviceName: string }>;
   requestPinWidget(options?: { type?: '4x2' | '2x2' }): Promise<{ supported: boolean; requested: boolean; alreadyExists?: boolean; count?: number; message?: string }>;
   getWidgetStatus(): Promise<{ has4x2: boolean; count4x2: number; has2x2: boolean; count2x2: number; canPin: boolean }>;
@@ -78,6 +88,62 @@ class MediaNotificationService {
   } | null = null;
 
   private isInitialized = false;
+  private initEpoch = 0;
+  private lastPosSyncTs = 0;
+  private lastNativeAction = { action: '', ts: 0 };
+  private nativeListenerHandle: { remove?: () => Promise<void> } | null = null;
+  private mediaActionWindowHandler: ((ev: any) => void) | null = null;
+  private visibilityChangeHandler: (() => void) | null = null;
+  private pageHideHandler: (() => void) | null = null;
+  private swMessageHandler: ((event: MessageEvent) => void) | null = null;
+  private webNotifTimer = 0;
+  private activeWebNotif: Notification | null = null;
+  private actionHandlers: {
+    play?: () => void;
+    pause?: () => void;
+    next?: () => void;
+    prev?: () => void;
+    seek?: (seconds: number) => void;
+  } = {};
+
+  private dispatchNativeAction(action: 'play' | 'pause' | 'next' | 'prev' | 'seek', positionMs?: number) {
+    const now = Date.now();
+    if (action !== 'seek' && this.lastNativeAction.action === action && now - this.lastNativeAction.ts < 140) {
+      return;
+    }
+    this.lastNativeAction = { action, ts: now };
+    console.log('[VEENA Notifications] Executing native action:', action);
+    switch (action) {
+      case 'play':
+        this.actionHandlers.play ? this.actionHandlers.play() : engine.play();
+        break;
+      case 'pause':
+        this.actionHandlers.pause ? this.actionHandlers.pause() : engine.pause();
+        break;
+      case 'next':
+        this.actionHandlers.next ? this.actionHandlers.next() : engine.next();
+        break;
+      case 'prev':
+        this.actionHandlers.prev ? this.actionHandlers.prev() : engine.prev();
+        break;
+      case 'seek':
+        if (positionMs !== undefined) {
+          const sec = positionMs / 1000;
+          this.actionHandlers.seek ? this.actionHandlers.seek(sec) : engine.seekToTime(sec);
+        }
+        break;
+    }
+  }
+
+  setActionHandlers(handlers: {
+    play?: () => void;
+    pause?: () => void;
+    next?: () => void;
+    prev?: () => void;
+    seek?: (seconds: number) => void;
+  }) {
+    this.actionHandlers = handlers;
+  }
 
   /**
    * Initialize the notification service:
@@ -89,40 +155,42 @@ class MediaNotificationService {
   async init(): Promise<void> {
     if (this.isInitialized) return;
     this.isInitialized = true;
+    const epoch = ++this.initEpoch;
     await this.registerServiceWorker();
+    if (!this.isInitialized || epoch !== this.initEpoch) return;
     await this.requestNotificationPermission();
+    if (!this.isInitialized || epoch !== this.initEpoch) return;
     this.setupVisibilityHandlers();
-    this.setupNativeListeners();
+    this.setupPageHideHandler();
+    await this.setupNativeListeners(epoch);
     console.log('[VEENA Notifications] Media notification service ready');
   }
 
   // ---- Native Android Action Listeners --------------------------------------
 
-  private setupNativeListeners() {
+  private async setupNativeListeners(epoch = this.initEpoch) {
     if (!Capacitor.isNativePlatform()) return;
     try {
-      NativeMediaNotification.addListener('onMediaAction', (data) => {
-        console.log('[VEENA Notifications] Received native action:', data.action);
-        switch (data.action) {
-          case 'play':
-            engine.play();
-            break;
-          case 'pause':
-            engine.pause();
-            break;
-          case 'next':
-            engine.next();
-            break;
-          case 'prev':
-            engine.prev();
-            break;
-          case 'seek':
-            if (data.positionMs !== undefined) {
-              engine.seekToTime(data.positionMs / 1000);
-            }
-            break;
-        }
+      const handle = await NativeMediaNotification.addListener('onMediaAction', (data) => {
+        this.dispatchNativeAction(data.action, data.positionMs);
       });
+      if (!this.isInitialized || epoch !== this.initEpoch) {
+        try { handle?.remove?.(); } catch {}
+        return;
+      }
+      try { this.nativeListenerHandle?.remove?.(); } catch {}
+      this.nativeListenerHandle = handle;
+
+      if (this.mediaActionWindowHandler) {
+        window.removeEventListener('veena:media_action', this.mediaActionWindowHandler);
+      }
+      this.mediaActionWindowHandler = (ev: any) => {
+        const action = ev?.detail?.action;
+        if (action) {
+          this.dispatchNativeAction(action, ev?.detail?.positionMs);
+        }
+      };
+      window.addEventListener('veena:media_action', this.mediaActionWindowHandler);
     } catch (err) {
       console.warn('[VEENA Notifications] Failed to setup native listener:', err);
     }
@@ -131,6 +199,7 @@ class MediaNotificationService {
   // ---- Service Worker -------------------------------------------------------
 
   private async registerServiceWorker() {
+    if (Capacitor.isNativePlatform()) return;
     if (!('serviceWorker' in navigator)) return;
     try {
       this.swRegistration = await navigator.serviceWorker.register('/sw.js', {
@@ -138,13 +207,13 @@ class MediaNotificationService {
       });
       console.log('[VEENA Notifications] Service Worker registered:', this.swRegistration.scope);
 
-      // Listen for SW messages
-      navigator.serviceWorker.addEventListener('message', (event) => {
+      this.swMessageHandler = (event: MessageEvent) => {
         const { type } = event.data || {};
         if (type === 'PONG') {
           console.log('[VEENA Notifications] SW heartbeat OK');
         }
-      });
+      };
+      navigator.serviceWorker.addEventListener('message', this.swMessageHandler);
     } catch (err) {
       console.warn('[VEENA Notifications] SW registration failed:', err);
     }
@@ -153,6 +222,7 @@ class MediaNotificationService {
   // ---- Notification Permission ----------------------------------------------
 
   private async requestNotificationPermission() {
+    if (Capacitor.isNativePlatform()) return;
     if (!('Notification' in window)) return;
     try {
       if (Notification.permission === 'default') {
@@ -166,17 +236,30 @@ class MediaNotificationService {
   // ---- Visibility & WakeLock ------------------------------------------------
 
   private setupVisibilityHandlers() {
-    document.addEventListener('visibilitychange', () => {
+    if (Capacitor.isNativePlatform()) return;
+    if (this.visibilityChangeHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityChangeHandler);
+    }
+    this.visibilityChangeHandler = () => {
       if (document.visibilityState === 'visible') {
-        // App returned to foreground — stop keep-alive pings
         this.stopAudioKeepAlive();
-      } else {
-        // App went to background — start audio keep-alive if music is playing
-        if (engine.isPlaying) {
-          this.startAudioKeepAlive();
-        }
+      } else if (engine.isPlaying) {
+        this.startAudioKeepAlive();
       }
-    });
+    };
+    document.addEventListener('visibilitychange', this.visibilityChangeHandler);
+  }
+
+  private setupPageHideHandler() {
+    if (this.pageHideHandler) {
+      window.removeEventListener('pagehide', this.pageHideHandler);
+    }
+    this.pageHideHandler = () => {
+      if (Capacitor.isNativePlatform()) {
+        NativeMediaNotification.hide().catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', this.pageHideHandler);
   }
 
   /**
@@ -206,6 +289,35 @@ class MediaNotificationService {
 
   // ---- Notify track change to SW and Native Android Notification ------------
 
+  isNotificationsEnabled(): boolean {
+    try {
+      return localStorage.getItem('veena_notifications_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  }
+
+  setNotificationsEnabled(enabled: boolean): void {
+    try {
+      localStorage.setItem('veena_notifications_enabled', String(enabled));
+    } catch {}
+    if (!enabled) {
+      if (Capacitor.isNativePlatform()) {
+        NativeMediaNotification.hide().catch(() => {});
+      }
+    } else if (this.currentTrackInfo && Capacitor.isNativePlatform()) {
+      NativeMediaNotification.show({
+        title: this.currentTrackInfo.title,
+        artist: this.currentTrackInfo.artist,
+        album: this.currentTrackInfo.album || 'VEENA Music',
+        artworkUrl: this.currentTrackInfo.artworkUrl,
+        isPlaying: engine.isPlaying,
+        positionMs: Math.round((engine.currentTime || 0) * 1000),
+        durationMs: this.currentTrackInfo.durationMs,
+      }).catch(() => {});
+    }
+  }
+
   notifyTrackChange(track: {
     id: string;
     title: string;
@@ -214,8 +326,12 @@ class MediaNotificationService {
     artworkUrl: string;
     duration: number;
   }, isPlaying = true, positionSec = 0, durationSec = 0) {
-    const dur = Math.round((durationSec || track.duration || 180) * 1000);
-    const pos = Math.round(positionSec * 1000);
+    const safeDurSec = Number.isFinite(durationSec) && durationSec > 0
+      ? durationSec
+      : (Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0);
+    const safePosSec = Number.isFinite(positionSec) && positionSec > 0 ? positionSec : 0;
+    const dur = Math.round(safeDurSec * 1000);
+    const pos = Math.round(safePosSec * 1000);
 
     this.currentTrackInfo = {
       title: track.title,
@@ -225,6 +341,9 @@ class MediaNotificationService {
       isPlaying,
       durationMs: dur,
     };
+    this.lastPosSyncTs = Date.now();
+
+    if (!this.isNotificationsEnabled()) return;
 
     // 1. Post to native Android media notification (MediaStyle in notification shade & lockscreen)
     if (Capacitor.isNativePlatform()) {
@@ -240,7 +359,7 @@ class MediaNotificationService {
     }
 
     // 2. Post to Service Worker (only if available in secure context)
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker?.controller) {
+    if (!Capacitor.isNativePlatform() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker?.controller) {
       navigator.serviceWorker.controller.postMessage({
         type: 'TRACK_UPDATE',
         track,
@@ -250,23 +369,40 @@ class MediaNotificationService {
 
   /** Update playback state (play/pause toggle or live position) on the active notification */
   syncPlayState(isPlaying: boolean, positionSec = 0) {
-    if (!this.currentTrackInfo) return;
+    if (!Capacitor.isNativePlatform()) {
+      if (!isPlaying || document.visibilityState === 'visible') {
+        this.stopAudioKeepAlive();
+      } else {
+        this.startAudioKeepAlive();
+      }
+    }
+    if (!this.currentTrackInfo || !this.isNotificationsEnabled()) return;
     this.currentTrackInfo.isPlaying = isPlaying;
+    this.lastPosSyncTs = Date.now();
+    const posMs = Number.isFinite(positionSec) && positionSec > 0 ? Math.round(positionSec * 1000) : 0;
 
     if (Capacitor.isNativePlatform()) {
       NativeMediaNotification.updatePlaybackState({
         isPlaying,
-        positionMs: Math.round(positionSec * 1000),
+        positionMs: posMs,
       }).catch(() => {});
     }
   }
 
-  /** Periodic lightweight sync of current playback position to native lock screen */
+  /** Throttled sync of current playback position to native lock screen */
   updatePlaybackPosition(positionSec: number, isPlaying: boolean) {
+    if (!this.currentTrackInfo || !this.isNotificationsEnabled()) return;
+    const flipped = this.currentTrackInfo.isPlaying !== isPlaying;
+    if (!isPlaying && !flipped) return;
+    const now = Date.now();
+    if (!flipped && now - this.lastPosSyncTs < 3000) return;
+    this.lastPosSyncTs = now;
+    this.currentTrackInfo.isPlaying = isPlaying;
+    const posMs = Number.isFinite(positionSec) && positionSec > 0 ? Math.round(positionSec * 1000) : 0;
     if (Capacitor.isNativePlatform()) {
       NativeMediaNotification.updatePlaybackState({
         isPlaying,
-        positionMs: Math.round(positionSec * 1000),
+        positionMs: posMs,
       }).catch(() => {});
     }
   }
@@ -315,16 +451,29 @@ class MediaNotificationService {
     if (document.visibilityState === 'visible') return;
 
     try {
+      if (this.webNotifTimer) {
+        clearTimeout(this.webNotifTimer);
+        this.webNotifTimer = 0;
+      }
+      if (this.activeWebNotif) {
+        try { this.activeWebNotif.close(); } catch {}
+      }
+      const resolvedIcon = artworkUrl || VEENA_DEFAULT_ARTWORK;
       const notif = new Notification(`♪ ${title}`, {
         body: artist,
-        icon: artworkUrl,
-        badge: artworkUrl,
+        icon: resolvedIcon,
+        badge: resolvedIcon,
         silent: true,
         tag: 'veena-now-playing',
       });
+      this.activeWebNotif = notif;
 
       // Auto-dismiss after 5 seconds
-      setTimeout(() => notif.close(), 5000);
+      this.webNotifTimer = window.setTimeout(() => {
+        this.webNotifTimer = 0;
+        notif.close();
+        if (this.activeWebNotif === notif) this.activeWebNotif = null;
+      }, 5000);
 
       // Clicking the notification brings the app to foreground
       notif.addEventListener('click', () => {
@@ -334,21 +483,53 @@ class MediaNotificationService {
     } catch (_) {}
   }
 
-  async getNetworkDetails(): Promise<{ ip: string; networkType: 'wifi' | 'hotspot' | 'cellular' | 'none'; isWifiOrHotspotActive: boolean }> {
+  async getNetworkDetails(): Promise<{
+    ip: string;
+    wifiIp?: string;
+    hotspotIp?: string;
+    networkType: 'wifi' | 'hotspot' | 'cellular' | 'none';
+    isWifiOrHotspotActive: boolean;
+  }> {
     if (Capacitor.isNativePlatform()) {
       try {
         const res = await NativeMediaNotification.getDeviceIp();
         const ip = res?.ip || '';
         const isWifiOrHotspotActive = res?.isWifiOrHotspotActive ?? (!!ip && ip !== '127.0.0.1');
         const networkType = (res?.networkType as any) || (isWifiOrHotspotActive ? 'wifi' : 'none');
-        return { ip, networkType, isWifiOrHotspotActive };
+        return {
+          ip,
+          wifiIp: res?.wifiIp || '',
+          hotspotIp: res?.hotspotIp || '',
+          networkType,
+          isWifiOrHotspotActive,
+        };
       } catch (e) {
         console.warn('[VEENA] getNetworkDetails error:', e);
       }
     }
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const hostName = typeof window !== 'undefined' ? window.location.hostname : '';
+    let resolvedIp =
+      hostName && !['localhost', '127.0.0.1', '::1', '0.0.0.0'].includes(hostName) ? hostName : '';
+
+    if (!resolvedIp && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 1200);
+        const res = await fetch('/host', { signal: ctrl.signal });
+        clearTimeout(tid);
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.ip && !['127.0.0.1', 'localhost', '::1', '0.0.0.0'].includes(data.ip)) {
+            resolvedIp = String(data.ip);
+          }
+        }
+      } catch (_) {}
+    }
+
     return {
-      ip: typeof window !== 'undefined' && window.location.hostname && window.location.hostname !== 'localhost' ? window.location.hostname : '',
+      ip: resolvedIp,
+      wifiIp: resolvedIp,
       networkType: isOnline ? 'wifi' : 'none',
       isWifiOrHotspotActive: isOnline,
     };
@@ -397,9 +578,11 @@ class MediaNotificationService {
         const batch = candidateList.slice(i, i + 6);
         const results = await Promise.all(
           batch.map(async (ip) => {
+            const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const tid = ac ? window.setTimeout(() => ac.abort(), 450) : 0;
             try {
-              const res = await fetch(`http://${ip}:8765/api/party/room?code=${code}`, {
-                signal: AbortSignal.timeout(450),
+              const res = await fetch(`http://${ip}:8765/api/party/room?code=${encodeURIComponent(code)}`, {
+                signal: ac?.signal,
               });
               if (res.ok) {
                 const data = await res.json();
@@ -408,6 +591,7 @@ class MediaNotificationService {
                 }
               }
             } catch (_) {}
+            finally { if (tid) clearTimeout(tid); }
             return null;
           })
         );
@@ -507,10 +691,10 @@ class MediaNotificationService {
     }
   }
 
-  async getLocalAudioTracks(): Promise<{ permissionDenied: boolean; tracks: any[]; count: number }> {
+  async getLocalAudioTracks(includeAllAudio = false): Promise<{ permissionDenied: boolean; tracks: any[]; count: number }> {
     if (Capacitor.isNativePlatform()) {
       try {
-        return await NativeMediaNotification.getLocalAudioTracks();
+        return await NativeMediaNotification.getLocalAudioTracks({ includeAllAudio });
       } catch (e) {
         console.warn('[VEENA] getLocalAudioTracks native error:', e);
         return { permissionDenied: false, tracks: [], count: 0 };
@@ -531,19 +715,52 @@ class MediaNotificationService {
     return true;
   }
 
-  async getAudioOutputRoute(): Promise<{ route: string; defaultLatencyMs: number }> {
+  async getAudioOutputRoute(): Promise<{
+    route: string;
+    defaultLatencyMs: number;
+    deviceName: string;
+    nativeHalLatencyMs: number;
+    sampleRateHz: number;
+    framesPerBuffer: number;
+    bufferFrameMs: number;
+  }> {
     if (Capacitor.isNativePlatform()) {
       try {
         const res = await NativeMediaNotification.getAudioOutputRoute();
         return {
           route: res.route || 'speaker',
           defaultLatencyMs: res.defaultLatencyMs ?? 0,
+          deviceName: res.deviceName || 'Phone Speaker',
+          nativeHalLatencyMs: typeof res.nativeHalLatencyMs === 'number' ? res.nativeHalLatencyMs : -1,
+          sampleRateHz: res.sampleRateHz ?? 48000,
+          framesPerBuffer: res.framesPerBuffer ?? 0,
+          bufferFrameMs: res.bufferFrameMs ?? 0,
         };
       } catch (e) {
         console.warn('[VEENA] getAudioOutputRoute native error:', e);
       }
     }
-    return { route: 'speaker', defaultLatencyMs: 0 };
+    return {
+      route: 'speaker',
+      defaultLatencyMs: 0,
+      deviceName: 'System Audio',
+      nativeHalLatencyMs: -1,
+      sampleRateHz: 48000,
+      framesPerBuffer: 0,
+      bufferFrameMs: 0,
+    };
+  }
+
+  async getMonotonicMs(): Promise<number | null> {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const res = await NativeMediaNotification.getMonotonicTime();
+        if (typeof res?.monoMs === 'number' && Number.isFinite(res.monoMs)) {
+          return res.monoMs;
+        }
+      } catch (_) {}
+    }
+    return null;
   }
 
   async getDeviceName(): Promise<string> {
@@ -567,7 +784,38 @@ class MediaNotificationService {
 
   destroy() {
     this.isInitialized = false;
+    this.initEpoch++;
     this.stopAudioKeepAlive();
+    if (this.webNotifTimer) {
+      clearTimeout(this.webNotifTimer);
+      this.webNotifTimer = 0;
+    }
+    if (this.activeWebNotif) {
+      try { this.activeWebNotif.close(); } catch {}
+      this.activeWebNotif = null;
+    }
+    this.actionHandlers = {};
+    this.currentTrackInfo = null;
+    this.lastPosSyncTs = 0;
+    this.lastNativeAction = { action: '', ts: 0 };
+    try { this.nativeListenerHandle?.remove?.(); } catch {}
+    this.nativeListenerHandle = null;
+    if (this.mediaActionWindowHandler) {
+      window.removeEventListener('veena:media_action', this.mediaActionWindowHandler);
+      this.mediaActionWindowHandler = null;
+    }
+    if (this.visibilityChangeHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityChangeHandler);
+      this.visibilityChangeHandler = null;
+    }
+    if (this.pageHideHandler) {
+      window.removeEventListener('pagehide', this.pageHideHandler);
+      this.pageHideHandler = null;
+    }
+    if (this.swMessageHandler && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('message', this.swMessageHandler);
+      this.swMessageHandler = null;
+    }
     if (Capacitor.isNativePlatform()) {
       NativeMediaNotification.hide().catch(() => {});
     }

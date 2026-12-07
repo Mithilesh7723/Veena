@@ -320,8 +320,8 @@ function TactileRotaryDial({
 }
 
 export default function EqualizerModal({ onClose }: EqualizerModalProps) {
-  const [enabled, setEnabled] = useState(true);
-  const [activePreset, setActivePreset] = useState<EqPreset>('flat');
+  const [enabled, setEnabled] = useState(() => engine.getEqEnabled());
+  const [activePreset, setActivePreset] = useState<EqPreset>(() => (engine.getEqPreset() as EqPreset) || 'flat');
   const [gains, setGains] = useState<number[]>([0, 0, 0, 0, 0, 0]);
   const [bassBoost, setBassBoostState] = useState(engine.bassBoost);
   const [spatialAudio, setSpatialAudioState] = useState(engine.spatialAudio);
@@ -329,11 +329,9 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
 
   // Sync with engine on mount
   useEffect(() => {
-    const initialGains = [0, 0, 0, 0, 0, 0];
-    for (let i = 0; i < 6; i++) {
-      initialGains[i] = engine.getEqBandGain(i);
-    }
-    setGains(initialGains);
+    setEnabled(engine.getEqEnabled());
+    setActivePreset((engine.getEqPreset() as EqPreset) || 'flat');
+    setGains(engine.getEqGains());
     setBassBoostState(engine.bassBoost);
     setSpatialAudioState(engine.spatialAudio);
   }, []);
@@ -430,9 +428,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
     hapticSelection();
     setActivePreset(preset.id);
     setGains(preset.gains);
-    if (enabled) {
-      preset.gains.forEach((g, i) => engine.setEqBand(i, g));
-    }
+    engine.applyEqPreset(preset.id, preset.gains);
   };
 
   const handleBassBoostChange = (val: number) => {
@@ -464,14 +460,12 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
     engine.setEqualizerEnabled(next);
     if (next) {
       gains.forEach((g, i) => engine.setEqBand(i, g));
-    } else {
-      [0, 0, 0, 0, 0, 0].forEach((g, i) => engine.setEqBand(i, g));
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 short-land:p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[250] flex items-end landscape:items-center sm:items-center justify-center p-0 landscape:p-3 short-land:p-2 sm:p-4 bg-black/80 backdrop-blur-md veena-fade-in"
       role="dialog"
       aria-modal="true"
       aria-label="Equalizer"
@@ -482,10 +476,11 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
       <div
         onClick={(e) => e.stopPropagation()}
         className={cn(
-          'relative z-10 w-full max-w-lg landscape:max-w-4xl md:max-w-4xl bg-[#101014]/95 backdrop-blur-3xl border border-white/20 rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
-          'shadow-[0_24px_80px_rgba(0,0,0,0.9),inset_0_1px_1.5px_rgba(255,255,255,0.3)] flex flex-col max-h-[92vh] short-land:max-h-[95vh] overflow-hidden'
+          'relative z-10 w-full max-w-lg landscape:max-w-4xl md:max-w-4xl veena-liquid-sheet veena-sheet-in rounded-t-3xl landscape:rounded-3xl sm:rounded-3xl',
+          'flex flex-col max-h-[92vh] short-land:max-h-[95vh] overflow-hidden'
         )}
       >
+        <div className="absolute top-0 left-8 right-8 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 short-land:px-4 short-land:py-2 border-b border-white/[0.05] flex-shrink-0">
           <div className="flex items-center gap-2.5">
@@ -577,7 +572,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
                         'px-3.5 py-1.5 short-land:px-2.5 short-land:py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 active:scale-95',
                         isSelected
                           ? 'bg-white text-black shadow-[0_2px_10px_rgba(255,255,255,0.3)] font-bold'
-                          : 'bg-white/[0.08] backdrop-blur-2xl text-white/70 border border-white/15 hover:bg-white/15 hover:text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)]'
+                          : 'bg-white/[0.03] backdrop-blur-2xl text-white/70 border border-white/[0.1] hover:bg-white/[0.08] hover:text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.14)]'
                       )}
                     >
                       {isSelected && <Check size={12} strokeWidth={3} />}

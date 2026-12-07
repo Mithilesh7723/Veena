@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 
 interface LoadingScreenProps {
@@ -8,38 +8,39 @@ interface LoadingScreenProps {
 
 /**
  * Luxury Apple-Caliber Splash Transition.
- * Perfectly mirrors the Android native splash icon with zero black frame gap,
- * fluid breathing ambient glow, silky specular shimmer, and liquid glass fade-out.
  */
 export default function LoadingScreen({ onLoaded, minDuration = 800 }: LoadingScreenProps) {
   const [stage, setStage] = useState<'visible' | 'exiting' | 'finished'>('visible');
+  const onLoadedRef = useRef(onLoaded);
+  onLoadedRef.current = onLoaded;
 
   useEffect(() => {
-    // Remove static HTML initial splash as soon as React mounts
     const initialSplash = document.getElementById('initial-splash');
     if (initialSplash) {
       initialSplash.remove();
     }
 
+    let finishTimer: ReturnType<typeof setTimeout> | null = null;
     const exitTimer = setTimeout(() => {
       setStage('exiting');
-      setTimeout(() => {
+      finishTimer = setTimeout(() => {
         setStage('finished');
-        onLoaded?.();
-      }, 350);
+        onLoadedRef.current?.();
+      }, 300);
     }, minDuration);
 
     return () => {
       clearTimeout(exitTimer);
+      if (finishTimer) clearTimeout(finishTimer);
     };
-  }, [minDuration, onLoaded]);
+  }, [minDuration]);
 
   if (stage === 'finished') return null;
 
   return (
     <div
       className={cn(
-        'fixed inset-0 z-[9999] flex items-center justify-center bg-[#050507] select-none pointer-events-none transition-opacity duration-350 ease-out',
+        'fixed inset-0 z-[9999] flex items-center justify-center bg-[#050507] select-none pointer-events-none transition-opacity duration-300 ease-out',
         stage === 'exiting' ? 'opacity-0' : 'opacity-100'
       )}
       style={{

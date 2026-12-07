@@ -1,15 +1,34 @@
 import React, { useState, useEffect } from 'react';
 import {
   Play, Pause, ChevronRight, Heart, Volume2,
-  Disc3, Radio, MoreHorizontal, Flame,
+  Disc3, Radio, MoreHorizontal, Flame, Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { Track } from '@/types/music';
-import { CURATED_TRACKS, CURATED_ALBUMS, APPLE_CATEGORIES } from '@/services/musicApi';
-import { getDynamicTopTracks } from '@/services/recommendationEngine';
+import type { Track, AudioQuality } from '@/types/music';
+import { registerBackHandler } from '@/services/backHandler';
+import { hapticMedium, hapticSelection } from '@/services/haptics';
+import {
+  CURATED_TRACKS,
+  CURATED_ALBUMS,
+  APPLE_CATEGORIES,
+  saavnGetLaunchData,
+  saavnGetAlbumDetails,
+  saavnGetPlaylistDetails,
+  buildTrack,
+  type SaavnCollectionItem,
+  type SaavnLaunchData,
+} from '@/services/musicApi';
+import { getSelectedMusicLanguages } from '@/services/saavnApi';
+import {
+  buildPersonalizedHomeFeed,
+  getDynamicTopTracks,
+  type PersonalizedHomeFeed,
+} from '@/services/recommendationEngine';
 import DiscCascadeCarousel, { type DiscCascadeItem } from '@/components/ui/disc-cascade-carousel';
 import { CachedImage } from './ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
+import MarqueeText from '@/components/ui/MarqueeText';
+import CollectionDetailModal from './CollectionDetailModal';
 
 // Curated 3D Vinyl Collection for Apple Music Showcase
 const VINYL_PRESENTS: Array<DiscCascadeItem & { tracks: Track[] }> = [
@@ -152,9 +171,11 @@ interface HomeExploreProps {
   onPlayAlbum: (tracks: Track[], title: string, artworkUrl?: string) => void;
   onAddToQueue?: (track: Track) => void;
   onAddToLiked?: (track: Track) => void;
-  onNavigateTab: (tab: 'home' | 'browse' | 'library' | 'search' | 'persona' | 'vault' | 'radio') => void;
+  onNavigateTab: (tab: 'home' | 'browse' | 'library' | 'search') => void;
   currentTrackId?: string;
   isPlaying?: boolean;
+  quality?: AudioQuality;
+  likedIds?: Set<string>;
 }
 
 export default function HomeExplore({
@@ -163,17 +184,88 @@ export default function HomeExplore({
   onNavigateTab,
   currentTrackId,
   isPlaying,
+  quality = 'lossless',
+  likedIds: propLikedIds,
   onAddToQueue,
   onAddToLiked,
 }: HomeExploreProps) {
   const [menuTrack, setMenuTrack] = React.useState<Track | null>(null);
   const [topTracks, setTopTracks] = React.useState<Track[]>(CURATED_TRACKS.slice(0,9).map(t=>({...t,source:'lossless' as const,quality:'lossless' as const,isLossless:true} as Track)));
-  React.useEffect(() => { getDynamicTopTracks(9).then(setTopTracks); }, []);
+  const [launchData, setLaunchData] = useState<SaavnLaunchData | null>(() => {
+    try {
+      const langs = getSelectedMusicLanguages().join(',');
+      const cached = localStorage.getItem(`veena_launch_${langs}`);
+      return cached ? JSON.parse(cached) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [personalizedFeed, setPersonalizedFeed] = useState<PersonalizedHomeFeed | null>(() => {
+    try {
+      const langs = getSelectedMusicLanguages().join(',');
+      const cached = localStorage.getItem(`veena_personalized_v2_${langs}`);
+      return cached ? JSON.parse(cached) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadFeed = async () => {
+      const launch = await saavnGetLaunchData('high');
+      if (!active) return;
+      if (launch) {
+        setLaunchData(launch);
+        try {
+          const langs = getSelectedMusicLanguages().join(',');
+          localStorage.setItem(`veena_launch_${langs}`, JSON.stringify(launch));
+        } catch {}
+      }
+
+      const [personal, dyn] = await Promise.all([
+        buildPersonalizedHomeFeed(launch),
+        getDynamicTopTracks(9),
+      ]);
+      if (!active) return;
+
+      if (personal?.hasPersonalization) {
+        setPersonalizedFeed(personal);
+        if (personal.recommendedTracks.length > 0) {
+          setTopTracks(personal.recommendedTracks.slice(0, 12));
+          return;
+        }
+      }
+
+      if (launch?.trendingSongs?.length) {
+        const built = await Promise.all(launch.trendingSongs.slice(0, 12).map((s) => buildTrack(s, 'lossless')));
+        if (active && built.length > 0) {
+          setTopTracks(built);
+          return;
+        }
+      }
+      if (active && dyn.length > 0) setTopTracks(dyn);
+    };
+    loadFeed();
+    const onRefresh = () => { loadFeed(); };
+    window.addEventListener('veena_languages_changed', onRefresh);
+    window.addEventListener('veena_taste_updated', onRefresh);
+    return () => {
+      active = false;
+      window.removeEventListener('veena_languages_changed', onRefresh);
+      window.removeEventListener('veena_taste_updated', onRefresh);
+    };
+  }, []);
   const [menuPos, setMenuPos] = React.useState<{x:number;y:number}>({x:0,y:0});
+  const longPressTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTriggeredRef = React.useRef(false);
   const [activeHeroIdx, setActiveHeroIdx] = useState(0);
   const [activeVinylIdx, setActiveVinylIdx] = useState(0);
-  const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
+  const [localLikedIds, setLocalLikedIds] = useState<Set<string>>(new Set());
+  const likedIds = propLikedIds ?? localLikedIds;
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
+  const [touchStartY, setTouchStartY] = useState<number | null>(null);
   const [listenerName, setListenerName] = useState(() => {
     try {
       return localStorage.getItem('veena_party_user_name') || '';
@@ -183,17 +275,28 @@ export default function HomeExplore({
   });
 
   useEffect(() => {
-    const handleStorage = () => {
+    const syncName = () => {
       try {
-        const val = localStorage.getItem('veena_party_user_name');
-        if (val) setListenerName(val);
+        setListenerName(localStorage.getItem('veena_party_user_name') || '');
       } catch (_) {}
     };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    window.addEventListener('storage', syncName);
+    window.addEventListener('veena_profile_name_changed', syncName);
+    return () => {
+      window.removeEventListener('storage', syncName);
+      window.removeEventListener('veena_profile_name_changed', syncName);
+    };
   }, []);
 
-  const heroReleases = [
+  useEffect(() => {
+    if (!menuTrack) return;
+    return registerBackHandler(() => {
+      setMenuTrack(null);
+      return true;
+    });
+  }, [menuTrack]);
+
+  const fallbackHeroReleases = [
     {
       eyebrow: 'FEATURED ALBUM · LOSSLESS MASTER',
       title: 'After Hours',
@@ -203,7 +306,7 @@ export default function HomeExplore({
       tracks: CURATED_TRACKS.filter(t => t.artist.includes('The Weeknd')),
     },
     {
-      eyebrow: 'NEW RELEASE · APPLE DIGITAL MASTER',
+      eyebrow: 'NEW RELEASE · VEENA STUDIO MASTER',
       title: 'The Tortured Poets Department',
       artist: 'Taylor Swift',
       description: 'An intimate, cinematic anthology exploring poetry, heartbreak, and resilience in Dolby Atmos surround sound.',
@@ -220,46 +323,272 @@ export default function HomeExplore({
     },
   ];
 
-  const currentHero = heroReleases[activeHeroIdx];
+  const [isShortLand, setIsShortLand] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(orientation: landscape) and (max-height: 540px)').matches
+      : false
+  );
+  const [loadingHero, setLoadingHero] = useState(false);
+  const [loadingVinyl, setLoadingVinyl] = useState(false);
+  const collectionTracksRef = React.useRef<Map<string, Track[]>>(new Map());
 
-  const toggleLike = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setLikedIds(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  };
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(orientation: landscape) and (max-height: 540px)');
+    const onChange = () => setIsShortLand(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
-  const handlePlayHero = () => {
-    const tracksToPlay = (currentHero.tracks.length ? currentHero.tracks : CURATED_TRACKS.slice(0, 4)).map(t => ({
+  const isWatermarkedEditorialArt = (url?: string) => !url || /\/editorial\/|saavn.*logo/i.test(url);
+
+  const dynamicHeroReleases = React.useMemo(() => {
+    const dynamicItems: Array<{
+      eyebrow: string;
+      title: string;
+      artist: string;
+      description: string;
+      artworkUrl: string;
+      tracks: Track[];
+      collection?: SaavnCollectionItem;
+    }> = [];
+
+    // 1. User-personalized Hero posters first (from history, likes, top artists & taste archetype)
+    if (personalizedFeed?.hasPersonalization && personalizedFeed.heroItems.length > 0) {
+      for (const h of personalizedFeed.heroItems) {
+        if (!isWatermarkedEditorialArt(h.artworkUrl)) {
+          dynamicItems.push(h);
+        }
+        if (dynamicItems.length >= 2) break; // Leave 1 slot for a fresh regional release
+      }
+    }
+
+    // 2. Blend clean official record-label album releases (never JioSaavn watermarked /editorial/ covers in Hero)
+    const cleanAlbums = [
+      ...(launchData?.albums || []),
+      ...(launchData?.playlists || []),
+      ...(launchData?.charts || []),
+    ].filter(
+      (c, idx, arr) =>
+        c &&
+        c.id &&
+        !isWatermarkedEditorialArt(c.artworkUrl) &&
+        !dynamicItems.some((d) => d.collection?.id === c.id) &&
+        arr.findIndex((x) => x.id === c.id) === idx
+    );
+
+    if (cleanAlbums.length > 0) {
+      cleanAlbums.slice(0, Math.max(0, 3 - dynamicItems.length)).forEach((col, idx) => {
+        const prefix =
+          dynamicItems.length > 0
+            ? 'NEW EDITION · STUDIO CUTS'
+            : idx === 0
+            ? 'VEENA PREMIERE · FRESH RELEASE'
+            : 'NEW EDITION · HI-RES AUDIO';
+        dynamicItems.push({
+          eyebrow: prefix,
+          title: col.title,
+          artist: col.subtitle || 'Featured Release',
+          description: `Stream "${col.title}" mastered cleanly for uninterrupted listening across every room and road.`,
+          artworkUrl: col.artworkUrl,
+          tracks: [],
+          collection: col,
+        });
+      });
+    }
+
+    // Fill remaining Hero slots from clean trending song album artwork instead of watermarked editorial covers
+    const cleanTrendingSongs = (launchData?.trendingSongs || []).filter(
+      (s, idx, arr) =>
+        s &&
+        s.id &&
+        !isWatermarkedEditorialArt(s.artworkUrl) &&
+        arr.findIndex((x) => x.id === s.id) === idx
+    );
+
+    for (let i = 0; i < cleanTrendingSongs.length && dynamicItems.length < 3; i++) {
+      const lead = cleanTrendingSongs[i];
+      if (dynamicItems.some((d) => d.title.toLowerCase() === lead.title.toLowerCase())) continue;
+      const ordered = [lead, ...cleanTrendingSongs.filter((s) => s.id !== lead.id)].slice(0, 12);
+      const tracks: Track[] = ordered.map((s) => ({
+        id: s.id,
+        title: s.title,
+        artist: s.artist || 'Featured Artist',
+        album: s.album || lead.title,
+        artworkUrl: s.artworkUrl || lead.artworkUrl || '',
+        streamUrl: s.streamUrl || '',
+        duration: s.duration || 210,
+        source: 'lossless',
+        quality: 'lossless',
+        isLossless: true,
+        ytVideoId: s.ytVideoId,
+      }));
+      dynamicItems.push({
+        eyebrow: dynamicItems.length === 0 ? 'VEENA PREMIERE · TRENDING NOW' : 'VEENA STUDIO · HOT ROTATION',
+        title: lead.title,
+        artist: lead.artist || 'Featured Artist',
+        description: `Listen to "${lead.title}" by ${lead.artist || 'top artists'} along with today's hottest studio cuts.`,
+        artworkUrl: lead.artworkUrl || '',
+        tracks,
+      });
+    }
+
+    while (dynamicItems.length < 3 && fallbackHeroReleases[dynamicItems.length]) {
+      const fb = fallbackHeroReleases[dynamicItems.length];
+      dynamicItems.push({
+        ...fb,
+        tracks: fb.tracks.map(t => ({
+          ...t,
+          source: (t.source === 'apple' ? 'lossless' : t.source) as Track['source'],
+          quality: 'lossless' as const,
+          isLossless: true,
+        } as Track)),
+      });
+    }
+    return dynamicItems;
+  }, [launchData, personalizedFeed]);
+
+  // Keep alias compatible with dot indicators & JSX below
+  const heroItems = dynamicHeroReleases;
+  const currentHero = heroItems[activeHeroIdx % heroItems.length] || heroItems[0];
+
+  const vinylPresents = React.useMemo(() => {
+    const allPools = [
+      ...(personalizedFeed?.forYouCollections || []),
+      ...(launchData?.albums || []),
+      ...(launchData?.playlists || []),
+      ...(launchData?.charts || []),
+    ].filter((c, idx, arr) => c && c.id && c.artworkUrl && arr.findIndex(x => x.id === c.id) === idx);
+    const livePools = [
+      ...allPools.filter((c) => !isWatermarkedEditorialArt(c.artworkUrl)),
+      ...allPools.filter((c) => isWatermarkedEditorialArt(c.artworkUrl)),
+    ];
+
+    if (livePools.length >= 3) {
+      return livePools.slice(0, 6).map((col, idx) => {
+        const preset = VINYL_PRESENTS[idx % VINYL_PRESENTS.length];
+        return {
+          ...preset,
+          id: `live-vinyl-${col.id}`,
+          title: col.title,
+          src: col.artworkUrl || preset.src,
+          tracks: [] as Track[],
+          collection: col,
+          credits: [
+            { label: 'Curator', value: col.subtitle || 'Veena Editorial' },
+            { label: 'Tracks', value: col.songCount ? `${col.songCount} Songs` : 'Live Mix' },
+            { label: 'Side A', value: 'Fresh Cuts • Top Rotation • Studio Master' },
+          ],
+        };
+      });
+    }
+    return VINYL_PRESENTS.map(p => ({ ...p, collection: undefined as SaavnCollectionItem | undefined }));
+  }, [launchData, personalizedFeed]);
+
+  const fetchCollectionTracks = React.useCallback(async (col: SaavnCollectionItem): Promise<Track[]> => {
+    const cacheKey = `${col.type}:${col.id}`;
+    const cached = collectionTracksRef.current.get(cacheKey);
+    if (cached && cached.length > 0) return cached;
+
+    const details = col.type === 'album'
+      ? await saavnGetAlbumDetails(col.id, 'lossless')
+      : await saavnGetPlaylistDetails(col.id, 'lossless');
+    const rawTracks = details?.tracks || [];
+    const mapped = await Promise.all(rawTracks.slice(0, 40).map(r => buildTrack(r, 'lossless')));
+    if (mapped.length > 0) {
+      collectionTracksRef.current.set(cacheKey, mapped);
+    }
+    return mapped;
+  }, []);
+
+  // Silently prefetch active hero collection so clicking Listen Now starts instantly
+  React.useEffect(() => {
+    if (currentHero?.collection) {
+      fetchCollectionTracks(currentHero.collection).catch(() => {});
+    }
+  }, [currentHero?.collection?.id, fetchCollectionTracks]);
+
+  const handlePlayCollectionImmediate = async (
+    col?: SaavnCollectionItem,
+    fallbackTracks?: Track[],
+    title?: string,
+    art?: string,
+    kind: 'hero' | 'vinyl' = 'hero'
+  ) => {
+    if (col) {
+      kind === 'hero' ? setLoadingHero(true) : setLoadingVinyl(true);
+      try {
+        const tracks = await fetchCollectionTracks(col);
+        if (tracks.length > 0) {
+          onPlayAlbum(tracks, col.title || title || 'Veena Mix', col.artworkUrl || art || '');
+          return;
+        }
+      } catch {
+        // Fallback below
+      } finally {
+        kind === 'hero' ? setLoadingHero(false) : setLoadingVinyl(false);
+      }
+    }
+    const trendingFallback = launchData?.trendingSongs?.length
+      ? await Promise.all(launchData.trendingSongs.slice(0, 8).map(r => buildTrack(r, 'lossless')))
+      : [];
+    const safeTracks = (fallbackTracks && fallbackTracks.length > 0
+      ? fallbackTracks
+      : (trendingFallback.length > 0 ? trendingFallback : CURATED_TRACKS.slice(0, 6))
+    ).map(t => ({
       ...t,
       source: 'lossless' as const,
       quality: 'lossless' as const,
       isLossless: true,
     } as Track));
-    onPlayAlbum(tracksToPlay, currentHero.title, currentHero.artworkUrl);
+    onPlayAlbum(safeTracks, title || currentHero.title, art || currentHero.artworkUrl);
+  };
+
+  const toggleLike = (track: Track, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (onAddToLiked) {
+      onAddToLiked(track);
+      return;
+    }
+    setLocalLikedIds(prev => {
+      const next = new Set(prev);
+      next.has(track.id) ? next.delete(track.id) : next.add(track.id);
+      return next;
+    });
+  };
+
+  const handlePlayHero = () => {
+    void handlePlayCollectionImmediate(
+      currentHero.collection,
+      currentHero.tracks,
+      currentHero.title,
+      currentHero.artworkUrl,
+      'hero'
+    );
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
     setTouchStartX(e.touches[0].clientX);
+    setTouchStartY(e.touches[0].clientY);
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX === null) return;
+    if (touchStartX === null || touchStartY === null) return;
     const deltaX = touchStartX - e.changedTouches[0].clientX;
-    if (Math.abs(deltaX) > 40) {
+    const deltaY = Math.abs(touchStartY - e.changedTouches[0].clientY);
+    if (Math.abs(deltaX) > 48 && Math.abs(deltaX) > deltaY * 1.4) {
       if (deltaX > 0) {
-        setActiveHeroIdx(prev => (prev + 1) % heroReleases.length);
+        setActiveHeroIdx(prev => (prev + 1) % heroItems.length);
       } else {
-        setActiveHeroIdx(prev => (prev - 1 + heroReleases.length) % heroReleases.length);
+        setActiveHeroIdx(prev => (prev - 1 + heroItems.length) % heroItems.length);
       }
     }
     setTouchStartX(null);
+    setTouchStartY(null);
   };
 
   return (
-    <div className="h-full overflow-y-auto px-3 sm:px-6 md:px-8 pt-4 sm:pt-6 short-land:pt-2 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-8 sm:space-y-10 short-land:space-y-4 max-w-[1600px] mx-auto">
+    <div className="h-full overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y px-3 sm:px-6 md:px-8 pt-4 sm:pt-6 short-land:pt-2 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-8 sm:space-y-10 short-land:space-y-4 max-w-[1600px] mx-auto">
       {/* ========================================================= */}
       {/* HEADER WITH LARGE TITLE */}
       {/* ========================================================= */}
@@ -275,7 +604,7 @@ export default function HomeExplore({
               </span>
             )}
           </div>
-          <p className="text-xs md:text-sm text-white/50 font-medium mt-0.5">
+          <p className="text-xs md:text-sm text-white/50 font-medium mt-0.5 leading-snug">
             {listenerName
               ? `Curated for ${listenerName} • Top picks & Veena Studio Masters`
               : 'Top picks, new releases, and personalized Veena Studio Masters'}
@@ -295,39 +624,41 @@ export default function HomeExplore({
       {/* ========================================================= */}
       {/* 1. TOP EDITORIAL HERO BILLBOARD (Apple Music Signature) */}
       {/* ========================================================= */}
-      <div className="relative">
-        {/* Liquid Ambient Reflection */}
+      <div className="relative" style={{ contain: 'layout style' }}>
+        {/* Liquid Ambient Reflection (Single GPU-cached blurred texture, no double blur) */}
         <div
-          className="absolute -inset-1 rounded-3xl opacity-35 blur-2xl pointer-events-none transition-all duration-700 -z-10"
+          className="absolute -inset-1 rounded-3xl opacity-35 pointer-events-none transition-opacity duration-700 -z-10 transform-gpu"
           style={{
             backgroundImage: `url(${currentHero.artworkUrl})`,
             backgroundSize: 'cover',
             backgroundPosition: 'center',
-            filter: 'blur(32px) saturate(180%)',
+            filter: 'blur(28px) saturate(165%)',
+            transform: 'translate3d(0, 0, 0)',
+            willChange: 'transform',
           }}
         />
 
         <div
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
-          className="relative rounded-3xl overflow-hidden bg-black/40 backdrop-blur-2xl border border-white/20 shadow-[0_16px_50px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3),inset_0_-1px_1px_rgba(255,255,255,0.08)] select-none"
+          className="relative rounded-3xl overflow-hidden bg-black/50 border border-white/20 shadow-[0_16px_50px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3),inset_0_-1px_1px_rgba(255,255,255,0.08)] select-none"
         >
-          {/* Card-wide Ambient Artwork Canvas (Enables Liquid Glass Refraction across the entire card) */}
-          <div className="absolute inset-0 overflow-hidden pointer-events-none">
+          {/* Card-wide Ambient Artwork Canvas (GPU-cached single blur pass) */}
+          <div className="absolute inset-0 overflow-hidden pointer-events-none transform-gpu">
             <CachedImage
               src={currentHero.artworkUrl}
               alt=""
-              className="w-full h-full object-cover scale-150 blur-2xl opacity-25 brightness-50 saturate-110"
+              className="w-full h-full object-cover scale-150 blur-2xl opacity-30 brightness-55 saturate-125 transform-gpu"
             />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/65 to-black/90" />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/60 to-black/88" />
           </div>
 
           {/* Specular Top Rim Light */}
           <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/50 to-transparent pointer-events-none z-20" />
 
-          <div className="relative flex flex-col short-land:flex-row lg:flex-row items-stretch min-h-[320px] short-land:min-h-[165px]">
+          <div className="relative flex flex-col short-land:flex-row lg:flex-row items-stretch min-h-[360px] short-land:min-h-[155px]">
             {/* Billboard Image Banner */}
-            <div className="lg:w-7/12 short-land:w-1/2 relative min-h-[220px] short-land:min-h-[165px] short-land:max-h-[195px] lg:min-h-full overflow-hidden order-1 short-land:order-2 lg:order-2">
+            <div className="lg:w-7/12 short-land:w-1/2 relative h-[clamp(220px,38vh,370px)] sm:h-[375px] short-land:h-[165px] lg:h-auto lg:min-h-[340px] overflow-hidden order-1 short-land:order-2 lg:order-2">
               <CachedImage
                 src={currentHero.artworkUrl}
                 alt={currentHero.title}
@@ -335,49 +666,64 @@ export default function HomeExplore({
               />
               {/* Smooth Liquid Glass Edge Gradients */}
               <div className="absolute inset-0 bg-gradient-to-t lg:bg-gradient-to-r from-transparent via-transparent to-black/20 pointer-events-none" />
-              <div className="absolute bottom-0 left-0 right-0 h-24 bg-gradient-to-t from-black/80 via-black/40 to-transparent pointer-events-none short-land:hidden lg:hidden" />
+              <div className="absolute bottom-0 left-0 right-0 h-20 bg-gradient-to-t from-black/80 via-black/40 to-transparent pointer-events-none short-land:hidden lg:hidden" />
             </div>
 
-            {/* Billboard Editorial Details (Translucent Liquid Glass - Seamless Bleed) */}
-            <div className="lg:w-5/12 short-land:w-1/2 p-4 sm:p-6 md:p-8 short-land:p-3.5 flex flex-col justify-between order-2 short-land:order-1 lg:order-1 relative z-10 space-y-4 sm:space-y-6 short-land:space-y-2 bg-black/40 backdrop-blur-3xl short-land:border-r short-land:border-white/10 lg:border-r lg:border-white/10">
-              <div className="space-y-2 sm:space-y-3 short-land:space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-bold tracking-widest text-[#FA2D48] uppercase">
-                    {currentHero.eyebrow}
-                  </span>
+            {/* Billboard Editorial Details */}
+            <div className="lg:w-5/12 short-land:w-1/2 p-4 sm:p-6 md:p-7 short-land:p-3.5 flex flex-col justify-between order-2 short-land:order-1 lg:order-1 relative z-10 bg-black/55 short-land:border-r short-land:border-white/10 lg:border-r lg:border-white/10">
+              <div className="space-y-2 short-land:space-y-1">
+                <div className="flex items-center min-w-0">
+                  <MarqueeText
+                    text={currentHero.eyebrow}
+                    active
+                    containerClassName="w-full"
+                    className="text-[10px] font-bold tracking-widest text-[#FA2D48] uppercase"
+                  />
                 </div>
-                <h2 className="text-xl sm:text-2xl md:text-4xl short-land:text-lg font-extrabold tracking-tight text-white leading-tight">
-                  {currentHero.title}
-                </h2>
-                <p className="text-sm sm:text-base short-land:text-xs font-semibold text-[#FA2D48]">
-                  {currentHero.artist}
-                </p>
-                <p className="text-xs md:text-sm short-land:text-[11px] text-white/60 line-clamp-3 short-land:line-clamp-2 leading-relaxed">
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-0.5 sm:space-y-1">
+                    <h2 className="text-xl sm:text-2xl md:text-3xl short-land:text-base font-extrabold tracking-tight text-white leading-tight line-clamp-2">
+                      {currentHero.title}
+                    </h2>
+                    <MarqueeText
+                      as="p"
+                      text={currentHero.artist}
+                      active
+                      className="text-sm sm:text-base short-land:text-xs font-semibold text-[#FA2D48]"
+                    />
+                  </div>
+
+                  <button
+                    onClick={handlePlayHero}
+                    disabled={loadingHero}
+                    className="flex items-center gap-1.5 px-4 sm:px-5 short-land:px-3.5 py-2 sm:py-2.5 short-land:py-1.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-80 text-white font-semibold text-xs sm:text-sm short-land:text-xs shadow-[0_4px_18px_rgba(250,45,72,0.4)] transition-all active:scale-95 whitespace-nowrap shrink-0"
+                  >
+                    {loadingHero ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Play size={13} fill="currentColor" />
+                    )}
+                    <span>{loadingHero ? 'Loading...' : 'Play'}</span>
+                  </button>
+                </div>
+
+                <p className="text-xs md:text-sm short-land:text-[11px] text-white/60 line-clamp-2 leading-relaxed pt-0.5">
                   {currentHero.description}
                 </p>
-              </div>
-
-              <div className="flex items-center pt-2 short-land:pt-0">
-                <button
-                  onClick={handlePlayHero}
-                  className="flex items-center gap-2.5 px-5 sm:px-6 short-land:px-4 py-2.5 sm:py-3 short-land:py-1.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-semibold text-xs sm:text-sm short-land:text-xs shadow-[0_4px_20px_rgba(250,45,72,0.4)] transition-all active:scale-95"
-                >
-                  <Play size={16} fill="currentColor" />
-                  <span>Listen Now</span>
-                </button>
               </div>
             </div>
           </div>
 
           {/* Carousel indicators with liquid pill */}
           <div className="absolute top-4 right-4 z-20 flex gap-1.5 px-2.5 py-1.5 rounded-full bg-black/40 backdrop-blur-xl border border-white/20 shadow-md">
-            {heroReleases.map((_, i) => (
+            {heroItems.map((_, i) => (
               <button
                 key={i}
                 onClick={() => setActiveHeroIdx(i)}
                 className={cn(
                   'w-2 h-2 rounded-full transition-all',
-                  activeHeroIdx === i ? 'w-6 bg-[#FA2D48]' : 'bg-white/40 active:bg-white/80'
+                  activeHeroIdx % heroItems.length === i ? 'w-6 bg-[#FA2D48]' : 'bg-white/40 active:bg-white/80'
                 )}
                 aria-label={`Slide ${i + 1}`}
               />
@@ -389,9 +735,9 @@ export default function HomeExplore({
       {/* ========================================================= */}
       {/* 2. 3D VINYL MASTER PRESSINGS CAROUSEL (User Integrated) */}
       {/* ========================================================= */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
+      <div className="space-y-4 pt-8 sm:pt-9 short-land:pt-2">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <span className="text-[10px] font-bold text-[#FA2D48] tracking-widest uppercase">
               Curated Vinyl Playlists
             </span>
@@ -401,35 +747,46 @@ export default function HomeExplore({
           </div>
           <button
             onClick={() => {
-              const rec = VINYL_PRESENTS[activeVinylIdx] || VINYL_PRESENTS[0];
-              if (rec?.tracks?.length) {
-                onPlayAlbum(rec.tracks, rec.title, rec.src);
+              const rec = vinylPresents[activeVinylIdx % vinylPresents.length] || vinylPresents[0];
+              if (rec) {
+                void handlePlayCollectionImmediate(rec.collection, rec.tracks, rec.title, rec.src, 'vinyl');
               }
             }}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] active:scale-95 transition-all shadow-md"
+            disabled={loadingVinyl}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-80 active:scale-95 transition-all shadow-md whitespace-nowrap shrink-0"
           >
-            <Play size={13} fill="currentColor" />
-            <span>Play Playlist</span>
+            {loadingVinyl ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : (
+              <Play size={13} fill="currentColor" />
+            )}
+            <span>{loadingVinyl ? 'Loading...' : 'Play Playlist'}</span>
           </button>
         </div>
 
         {/* 3D Vinyl Stage */}
-        <div className="relative w-full h-[420px] sm:h-[460px] short-land:h-[250px] rounded-3xl bg-black/40 backdrop-blur-3xl border border-white/15 overflow-hidden shadow-[0_20px_60px_rgba(0,0,0,0.7),inset_0_1px_1.5px_rgba(255,255,255,0.25)] flex flex-col justify-between p-4 sm:p-5 short-land:p-3">
+        <div className="relative w-full h-[420px] sm:h-[460px] short-land:h-[315px] rounded-3xl bg-[#0C0C10]/95 border border-white/15 overflow-hidden shadow-[0_20px_60px_rgba(0,0,0,0.7),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex flex-col justify-between p-4 sm:p-5 short-land:p-3">
           {/* Top specular highlight rim */}
           <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
 
           {/* Card Header Info */}
           <div className="relative z-20 flex items-center justify-between">
-            <div>
+            <div className="min-w-0 pr-2 flex-1">
               <span className="text-[10px] font-bold text-[#FA2D48] tracking-widest uppercase">
                 Curated Playlist
               </span>
-              <h4 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                {VINYL_PRESENTS[activeVinylIdx]?.title}
-              </h4>
-              <p className="text-xs text-white/50 font-medium">
-                {VINYL_PRESENTS[activeVinylIdx]?.credits?.find(c => c.label === 'Curator')?.value} · {VINYL_PRESENTS[activeVinylIdx]?.credits?.find(c => c.label === 'Tracks')?.value || '25 Songs'} · Lossless
-              </p>
+              <MarqueeText
+                as="h4"
+                text={vinylPresents[activeVinylIdx % vinylPresents.length]?.title || ''}
+                active
+                className="text-base sm:text-lg font-bold text-white tracking-tight"
+              />
+              <MarqueeText
+                as="p"
+                text={`${vinylPresents[activeVinylIdx % vinylPresents.length]?.credits?.find(c => c.label === 'Curator')?.value || ''} · ${vinylPresents[activeVinylIdx % vinylPresents.length]?.credits?.find(c => c.label === 'Tracks')?.value || '25 Songs'} · Lossless`}
+                active
+                className="text-xs text-white/50 font-medium"
+              />
             </div>
             <div className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.08] backdrop-blur-xl border border-white/10 text-white/70 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap flex-shrink-0">
               <Disc3 size={11} className="text-[#FA2D48]" />
@@ -438,11 +795,12 @@ export default function HomeExplore({
           </div>
 
           {/* 3D Vinyl Carousel Canvas */}
-          <div className="relative w-full h-[300px] short-land:h-[155px] flex items-center justify-center short-land:scale-[0.65] short-land:origin-center">
+          <div className="relative w-full h-[300px] short-land:h-[190px] flex items-center justify-center overflow-visible">
             <DiscCascadeCarousel
-              items={VINYL_PRESENTS}
-              height="300px"
-              discSize="220px"
+              items={vinylPresents}
+              height={isShortLand ? '195px' : '300px'}
+              discSize={isShortLand ? '136px' : '220px'}
+              spacing={isShortLand ? 0.5 : 0.72}
               brand=""
               indexLabel=""
               hint=""
@@ -454,11 +812,11 @@ export default function HomeExplore({
               frame={false}
               ariaLabel="Veena 3D Vinyl Playlists"
               fontHref="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Oswald:wght@600;700&display=swap"
-              onIndexChange={(idx) => setActiveVinylIdx(idx)}
-              onSelect={(item, index) => {
-                const rec = VINYL_PRESENTS[index];
-                if (rec?.tracks?.length) {
-                  onPlayAlbum(rec.tracks, rec.title, rec.src);
+              onIndexChange={setActiveVinylIdx}
+              onSelect={(_item, index) => {
+                const rec = vinylPresents[index % vinylPresents.length];
+                if (rec) {
+                  void handlePlayCollectionImmediate(rec.collection, rec.tracks, rec.title, rec.src, 'vinyl');
                 }
               }}
               details={false}
@@ -471,101 +829,180 @@ export default function HomeExplore({
           </div>
 
           {/* Card Footer Cue (Divider line removed) */}
-          <div className="relative z-20 flex items-center justify-between pt-1 text-xs text-white/60">
-            <div className="flex items-center gap-1.5 truncate max-w-full">
-              <span className="font-semibold text-white truncate">
-                {VINYL_PRESENTS[activeVinylIdx]?.title}
-              </span>
-              <span className="text-white/30">•</span>
-              <span className="truncate font-normal text-white/70">
-                {(() => {
-                  const val = VINYL_PRESENTS[activeVinylIdx]?.credits?.find(c => c.label === 'Side A')?.value;
-                  const str = Array.isArray(val) ? val.join(' • ') : (val || '');
-                  return str.replace(' — ', ' • ');
-                })()}
-              </span>
-            </div>
+          <div className="relative z-20 flex items-center justify-between pt-1 text-xs text-white/60 min-w-0">
+            <MarqueeText
+              text={`${vinylPresents[activeVinylIdx % vinylPresents.length]?.title || ''} • ${(() => {
+                const active = vinylPresents[activeVinylIdx % vinylPresents.length];
+                const val = active?.credits?.find(c => c.label === 'Side A')?.value;
+                const str = Array.isArray(val) ? val.join(' • ') : (val || '');
+                return str.replace(' — ', ' • ');
+              })()}`}
+              active
+              containerClassName="w-full"
+              className="font-semibold text-white/90 text-xs"
+            />
           </div>
         </div>
       </div>
 
       {/* ========================================================= */}
-      {/* 3. HEAVY ROTATION / RECENTLY PLAYED ALBUMS (Apple Square) */}
+      {/* 3. HEAVY ROTATION / LIVE RELEASES */}
+      {/* ========================================================= */}
+      {/* 3. HEAVY ROTATION (Personalized Albums & Live Releases)   */}
       {/* ========================================================= */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white">
-              Heavy Rotation
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <h3 className="text-xl md:text-2xl short-land:text-base font-bold tracking-tight text-white leading-tight">
+              {personalizedFeed?.topArtists?.[0]
+                ? `${personalizedFeed.topArtists[0]} Essentials`
+                : 'Heavy Rotation'}
             </h3>
-            <ChevronRight size={18} className="text-white/40" />
+            <ChevronRight size={18} className="text-white/40 shrink-0" />
           </div>
-          <span className="text-xs text-white/40">Updated Daily</span>
+          <span className="text-xs text-white/40 whitespace-nowrap shrink-0">
+            {personalizedFeed?.hasPersonalization ? 'In Rotation' : (launchData?.albums?.length || launchData?.trending?.length) ? 'Live Mix' : 'Updated Daily'}
+          </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 short-land:grid-cols-5 gap-2.5 sm:gap-3.5 md:gap-4 short-land:gap-2.5">
-          {CURATED_ALBUMS.map(album => (
-            <div
-              key={album.id}
-              onClick={() => {
-                const tracks = CURATED_TRACKS.filter(t => t.album === album.title || t.artist === album.artist).map(t => ({
-                  ...t,
-                  source: 'lossless' as const,
-                  quality: 'lossless' as const,
-                  isLossless: true,
-                } as Track));
-                onPlayAlbum(tracks.length ? tracks : CURATED_TRACKS.slice(0, 3) as Track[], album.title, album.artworkUrl);
-              }}
-              className="group cursor-pointer space-y-2.5"
-            >
-              <div className="relative aspect-square rounded-xl overflow-hidden bg-black/40 shadow-lg shadow-black/40 group-hover:shadow-2xl transition-all">
-                <CachedImage
-                  src={album.artworkUrl}
-                  alt={album.title}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                />
-                {/* Floating Play Overlay */}
-                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                  <div className="w-12 h-12 rounded-full bg-[#FA2D48] text-white flex items-center justify-center shadow-xl active:scale-90 transition-transform">
-                    <Play size={20} fill="currentColor" className="ml-0.5" />
+        <div className="flex overflow-x-auto gap-3 sm:gap-3.5 md:gap-4 pb-2 scrollbar-none -mx-3 px-3 sm:mx-0 sm:px-0 [&>*]:w-[138px] [&>*]:sm:w-[158px] [&>*]:md:w-[172px] [&>*]:short-land:w-[128px] [&>*]:flex-shrink-0">
+          {(() => {
+            const combined = [
+              ...(personalizedFeed?.forYouCollections || []),
+              ...(launchData?.albums || []),
+              ...(launchData?.trending || []),
+            ].filter((c, idx, arr) => c && c.id && arr.findIndex((x) => x.id === c.id) === idx);
+            return combined.length > 0
+              ? combined.slice(0, 12).map((album) => (
+                <div
+                  key={album.id}
+                  onClick={() => setOpenCollection(album)}
+                  className="group cursor-pointer space-y-2.5"
+                >
+                  <div className="relative aspect-square rounded-xl overflow-hidden bg-black/40 shadow-lg shadow-black/40 group-hover:shadow-2xl transition-all">
+                    <CachedImage
+                      src={album.artworkUrl}
+                      alt={album.title}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                      <div className="w-12 h-12 rounded-full bg-[#FA2D48] text-white flex items-center justify-center shadow-xl active:scale-90 transition-transform">
+                        <Play size={20} fill="currentColor" className="ml-0.5" />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-xs sm:text-sm font-semibold text-white truncate group-hover:text-[#FA2D48] transition-colors">
+                      {album.title}
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-white/50 truncate">
+                      {album.subtitle}
+                    </p>
                   </div>
                 </div>
-              </div>
-              <div className="space-y-0.5">
-                <p className="text-xs sm:text-sm font-semibold text-white truncate group-hover:text-[#FA2D48] transition-colors">
-                  {album.title}
-                </p>
-                <p className="text-[11px] sm:text-xs text-white/50 truncate">
-                  {album.artist}
-                </p>
-              </div>
-            </div>
-          ))}
+              ))
+            : CURATED_ALBUMS.map((album) => (
+                <div
+                  key={album.id}
+                  onClick={() => {
+                    const tracks = CURATED_TRACKS.filter(t => t.album === album.title || t.artist === album.artist).map(t => ({
+                      ...t,
+                      source: 'lossless' as const,
+                      quality: 'lossless' as const,
+                      isLossless: true,
+                    } as Track));
+                    onPlayAlbum(tracks.length ? tracks : CURATED_TRACKS.slice(0, 3) as Track[], album.title, album.artworkUrl);
+                  }}
+                  className="group cursor-pointer space-y-2.5"
+                >
+                  <div className="relative aspect-square rounded-xl overflow-hidden bg-black/40 shadow-lg shadow-black/40 group-hover:shadow-2xl transition-all">
+                    <CachedImage
+                      src={album.artworkUrl}
+                      alt={album.title}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                      <div className="w-12 h-12 rounded-full bg-[#FA2D48] text-white flex items-center justify-center shadow-xl active:scale-90 transition-transform">
+                        <Play size={20} fill="currentColor" className="ml-0.5" />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-xs sm:text-sm font-semibold text-white truncate group-hover:text-[#FA2D48] transition-colors">
+                      {album.title}
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-white/50 truncate">
+                      {album.artist}
+                    </p>
+                  </div>
+                </div>
+              ));
+          })()}
         </div>
       </div>
+
+      {/* ========================================================= */}
+      {/* 3B. SIGNATURE MIXTAPES (Live Editorial Playlists) */}
+      {/* ========================================================= */}
+      {launchData?.playlists && launchData.playlists.length > 0 && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <h3 className="text-xl md:text-2xl short-land:text-base font-bold tracking-tight text-white leading-tight">
+                Signature Mixtapes
+              </h3>
+              <ChevronRight size={18} className="text-white/40 shrink-0" />
+            </div>
+            <span className="text-xs text-white/40 whitespace-nowrap shrink-0">Curated Playlists</span>
+          </div>
+
+          <div className="flex overflow-x-auto gap-3 sm:gap-3.5 md:gap-4 pb-2 scrollbar-none -mx-3 px-3 sm:mx-0 sm:px-0 [&>*]:w-[138px] [&>*]:sm:w-[158px] [&>*]:md:w-[172px] [&>*]:short-land:w-[128px] [&>*]:flex-shrink-0">
+            {launchData.playlists.slice(0, 10).map((pl) => (
+              <div
+                key={pl.id}
+                onClick={() => setOpenCollection(pl)}
+                className="group cursor-pointer space-y-2"
+              >
+                <div className="relative aspect-square rounded-xl overflow-hidden bg-black/40 border border-white/10 shadow-lg">
+                  <CachedImage
+                    src={pl.artworkUrl}
+                    alt={pl.title}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-full bg-[#FA2D48] text-white flex items-center justify-center shadow-xl">
+                      <Play size={18} fill="currentColor" className="ml-0.5" />
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-xs sm:text-sm font-semibold text-white truncate group-hover:text-[#FA2D48] transition-colors">
+                    {pl.title}
+                  </p>
+                  <p className="text-[11px] text-white/50 truncate">{pl.subtitle || 'Playlist'}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* ========================================================= */}
       {/* 3. TODAY'S TOP CHARTS (Numbered Ranked List) */}
       {/* ========================================================= */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white">
-              Your Top Picks
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white leading-tight">
+              {personalizedFeed?.hasPersonalization ? 'Midnight Selects' : 'Studio Picks'}
             </h3>
-            <ChevronRight size={18} className="text-white/40" />
+            <ChevronRight size={18} className="text-white/40 shrink-0" />
           </div>
           <button
             onClick={() => {
-              const all = CURATED_TRACKS.map(t => ({
-                ...t,
-                source: 'lossless' as const,
-                quality: 'lossless' as const,
-                isLossless: true,
-              } as Track));
-              onPlayAlbum(all, "Today's Hits Top 10");
+              onPlayAlbum(topTracks, 'Fresh Picks & Trending');
             }}
-            className="text-xs font-semibold text-[#FA2D48] hover:underline"
+            className="text-xs font-semibold text-[#FA2D48] hover:underline whitespace-nowrap shrink-0"
           >
             Play All
           </button>
@@ -577,21 +1014,48 @@ export default function HomeExplore({
             return (
               <div
                 key={track.id}
-                onClick={() => onPlayTrack({
-                  ...track,
-                  source: 'lossless' as const,
-                  quality: 'lossless' as const,
-                  isLossless: true,
-                } as Track)}
-                onContextMenu={(e) => { e.preventDefault(); setMenuPos({x:e.clientX,y:e.clientY}); setMenuTrack({ ...track, source: 'lossless' as const, quality: 'lossless' as const, isLossless: true } as Track); }}
-                onTouchStart={() => { (window as any).__lp = setTimeout(() => setMenuTrack({ ...track, source: 'lossless' as const, quality: 'lossless' as const, isLossless: true } as Track), 500); }}
-                onTouchEnd={() => { clearTimeout((window as any).__lp); }}
-                onTouchMove={() => { clearTimeout((window as any).__lp); }}
+                onClick={() => {
+                  if (longPressTriggeredRef.current) {
+                    longPressTriggeredRef.current = false;
+                    return;
+                  }
+                  onPlayTrack({
+                    ...track,
+                    source: 'lossless' as const,
+                    quality,
+                    isLossless: quality === 'lossless',
+                  } as Track);
+                }}
+                onContextMenu={(e) => { e.preventDefault(); setMenuPos({ x: e.clientX, y: e.clientY }); setMenuTrack({ ...track, source: 'lossless' as const, quality, isLossless: quality === 'lossless' } as Track); }}
+                onTouchStart={(e) => {
+                  longPressTriggeredRef.current = false;
+                  const tx = e.touches[0]?.clientX ?? 24;
+                  const ty = e.touches[0]?.clientY ?? 200;
+                  if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                  longPressTimerRef.current = setTimeout(() => {
+                    longPressTriggeredRef.current = true;
+                    hapticSelection();
+                    setMenuPos({ x: tx, y: ty });
+                    setMenuTrack({ ...track, source: 'lossless' as const, quality, isLossless: quality === 'lossless' } as Track);
+                  }, 500);
+                }}
+                onTouchEnd={() => {
+                  if (longPressTimerRef.current) {
+                    clearTimeout(longPressTimerRef.current);
+                    longPressTimerRef.current = null;
+                  }
+                }}
+                onTouchMove={() => {
+                  if (longPressTimerRef.current) {
+                    clearTimeout(longPressTimerRef.current);
+                    longPressTimerRef.current = null;
+                  }
+                }}
                 className={cn(
-                  'flex items-center gap-2.5 sm:gap-3.5 p-2 sm:p-2.5 rounded-2xl transition-all cursor-pointer group active:scale-[0.98]',
+                  'veena-list-row flex items-center gap-2.5 sm:gap-3.5 p-2 sm:p-2.5 rounded-2xl transition-colors cursor-pointer group active:scale-[0.98]',
                   isCurrent
-                    ? 'bg-black/50 backdrop-blur-2xl border border-[#FA2D48]/35 shadow-[0_8px_32px_rgba(250,45,72,0.2),inset_0_1px_1.5px_rgba(255,255,255,0.2)]'
-                    : 'bg-black/35 backdrop-blur-xl border border-white/10 hover:border-white/25 hover:bg-black/50 shadow-[0_4px_20px_rgba(0,0,0,0.3),inset_0_1px_1px_rgba(255,255,255,0.1)]'
+                    ? 'bg-[#1D1216]/95 border border-[#FA2D48]/35 shadow-[0_8px_28px_rgba(250,45,72,0.18)]'
+                    : 'bg-[#121216]/85 border border-white/10 hover:border-white/25 hover:bg-white/[0.07]'
                 )}
               >
                 {/* Chart Rank */}
@@ -607,7 +1071,7 @@ export default function HomeExplore({
                     className="w-full h-full object-cover"
                   />
                   {isCurrent && isPlaying ? (
-                    <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px] flex items-center justify-center">
+                    <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
                       <MusicalWaves isPlaying={isPlaying} size="sm" color="#FA2D48" />
                     </div>
                   ) : (
@@ -618,32 +1082,50 @@ export default function HomeExplore({
                 </div>
 
                 {/* Details */}
-                <div className="flex-1 min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <p className={cn(
-                      'text-xs sm:text-sm font-semibold truncate',
-                      isCurrent ? 'text-[#FA2D48]' : 'text-white'
-                    )}>
-                      {track.title}
-                    </p>
+                <div className="flex-1 min-w-0 space-y-0.5 overflow-hidden">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {isCurrent ? (
+                      <MarqueeText
+                        as="p"
+                        text={track.title}
+                        active
+                        containerClassName="flex-1 min-w-0"
+                        className="text-xs sm:text-sm font-semibold leading-snug text-[#FA2D48]"
+                      />
+                    ) : (
+                      <p className="flex-1 min-w-0 truncate text-xs sm:text-sm font-semibold leading-snug text-white">
+                        {track.title}
+                      </p>
+                    )}
                     {(track as any).isExplicit && (
-                      <span className="apple-badge-explicit">E</span>
+                      <span className="apple-badge-explicit shrink-0">E</span>
                     )}
                   </div>
-                  <p className="text-[11px] sm:text-xs text-white/50 truncate">
-                    {track.artist}
-                  </p>
+                  {isCurrent ? (
+                    <MarqueeText
+                      as="p"
+                      text={track.artist}
+                      active
+                      containerClassName="min-w-0 w-full"
+                      className="text-[11px] sm:text-xs text-white/50 leading-snug"
+                    />
+                  ) : (
+                    <p className="min-w-0 w-full truncate text-[11px] sm:text-xs text-white/50 leading-snug">
+                      {track.artist}
+                    </p>
+                  )}
                 </div>
 
-                {/* Actions */}
-                <div className="flex items-center gap-1.5 sm:gap-2 text-white/40 opacity-0 group-hover:opacity-100 transition-opacity">
+                {/* Actions (Locked width columns so Heart & Duration never shift) */}
+                <div className="flex items-center gap-1 text-white/45 shrink-0">
                   <button
-                    onClick={(e) => toggleLike(track.id, e)}
-                    className="p-1 hover:text-[#FA2D48]"
+                    onClick={(e) => toggleLike(track, e)}
+                    className="w-9 h-9 flex items-center justify-center rounded-full hover:text-[#FA2D48] active:scale-90 transition-all shrink-0"
+                    aria-label={likedIds.has(track.id) ? 'Unlike' : 'Like'}
                   >
                     <Heart size={14} fill={likedIds.has(track.id) ? '#FA2D48' : 'none'} className={likedIds.has(track.id) ? 'text-[#FA2D48]' : ''} />
                   </button>
-                  <span className="text-[10px] sm:text-[11px] font-mono pr-1 sm:pr-2">
+                  <span className="w-11 text-right text-[11px] font-mono tabular-nums pr-0.5 shrink-0">
                     {Math.floor(track.duration / 60)}:{(track.duration % 60).toString().padStart(2, '0')}
                   </span>
                 </div>
@@ -657,13 +1139,13 @@ export default function HomeExplore({
       {/* 4. BROWSE BY CATEGORY & MOOD (Apple Music Tiles with Photos) */}
       {/* ========================================================= */}
       <div className="space-y-4 pb-6">
-        <div className="flex items-center justify-between">
-          <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white min-w-0 flex-1 leading-tight">
             Browse by Genre & Mood
           </h3>
           <button
             onClick={() => onNavigateTab('browse')}
-            className="text-xs font-semibold text-[#FA2D48] hover:underline"
+            className="text-xs font-semibold text-[#FA2D48] hover:underline whitespace-nowrap shrink-0"
           >
             See All
           </button>
@@ -674,7 +1156,7 @@ export default function HomeExplore({
             <div
               key={cat.id}
               onClick={() => onNavigateTab('browse')}
-              className="group relative h-24 sm:h-28 short-land:h-16 rounded-2xl p-3 sm:p-4 short-land:p-2.5 flex flex-col justify-between cursor-pointer overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.2)] border border-white/15 hover:border-white/30 active:scale-95 transition-all bg-black/40 backdrop-blur-2xl"
+              className="group relative h-24 sm:h-28 short-land:h-16 rounded-2xl p-3 sm:p-4 short-land:p-2.5 flex flex-col justify-between cursor-pointer overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.4)] border border-white/15 hover:border-white/30 active:scale-95 transition-all bg-[#121216]"
             >
               <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none z-10" />
               {cat.imageUrl && (
@@ -692,9 +1174,19 @@ export default function HomeExplore({
           ))}
         </div>
       </div>
+      <CollectionDetailModal
+        collection={openCollection}
+        quality={quality}
+        currentTrackId={currentTrackId}
+        onPlayTracks={(tracks, title, art) => {
+          setOpenCollection(null);
+          onPlayAlbum(tracks, title, art);
+        }}
+        onClose={() => setOpenCollection(null)}
+      />
       {menuTrack && (
-        <div className="fixed inset-0 z-[300] bg-black/30 backdrop-blur-sm" onClick={() => setMenuTrack(null)}>
-          <div className="absolute bg-black/40 backdrop-blur-3xl rounded-2xl p-2 space-y-0.5 w-56 shadow-2xl border border-white/20" style={{left: Math.max(8, Math.min(menuPos.x, (typeof window!=='undefined'?window.innerWidth-232:menuPos.x))), top: (typeof window!=='undefined' && menuPos.y + 180 > window.innerHeight) ? menuPos.y - 180 : menuPos.y}} onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-[300] bg-black/75 backdrop-blur-md veena-fade-in" onClick={() => setMenuTrack(null)}>
+          <div className="absolute veena-liquid-sheet veena-sheet-in rounded-2xl p-2 space-y-0.5 w-56 shadow-2xl" style={{left: Math.max(8, Math.min(menuPos.x, (typeof window!=='undefined'?window.innerWidth-232:menuPos.x))), top: (typeof window!=='undefined' && menuPos.y + 180 > window.innerHeight) ? menuPos.y - 180 : menuPos.y}} onClick={(e) => e.stopPropagation()}>
             <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onPlayTrack(menuTrack); setMenuTrack(null); }}>Play</button>
             <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToQueue?.(menuTrack); setMenuTrack(null); }}>Add to Queue (Last)</button>
             <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToLiked?.(menuTrack); setMenuTrack(null); }}>Add to Liked Songs</button>

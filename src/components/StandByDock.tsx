@@ -1,16 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import {
   Play, Pause, SkipBack, SkipForward, Volume2, VolumeX,
-  Heart, Radio, Clock, Disc, X, Compass, Check
+  Heart, Radio, Clock, Disc, X, Compass, Check, Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { Track, PlayerState } from '@/types/music';
+import { getQualityPillLabel, AUDIO_QUALITY_SPECS, type Track, type PlayerState } from '@/types/music';
 import CachedImage from '@/components/ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
+import MarqueeText from '@/components/ui/MarqueeText';
 import { hapticSelection, hapticMedium, hapticLight } from '@/services/haptics';
 import OrbitSpikeClock from '@/components/OrbitSpikeClock';
 import DotMatrixClock from '@/components/DotMatrixClock';
 import { mediaNotificationService } from '@/services/mediaNotification';
+import { engine } from '@/services/audioEngine';
+import { usePlaybackProgress } from '@/services/playbackProgress';
 
 export type ClockTheme = 'orbit' | 'digital' | 'matrix';
 
@@ -59,12 +62,10 @@ export default function StandByDock({
     }
   });
 
-  // Immersive Fullscreen for StandBy Dock
+  // Immersive fullscreen is maintained steadily by MainActivity; only release forced orientation on exit
   useEffect(() => {
-    mediaNotificationService.setImmersiveMode(true);
     return () => {
       mediaNotificationService.setScreenOrientation('unspecified');
-      mediaNotificationService.setImmersiveMode(false);
     };
   }, []);
 
@@ -90,6 +91,7 @@ export default function StandByDock({
 
   const currentTrack = playerState.currentTrack;
   const isPlaying = playerState.isPlaying;
+  const isBuffering = playerState.isBuffering;
 
   // Format time helpers
   const hours = time.getHours();
@@ -113,7 +115,8 @@ export default function StandByDock({
     return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
-  const progressRatio = previewRatio !== null ? previewRatio : (playerState.progress || 0);
+  const liveProgress = usePlaybackProgress();
+  const progressRatio = previewRatio !== null ? previewRatio : (liveProgress || playerState.progress || 0);
   const currentDuration = currentTrack?.duration || 0;
   const currentTimeSec = progressRatio * currentDuration;
 
@@ -121,18 +124,16 @@ export default function StandByDock({
     e.currentTarget.setPointerCapture(e.pointerId);
     setIsScrubbing(true);
     const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0;
     setPreviewRatio(ratio);
     hapticLight();
-    onSeek(ratio);
   };
 
   const handleSeekPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isScrubbing) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0;
     setPreviewRatio(ratio);
-    onSeek(ratio);
   };
 
   const handleSeekPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -140,9 +141,11 @@ export default function StandByDock({
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch (_) {}
     if (isScrubbing) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      onSeek(ratio);
+      if (e.type !== 'pointercancel') {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0;
+        onSeek(ratio);
+      }
       setIsScrubbing(false);
       setPreviewRatio(null);
     }
@@ -150,7 +153,7 @@ export default function StandByDock({
 
   return (
     <div
-      className="fixed inset-0 z-[150] bg-black text-white flex flex-col landscape:flex-row items-center justify-center landscape:justify-center px-4 sm:px-8 md:px-12 py-8 landscape:py-4 gap-4 landscape:gap-0 select-none overflow-hidden animate-in fade-in duration-300"
+      className="fixed inset-0 z-[150] bg-black text-white flex flex-col landscape:flex-row items-center justify-center landscape:justify-center px-4 sm:px-8 md:px-12 py-8 landscape:py-4 gap-4 landscape:gap-0 select-none overflow-hidden veena-fade-in"
       style={{
         paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))',
         paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))',
@@ -158,8 +161,15 @@ export default function StandByDock({
         paddingRight: 'max(2rem, env(safe-area-inset-right, 0px))',
       }}
     >
-      {/* Absolute top controls */}
-      <div className="absolute top-4 left-6 right-6 flex items-center justify-between pointer-events-auto z-20">
+      {/* Absolute top controls with notch/cutout safe-area padding */}
+      <div
+        className="absolute top-0 left-0 right-0 flex items-center justify-between pointer-events-auto z-20"
+        style={{
+          paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))',
+          paddingLeft: 'max(1.5rem, env(safe-area-inset-left, 0px))',
+          paddingRight: 'max(1.5rem, env(safe-area-inset-right, 0px))',
+        }}
+      >
         <div className="w-24" />
 
         {/* Minimal Centered Party Session Indication (No pill, no dot, sleek typography) */}
@@ -175,7 +185,7 @@ export default function StandByDock({
           {/* Clock Theme Switcher Button (Minimalist, No Sparkles, No AI Slop) */}
           <button
             onClick={handleCycleTheme}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 backdrop-blur-2xl border border-white/20 text-xs font-medium text-white/80 transition-all shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)]"
+            className="flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 backdrop-blur-2xl border border-white/20 text-xs font-medium text-white/80 transition-all shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)]"
             title="Switch Clock Style"
           >
             <Clock size={13} className="text-white/70" />
@@ -189,7 +199,7 @@ export default function StandByDock({
                 hapticSelection();
                 onClose();
               }}
-              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 active:scale-90 flex items-center justify-center text-white/70 hover:text-white transition-all"
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-90 flex items-center justify-center text-white/70 hover:text-white transition-all"
               aria-label="Exit StandBy"
             >
               <X size={15} />
@@ -272,22 +282,28 @@ export default function StandByDock({
               <div className="flex-1 min-w-0 space-y-1">
                 <div className="flex items-center gap-2">
                   <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-[#FA2D48]/20 border border-[#FA2D48]/40 text-[#FA2D48]">
-                    <span>{currentTrack.quality?.toUpperCase() || 'LOSSLESS'}</span>
+                    <span>{getQualityPillLabel(playerState.quality, currentTrack.formatBadge)}</span>
                     {isPlaying && (
                       <MusicalWaves isPlaying={isPlaying} size="xs" color="#FA2D48" barCount={3} />
                     )}
                   </span>
-                  {currentTrack.isLossless && (
-                    <span className="text-[10px] font-mono text-white/40">24-bit • 96kHz</span>
-                  )}
+                  <span className="text-[10px] font-mono text-white/40 truncate">
+                    {engine.getActiveAudioTelemetry().bitrateText}
+                  </span>
                 </div>
 
-                <h3 className="text-white font-extrabold text-base sm:text-lg truncate tracking-tight">
-                  {currentTrack.title}
-                </h3>
-                <p className="text-white/60 text-xs sm:text-sm truncate">
-                  {currentTrack.artist}
-                </p>
+                <MarqueeText
+                  as="h3"
+                  text={currentTrack.title}
+                  active
+                  className="text-white font-extrabold text-base sm:text-lg tracking-tight"
+                />
+                <MarqueeText
+                  as="p"
+                  text={currentTrack.artist}
+                  active
+                  className="text-white/60 text-xs sm:text-sm"
+                />
               </div>
 
               {/* Like Button */}
@@ -347,9 +363,15 @@ export default function StandByDock({
                   isPlaying ? onPause() : onPlay();
                 }}
                 className="w-12 h-12 rounded-full bg-white text-black flex items-center justify-center hover:scale-105 active:scale-95 transition-all shadow-[0_0_24px_rgba(255,255,255,0.4)]"
-                aria-label={isPlaying ? 'Pause' : 'Play'}
+                aria-label={isBuffering ? 'Loading track' : isPlaying ? 'Pause' : 'Play'}
               >
-                {isPlaying ? <Pause size={20} className="fill-black" /> : <Play size={20} className="fill-black ml-0.5" />}
+                {isBuffering ? (
+                  <Loader2 size={20} className="animate-spin text-[#FA2D48]" />
+                ) : isPlaying ? (
+                  <Pause size={20} className="fill-black" />
+                ) : (
+                  <Play size={20} className="fill-black ml-0.5" />
+                )}
               </button>
 
               <button

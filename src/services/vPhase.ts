@@ -20,16 +20,17 @@ export interface VPhaseAdjustment {
 
 export class VPhase {
   private config: VPhaseConfig = {
-    deadbandMs: 2.0,
-    maxRateSlew: 0.0006,       // Max ±0.06% speed adjustment
-    coarseThresholdMs: 450.0,  // Only hard-seek on true scrubs or track jumps
-    seekCooldownMs: 3000.0,    // Hard-seek rate limiter to guarantee zero word repetition
-    kp: 0.000008,              // Proportional gain: 100ms error -> 0.0008 slew (clamped to maxRateSlew)
+    deadbandMs: 22.0,          // Eliminates Android MediaPlayer currentTime quantization chatter
+    maxRateSlew: 0.012,        // Max ±1.2% subtle adaptive speed slew without audible pitch warp
+    coarseThresholdMs: 360.0,  // Snap via seek when drift > 360ms
+    seekCooldownMs: 2500.0,    // Hard-seek rate limiter to guarantee zero word repetition
+    kp: 0.00028,               // Proportional gain for smooth convergence
   };
 
   private currentRate = 1.0;
   private lastHardSeekTime = 0;
   private consecutiveDeadbandHits = 0;
+  private forceSnapPending = false;
 
   constructor(customConfig?: Partial<VPhaseConfig>) {
     if (customConfig) {
@@ -37,36 +38,46 @@ export class VPhase {
     }
   }
 
-  /**
-   * Resets the phase controller state.
-   */
   public reset(): void {
     this.currentRate = 1.0;
     this.lastHardSeekTime = 0;
     this.consecutiveDeadbandHits = 0;
+    this.forceSnapPending = false;
+  }
+
+  public requestImmediateSnap(): void {
+    this.forceSnapPending = true;
+    this.lastHardSeekTime = 0;
   }
 
   /**
    * Computes the required synchronization action for the current audio frame.
-   *
-   * @param localSeconds - Current playhead position of client audio element
-   * @param targetSeconds - Ground-truth host target position from V-Clock
-   * @param nowMonotonic - Current high-resolution monotonic time (ms)
    */
   public computeAdjustment(
     localSeconds: number,
     targetSeconds: number,
     nowMonotonic: number
   ): VPhaseAdjustment {
-    const errorSeconds = targetSeconds - localSeconds;
-    const errorMs = errorSeconds * 1000;
+    const errorMs = (targetSeconds - localSeconds) * 1000;
     const absErrorMs = Math.abs(errorMs);
 
-    // ------------------------------------------------------------------------
-    // Rule 1: Catastrophic Jump Barrier (Anti-Hunting & Zero-Repeat Guard)
-    // ------------------------------------------------------------------------
-    // Hard seeks only occur on massive discrepancies (e.g. track scrub),
-    // and are strictly throttled by seekCooldownMs to prevent word repetition loops.
+    // Immediate snap when user explicitly adjusts V-Lock latency slider/buttons
+    if (this.forceSnapPending) {
+      this.forceSnapPending = false;
+      if (absErrorMs > 20) {
+        this.lastHardSeekTime = nowMonotonic;
+        this.currentRate = 1.0;
+        this.consecutiveDeadbandHits = 0;
+        return {
+          action: 'hard_seek',
+          playbackRate: 1.0,
+          seekTargetSeconds: Math.max(0, targetSeconds),
+          errorMs,
+        };
+      }
+    }
+
+    // Rule 1: Catastrophic Jump Barrier (> 360ms)
     if (absErrorMs > this.config.coarseThresholdMs) {
       const timeSinceLastSeek = nowMonotonic - this.lastHardSeekTime;
       if (timeSinceLastSeek > this.config.seekCooldownMs) {
@@ -80,42 +91,29 @@ export class VPhase {
           errorMs,
         };
       }
-      // If within cooldown, do NOT seek again! Slew at max rate to prevent broken-record loop
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 2: Hysteresis Deadband Filter (Phase Lock)
-    // ------------------------------------------------------------------------
-    // Within ±2.0ms, human hearing perceives the sound as unified acoustic source.
-    // Zero adjustment is made to eliminate hunting noise and micro-jitter.
+    // Rule 2: Deadband Phase Lock (±22ms)
     if (absErrorMs <= this.config.deadbandMs) {
       this.consecutiveDeadbandHits++;
-      // Gently return rate to exact 1.0 once locked
       if (this.currentRate !== 1.0) {
-        this.currentRate = this.currentRate * 0.8 + 1.0 * 0.2; // Exponential decay to 1.0
-        if (Math.abs(this.currentRate - 1.0) < 0.00002) {
+        this.currentRate = this.currentRate * 0.8 + 1.0 * 0.2;
+        if (Math.abs(this.currentRate - 1.0) < 0.00005) {
           this.currentRate = 1.0;
         }
       }
       return {
-        action: 'none',
+        action: this.currentRate === 1.0 ? 'none' : 'slew',
         playbackRate: this.currentRate,
         errorMs,
       };
     }
 
-    // ------------------------------------------------------------------------
-    // Rule 3: Adaptive Micro-Rate Slew (V-Phase Modulation)
-    // ------------------------------------------------------------------------
-    // Smoothly nudges playback speed by fractions of a percent (e.g. 1.0004x).
-    // The pitch shift is completely imperceptible to human ear (< 2 cents).
+    // Rule 3: Smooth Adaptive Micro-Rate Slew
     this.consecutiveDeadbandHits = 0;
-
     const rawDelta = errorMs * this.config.kp;
     const clampedDelta = Math.max(-this.config.maxRateSlew, Math.min(this.config.maxRateSlew, rawDelta));
     const targetRate = 1.0 + clampedDelta;
-
-    // Smooth low-pass rate slew: avoid instantaneous step changes on the audio clock
     this.currentRate = this.currentRate * 0.7 + targetRate * 0.3;
 
     return {

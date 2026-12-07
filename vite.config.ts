@@ -1,10 +1,51 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { handleCatalogMiddleware } from './server/catalogMiddleware.js';
+import { getLocalIp, startEmbeddedPartyServer } from './server/partyServer.js';
+
+function veenaCatalogPlugin(): Plugin {
+  const attach = (middlewares: any) => {
+    try {
+      startEmbeddedPartyServer(8765);
+    } catch (err) {
+      console.warn('[VEENA Party Server Auto-Start]', err);
+    }
+    middlewares.use(async (req: any, res: any, next: () => void) => {
+      const reqPath = req.url ? req.url.split('?')[0] : '';
+      if (reqPath === '/host' || reqPath === '/api/party/ip') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(JSON.stringify({ ip: getLocalIp(), port: 8765 }));
+        return;
+      }
+      if (req.url && (req.url.startsWith('/api/saavn') || req.url.startsWith('/api/suggest') || req.url.startsWith('/api/innertube'))) {
+        try {
+          const handled = await handleCatalogMiddleware(req, res);
+          if (handled) return;
+        } catch (err) {
+          console.warn('[VEENA Catalog Middleware]', err);
+        }
+      }
+      next();
+    });
+  };
+  return {
+    name: 'veena-catalog-middleware',
+    configureServer(server) {
+      attach(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attach(server.middlewares);
+    },
+  };
+}
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), veenaCatalogPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
@@ -13,11 +54,5 @@ export default defineConfig({
   server: {
     port: 5173,
     host: '0.0.0.0', // Expose to LAN / Hotspot for other laptops & phones
-    proxy: {
-      '/api': {
-        target: 'http://localhost:5001',
-        changeOrigin: true,
-      },
-    },
   },
 });

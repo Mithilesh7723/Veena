@@ -54,15 +54,108 @@ public class VeenaWidgetProvider {
     public static final String PREF_DURATION_MS = "duration_ms";
 
     private static final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private static final Object ART_LOCK = new Object();
     private static Bitmap sCachedArtwork = null;
     private static String sCachedArtworkUrl = null;
     private static Bitmap sCachedAmbientGlow = null;
+    private static Bitmap sCachedVinyl4x2 = null;
+    private static Bitmap sCachedVinyl2x2 = null;
+    private static String sCachedVinylArtKey = null;
+    private static Bitmap sCachedLogoBmp = null;
+    private static Bitmap sCachedDefaultArt = null;
 
+    private static Bitmap getDefaultArtBitmap(Context context) {
+        if (sCachedDefaultArt != null && !sCachedDefaultArt.isRecycled()) return sCachedDefaultArt;
+        if (context == null) return null;
+        try {
+            Bitmap decoded = BitmapFactory.decodeResource(context.getResources(), R.drawable.veena_default_artwork);
+            if (decoded != null) {
+                sCachedDefaultArt = decoded;
+            }
+            return decoded;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static final Object TICKER_LOCK = new Object();
     private static final Handler sTickerHandler = new Handler(Looper.getMainLooper());
-    private static Runnable sTickerRunnable = null;
+    private static boolean sTickerScheduled = false;
+    private static volatile Context sTickerAppContext = null;
     private static volatile boolean sIsPlaying = false;
-    private static volatile long sLastPositionMs = 0;
-    private static volatile long sPlayStartTime = 0;
+    private static long sLastPositionMs = 0;
+    private static long sPlayStartTime = 0;
+
+    private static final Runnable sTickerRunnable = new Runnable() {
+        @Override
+        public void run() {
+            Context appCtx;
+            long livePos;
+            synchronized (TICKER_LOCK) {
+                if (!sIsPlaying || sTickerAppContext == null) {
+                    sTickerScheduled = false;
+                    return;
+                }
+                appCtx = sTickerAppContext;
+                long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - sPlayStartTime);
+                livePos = sLastPositionMs + elapsed;
+            }
+            try {
+                PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+                boolean screenOn = pm == null || pm.isInteractive();
+                if (screenOn) {
+                    SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    long durMs = prefs.getLong(PREF_DURATION_MS, 0);
+                    updateProgressOnly(appCtx, livePos, durMs);
+                }
+            } catch (Exception ignored) {}
+            synchronized (TICKER_LOCK) {
+                if (sIsPlaying && sTickerAppContext != null) {
+                    sTickerHandler.postDelayed(this, 1000L);
+                } else {
+                    sTickerScheduled = false;
+                }
+            }
+        }
+    };
+
+    public static void runAsync(Runnable task) {
+        if (task != null) executor.execute(task);
+    }
+
+    private static boolean hasWidgetsOfType(Context context, Class<?> providerClass) {
+        if (context == null) return false;
+        try {
+            AppWidgetManager mgr = AppWidgetManager.getInstance(context);
+            if (mgr == null) return false;
+            int[] ids = mgr.getAppWidgetIds(new ComponentName(context, providerClass));
+            return ids != null && ids.length > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean hasAnyWidgets(Context context) {
+        return hasWidgetsOfType(context, VeenaWidgetProvider4x2.class)
+                || hasWidgetsOfType(context, VeenaWidgetProvider2x2.class);
+    }
+
+    public static void onWidgetTypeDisabled(Context context, boolean is4x2) {
+        if (is4x2) {
+            stopTicker();
+        }
+        if (context == null || !hasAnyWidgets(context)) {
+            synchronized (ART_LOCK) {
+                sCachedArtwork = null;
+                sCachedAmbientGlow = null;
+                sCachedVinyl4x2 = null;
+                sCachedVinyl2x2 = null;
+                sCachedArtworkUrl = null;
+                sCachedVinylArtKey = null;
+                sCachedLogoBmp = null;
+            }
+        }
+    }
 
     /**
      * Notify all widgets that playback metadata or state has changed.
@@ -94,28 +187,63 @@ public class VeenaWidgetProvider {
         }
         editor.apply();
 
+        long clampedPos = Math.max(0L, positionMs);
         if (isPlaying) {
-            sIsPlaying = true;
-            sLastPositionMs = positionMs;
-            sPlayStartTime = SystemClock.elapsedRealtime();
-            startTicker(appContext);
+            synchronized (TICKER_LOCK) {
+                sIsPlaying = true;
+                sLastPositionMs = clampedPos;
+                sPlayStartTime = SystemClock.elapsedRealtime();
+            }
+            if (hasWidgetsOfType(appContext, VeenaWidgetProvider4x2.class)) {
+                startTicker(appContext);
+            }
         } else {
-            sIsPlaying = false;
+            synchronized (TICKER_LOCK) {
+                sIsPlaying = false;
+                sLastPositionMs = clampedPos;
+            }
             stopTicker();
+        }
+
+        if (!hasAnyWidgets(appContext)) {
+            return;
         }
 
         executor.execute(() -> {
             try {
-                // If artworkUrl is provided and differs or cache is empty, download and synthesize composites
-                if (artworkUrl != null && !artworkUrl.isEmpty()) {
-                    if (!artworkUrl.equals(sCachedArtworkUrl) || sCachedArtwork == null) {
+                // If artworkUrl is explicitly empty, clear cached artwork so previous track art never ghosts
+                if (artworkUrl != null && artworkUrl.isEmpty()) {
+                    synchronized (ART_LOCK) {
+                        sCachedArtwork = null;
+                        sCachedArtworkUrl = "";
+                        sCachedAmbientGlow = null;
+                        sCachedVinyl4x2 = null;
+                        sCachedVinyl2x2 = null;
+                        sCachedVinylArtKey = null;
+                    }
+                    try {
+                        new File(appContext.getFilesDir(), "album_art.png").delete();
+                        new File(appContext.getFilesDir(), "ambient_glow.png").delete();
+                    } catch (Exception ignored) {}
+                } else if (artworkUrl != null && !artworkUrl.isEmpty()) {
+                    boolean needsFetch;
+                    synchronized (ART_LOCK) {
+                        needsFetch = !artworkUrl.equals(sCachedArtworkUrl) || sCachedArtwork == null;
+                    }
+                    if (needsFetch) {
                         Bitmap downloaded = downloadBitmap(artworkUrl);
                         if (downloaded != null) {
-                            sCachedArtwork = downloaded;
-                            sCachedArtworkUrl = artworkUrl;
-                            saveBitmapToDisk(appContext, "album_art.png", sCachedArtwork);
-                            sCachedAmbientGlow = createAmbientGlow(sCachedArtwork, 200, 200);
-                            saveBitmapToDisk(appContext, "ambient_glow.png", sCachedAmbientGlow);
+                            Bitmap glow = createAmbientGlow(downloaded, 200, 200);
+                            synchronized (ART_LOCK) {
+                                sCachedArtwork = downloaded;
+                                sCachedArtworkUrl = artworkUrl;
+                                sCachedAmbientGlow = glow;
+                                sCachedVinyl4x2 = null;
+                                sCachedVinyl2x2 = null;
+                                sCachedVinylArtKey = null;
+                            }
+                            saveBitmapToDisk(appContext, "album_art.png", downloaded);
+                            saveBitmapToDisk(appContext, "ambient_glow.png", glow);
                         }
                     }
                 }
@@ -128,25 +256,87 @@ public class VeenaWidgetProvider {
     }
 
     /**
-     * Ticker loop intentionally disabled per user UX requirement to conserve battery
-     * and eliminate any homescreen launcher frame drops. Widgets update dynamically
-     * on track changes and transport actions.
+     * Lightweight real-time widget progress & elapsed time ticker:
+     * Uses partial RemoteViews updates (no bitmap redraw) ONLY when screen is on,
+     * playback is active, and at least one 4x2 widget is placed on home screen.
      */
+    public static void syncProgress(Context context, long positionMs, long durationMs, boolean isPlaying) {
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        long clamped = Math.max(0L, positionMs);
+        synchronized (TICKER_LOCK) {
+            sLastPositionMs = clamped;
+            sPlayStartTime = SystemClock.elapsedRealtime();
+            sIsPlaying = isPlaying;
+        }
+
+        SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = prefs.edit();
+        ed.putLong(PREF_POSITION_MS, clamped);
+        if (durationMs > 0) ed.putLong(PREF_DURATION_MS, durationMs);
+        ed.putBoolean(PREF_IS_PLAYING, isPlaying);
+        ed.apply();
+
+        if (!hasWidgetsOfType(appContext, VeenaWidgetProvider4x2.class)) {
+            if (!isPlaying) stopTicker();
+            return;
+        }
+
+        long effectiveDur = durationMs > 0 ? durationMs : prefs.getLong(PREF_DURATION_MS, 0);
+        updateProgressOnly(appContext, clamped, effectiveDur);
+        if (isPlaying) {
+            startTicker(appContext);
+        } else {
+            stopTicker();
+        }
+    }
+
+    private static void updateProgressOnly(Context appContext, long positionMs, long durationMs) {
+        try {
+            AppWidgetManager mgr = AppWidgetManager.getInstance(appContext);
+            if (mgr == null) return;
+            ComponentName comp4x2 = new ComponentName(appContext, VeenaWidgetProvider4x2.class);
+            int[] ids4x2 = mgr.getAppWidgetIds(comp4x2);
+            if (ids4x2 == null || ids4x2.length == 0) return;
+
+            long clampedPos = Math.max(0L, durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs);
+            int progress = durationMs > 0 ? (int) Math.min(1000, Math.max(0, (clampedPos * 1000L) / durationMs)) : 0;
+
+            RemoteViews partial = new RemoteViews(appContext.getPackageName(), R.layout.widget_veena_4x2);
+            partial.setTextViewText(R.id.widget_time_current, formatTime(clampedPos));
+            partial.setTextViewText(R.id.widget_time_duration, formatTime(durationMs));
+            partial.setProgressBar(R.id.widget_progress, 1000, progress, false);
+
+            for (int id : ids4x2) {
+                mgr.partiallyUpdateAppWidget(id, partial);
+            }
+        } catch (Exception ignored) {}
+    }
+
     public static void startTicker(Context context) {
-        sIsPlaying = true;
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        synchronized (TICKER_LOCK) {
+            sIsPlaying = true;
+            sTickerAppContext = appContext;
+            if (sTickerScheduled) {
+                // Already ticking — syncProgress already updated sLastPositionMs & sPlayStartTime
+                return;
+            }
+            sTickerScheduled = true;
+            sTickerHandler.postDelayed(sTickerRunnable, 1000L);
+        }
     }
 
     /**
      * Stops the ticker when paused or stopped.
      */
     public static void stopTicker() {
-        sIsPlaying = false;
-        sTickerHandler.post(() -> {
-            if (sTickerRunnable != null) {
-                sTickerHandler.removeCallbacks(sTickerRunnable);
-                sTickerRunnable = null;
-            }
-        });
+        synchronized (TICKER_LOCK) {
+            sIsPlaying = false;
+            sTickerScheduled = false;
+        }
+        sTickerHandler.removeCallbacks(sTickerRunnable);
     }
 
     /**
@@ -155,6 +345,7 @@ public class VeenaWidgetProvider {
     public static void updateAllWidgets(Context context) {
         if (context == null) return;
         AppWidgetManager mgr = AppWidgetManager.getInstance(context);
+        if (mgr == null) return;
 
         // Update 4x2 widgets
         ComponentName comp4x2 = new ComponentName(context, VeenaWidgetProvider4x2.class);
@@ -208,32 +399,48 @@ public class VeenaWidgetProvider {
             int playIconRes = isPlaying ? R.drawable.ic_widget_pause : R.drawable.ic_widget_play;
             views.setImageViewResource(R.id.widget_btn_play_pause, playIconRes);
 
-            // 3. Vinyl Composite Bitmap (Sleeve & Emerging Vinyl rendered crisp and stationary)
-            if (sCachedArtwork == null) {
-                sCachedArtwork = loadBitmapFromDisk(context, "album_art.png");
-            }
-
-            float rotation = 0f;
+            // 3. Vinyl Composite Bitmap & Ambient Glow (cached cleanly under ART_LOCK)
+            String artKey = prefs.getString(PREF_ARTWORK_URL, "");
             Bitmap vinylBmp;
-            if (is4x2) {
-                vinylBmp = createVinylComposite(context, sCachedArtwork, 380, 260, rotation);
-            } else {
-                vinylBmp = createVinylComposite(context, sCachedArtwork, 300, 200, rotation);
+            Bitmap glowSnap;
+            synchronized (ART_LOCK) {
+                if (sCachedArtwork == null && artKey != null && !artKey.isEmpty()) {
+                    sCachedArtwork = loadBitmapFromDisk(context, "album_art.png");
+                    sCachedArtworkUrl = artKey;
+                }
+                Bitmap artSnap = sCachedArtwork;
+                if (sCachedAmbientGlow == null) {
+                    sCachedAmbientGlow = loadBitmapFromDisk(context, "ambient_glow.png");
+                    if (sCachedAmbientGlow == null) {
+                        sCachedAmbientGlow = createAmbientGlow(artSnap, 200, 200);
+                    }
+                }
+                glowSnap = sCachedAmbientGlow;
+
+                String safeKey = artKey != null ? artKey : "";
+                if (!safeKey.equals(sCachedVinylArtKey)) {
+                    sCachedVinyl4x2 = null;
+                    sCachedVinyl2x2 = null;
+                    sCachedVinylArtKey = safeKey;
+                }
+                if (is4x2) {
+                    if (sCachedVinyl4x2 == null) {
+                        sCachedVinyl4x2 = createVinylComposite(context, artSnap, 380, 260, 0f);
+                    }
+                    vinylBmp = sCachedVinyl4x2;
+                } else {
+                    if (sCachedVinyl2x2 == null) {
+                        sCachedVinyl2x2 = createVinylComposite(context, artSnap, 300, 200, 0f);
+                    }
+                    vinylBmp = sCachedVinyl2x2;
+                }
             }
 
             if (vinylBmp != null) {
                 views.setImageViewBitmap(R.id.widget_vinyl_composite, vinylBmp);
             }
-
-            // 4. Ambient Glow Bitmap
-            if (sCachedAmbientGlow == null) {
-                sCachedAmbientGlow = loadBitmapFromDisk(context, "ambient_glow.png");
-                if (sCachedAmbientGlow == null) {
-                    sCachedAmbientGlow = createAmbientGlow(sCachedArtwork, 200, 200);
-                }
-            }
-            if (sCachedAmbientGlow != null) {
-                views.setImageViewBitmap(R.id.widget_ambient_glow, sCachedAmbientGlow);
+            if (glowSnap != null) {
+                views.setImageViewBitmap(R.id.widget_ambient_glow, glowSnap);
             }
 
             // 5. Interactive Pending Intents
@@ -301,6 +508,7 @@ public class VeenaWidgetProvider {
      * - Right side: Grooved circular vinyl record smoothly sliding out from within the sleeve opening, rotating in real time.
      */
     public static Bitmap createVinylComposite(Context context, Bitmap albumArt, int width, int height, float rotationDegrees) {
+        Bitmap effectiveArt = (albumArt != null && !albumArt.isRecycled()) ? albumArt : getDefaultArtBitmap(context);
         Bitmap output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(output);
 
@@ -397,14 +605,20 @@ public class VeenaWidgetProvider {
         canvas.drawCircle(discCx, discCy, labelRadius, paint);
 
         // Center label artwork or Veena logo
-        if (albumArt != null) {
-            Bitmap circularLabel = getCircularBitmap(albumArt, (int) (labelRadius * 2));
+        if (effectiveArt != null) {
+            Bitmap circularLabel = getCircularBitmap(effectiveArt, (int) (labelRadius * 2));
             if (circularLabel != null) {
                 canvas.drawBitmap(circularLabel, discCx - labelRadius, discCy - labelRadius, null);
+                if (!circularLabel.isRecycled()) {
+                    circularLabel.recycle();
+                }
             }
         } else {
             try {
-                Bitmap logoBmp = BitmapFactory.decodeResource(context.getResources(), R.drawable.veena_gold_logo);
+                if (sCachedLogoBmp == null || sCachedLogoBmp.isRecycled()) {
+                    sCachedLogoBmp = BitmapFactory.decodeResource(context.getResources(), R.drawable.veena_gold_logo);
+                }
+                Bitmap logoBmp = sCachedLogoBmp;
                 if (logoBmp != null) {
                     float logoW = labelRadius * 1.2f;
                     float logoH = logoW * ((float) logoBmp.getHeight() / (float) logoBmp.getWidth());
@@ -458,9 +672,9 @@ public class VeenaWidgetProvider {
         sleevePath.addRoundRect(sleeveRect, sleeveRadius, sleeveRadius, Path.Direction.CW);
         canvas.clipPath(sleevePath);
 
-        if (albumArt != null) {
-            Rect srcRect = new Rect(0, 0, albumArt.getWidth(), albumArt.getHeight());
-            canvas.drawBitmap(albumArt, srcRect, sleeveRect, paint);
+        if (effectiveArt != null) {
+            Rect srcRect = new Rect(0, 0, effectiveArt.getWidth(), effectiveArt.getHeight());
+            canvas.drawBitmap(effectiveArt, srcRect, sleeveRect, paint);
         } else {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.parseColor("#15151B"));
@@ -565,6 +779,9 @@ public class VeenaWidgetProvider {
             canvas.drawOval(rectF, paint);
             paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
             canvas.drawBitmap(scaled, rect, rect, paint);
+            if (scaled != bitmap && !scaled.isRecycled()) {
+                scaled.recycle();
+            }
             return output;
         } catch (Exception e) {
             Log.e(TAG, "Error creating circular bitmap: " + e.getMessage());
@@ -573,18 +790,42 @@ public class VeenaWidgetProvider {
     }
 
     private static Bitmap downloadBitmap(String urlStr) {
+        HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn = (HttpURLConnection) url.openConnection();
             conn.setDoInput(true);
             conn.setConnectTimeout(3500);
             conn.setReadTimeout(3500);
             conn.connect();
-            InputStream input = conn.getInputStream();
-            return BitmapFactory.decodeStream(input);
+            try (InputStream input = conn.getInputStream()) {
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                int total = 0;
+                while ((n = input.read(buf)) != -1) {
+                    total += n;
+                    if (total > 8 * 1024 * 1024) break;
+                    baos.write(buf, 0, n);
+                }
+                byte[] bytes = baos.toByteArray();
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+                int sampleSize = 1;
+                while (maxDim / sampleSize > 360) {
+                    sampleSize *= 2;
+                }
+                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                decodeOpts.inSampleSize = sampleSize;
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decodeOpts);
+            }
         } catch (Exception e) {
             Log.w(TAG, "Failed to download artwork bitmap: " + e.getMessage());
             return null;
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 
@@ -598,12 +839,10 @@ public class VeenaWidgetProvider {
 
     private static void saveBitmapToDisk(Context context, String filename, Bitmap bitmap) {
         if (bitmap == null || context == null) return;
-        try {
-            File file = new File(context.getFilesDir(), filename);
-            FileOutputStream fos = new FileOutputStream(file);
+        File file = new File(context.getFilesDir(), filename);
+        try (FileOutputStream fos = new FileOutputStream(file)) {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos);
             fos.flush();
-            fos.close();
         } catch (Exception e) {
             Log.w(TAG, "Failed to save bitmap to disk: " + e.getMessage());
         }

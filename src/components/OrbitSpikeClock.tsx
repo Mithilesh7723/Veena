@@ -78,12 +78,15 @@ export default function OrbitSpikeClock({ className, size }: OrbitSpikeClockProp
           const spikeRotate = s * 6;
           // Number counter-rotation to keep digits upright
           const textRotate = secAngle - spikeRotate;
+          const screenAngle = ((spikeRotate - secAngle) % 360 + 360) % 360;
+          const underCapsule = screenAngle <= 20 || screenAngle >= 340;
 
           return (
             <i
               key={`sec-${s}`}
               className={cn(
-                'absolute inset-0 m-auto not-italic z-[5] pointer-events-none',
+                'absolute inset-0 m-auto not-italic z-[5] pointer-events-none transition-opacity duration-300',
+                underCapsule && 'opacity-0',
                 isFifth ? 'w-[10px] h-[1.5px] bg-white' : 'w-[6px] h-[1px] bg-white/40'
               )}
               style={{
@@ -165,7 +168,7 @@ export default function OrbitSpikeClock({ className, size }: OrbitSpikeClockProp
 
       {/* ── 4. RIGHT ACTIVE MINUTE CAPSULE INDICATOR (Minute shown at start/left of arc) ── */}
       <div
-        className="absolute right-0 top-0 bottom-0 my-auto z-[10] flex items-center justify-start font-black text-white select-none pointer-events-none bg-black border-2 border-white/90 border-r-0 box-border"
+        className="absolute right-0 top-0 bottom-0 my-auto z-[20] flex items-center justify-start font-black text-white select-none pointer-events-none bg-black border-2 border-white/90 border-r-0 box-border shadow-[-6px_0_14px_rgba(0,0,0,0.95)]"
         style={{
           height: 'calc(var(--clock-size) * 0.12)',
           width: 'calc(var(--clock-size) * 0.35)',
