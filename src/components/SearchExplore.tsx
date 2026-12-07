@@ -276,7 +276,7 @@ export default function SearchExplore({
               hapticSelection();
               commitSearchText(query);
             }}
-            className="flex items-center gap-3 w-full px-4 py-3 sm:py-3.5 short-land:py-2 rounded-2xl bg-black/40 backdrop-blur-2xl border border-white/20 focus-within:border-white/40 focus-within:bg-black/50 transition-all shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3)]"
+            className="flex items-center gap-3 w-full px-4 py-3 sm:py-3.5 short-land:py-2 rounded-2xl bg-[#0C0C10]/90 border border-white/20 focus-within:border-white/40 focus-within:bg-[#121218] transition-colors shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.22)]"
           >
             <Search size={18} className="text-white/50 flex-shrink-0" />
             <input
@@ -465,11 +465,11 @@ export default function SearchExplore({
                     <CachedImage
                       src={cat.imageUrl}
                       alt={cat.title}
-                      className="absolute inset-0 w-full h-full object-cover brightness-[0.55] group-hover:scale-105 group-hover:brightness-[0.65] transition-all duration-500 pointer-events-none"
+                      className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 pointer-events-none"
                     />
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/20 pointer-events-none" />
-                  <span className="relative z-10 text-xs sm:text-sm font-extrabold text-white tracking-tight drop-shadow-md">
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/35 pointer-events-none" />
+                  <span className="relative z-10 text-xs sm:text-sm font-extrabold text-white tracking-tight [text-shadow:0_2px_6px_rgba(0,0,0,0.85)]">
                     {cat.title}
                   </span>
                 </div>
@@ -494,7 +494,7 @@ export default function SearchExplore({
                     hapticSelection();
                     setOpenCollection(primaryArtist);
                   }}
-                  className="group relative flex items-center gap-4 p-4 short-land:p-3 rounded-2xl bg-gradient-to-br from-[#FA2D48]/15 via-black/50 to-black/60 backdrop-blur-2xl border border-[#FA2D48]/30 cursor-pointer hover:border-[#FA2D48]/60 transition-all shadow-[0_12px_40px_rgba(0,0,0,0.6)]"
+                  className="group relative flex items-center gap-4 p-4 short-land:p-3 rounded-2xl bg-gradient-to-br from-[#FA2D48]/15 via-[#0E0E13] to-[#0B0B0F] border border-[#FA2D48]/30 cursor-pointer hover:border-[#FA2D48]/60 transition-colors shadow-[0_12px_40px_rgba(0,0,0,0.6)]"
                 >
                   <div className="w-20 h-20 sm:w-24 sm:h-24 short-land:w-16 short-land:h-16 rounded-full overflow-hidden flex-shrink-0 bg-black/50 border border-white/20 shadow-xl">
                     <CachedImage
@@ -544,7 +544,7 @@ export default function SearchExplore({
                     setMenuPos({ x: e.clientX, y: e.clientY });
                     setMenu(topResult);
                   }}
-                  className="group relative flex items-center gap-4 p-4 short-land:p-3 rounded-2xl bg-black/40 backdrop-blur-2xl border border-white/15 cursor-pointer hover:border-white/30 transition-all shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.25)]"
+                  className="group relative flex items-center gap-4 p-4 short-land:p-3 rounded-2xl bg-[#111115]/95 border border-white/15 cursor-pointer hover:border-white/30 transition-colors shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.2)]"
                 >
                   <div className="relative w-20 h-20 sm:w-24 sm:h-24 short-land:w-16 short-land:h-16 rounded-xl overflow-hidden flex-shrink-0 bg-black/40 shadow-xl">
                     <CachedImage

@@ -395,11 +395,11 @@ export default function FullscreenPlayer({
           src={currentTrack.artworkUrl}
           alt=""
           aria-hidden="true"
-          className="w-full h-full object-cover scale-125 blur-3xl opacity-30 brightness-75 transition-opacity duration-500 will-change-transform"
+          className="w-full h-full object-cover scale-110 blur-xl opacity-25 transition-opacity duration-500 will-change-transform"
         />
         <div className="absolute -top-[20%] -left-[15%] w-[80vw] h-[80vw] rounded-full bg-[radial-gradient(circle,rgba(250,45,72,0.22)_0%,transparent_70%)] pointer-events-none" />
         <div className="absolute -bottom-[20%] -right-[15%] w-[85vw] h-[85vw] rounded-full bg-[radial-gradient(circle,rgba(212,175,55,0.14)_0%,transparent_70%)] pointer-events-none" />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/20 to-black/90" />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-black/35 to-black/92" />
       </div>
 
       {/* ========================================================= */}
@@ -418,7 +418,7 @@ export default function FullscreenPlayer({
             hapticLight();
             onClose();
           }}
-          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white/80 hover:text-white transition-all backdrop-blur-md border border-white/5"
+          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white/80 hover:text-white transition-all border border-white/10"
           aria-label="Dismiss player"
         >
           <ChevronDown size={20} />
@@ -449,7 +449,7 @@ export default function FullscreenPlayer({
                 hapticSelection();
                 onOpenParty();
               }}
-              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 backdrop-blur-md active:scale-95 transition-all"
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 active:scale-95 transition-all"
               title={isPartyActive ? 'Veena Sync Live' : 'Veena Sync'}
               aria-label={isPartyActive ? 'Veena Sync Live' : 'Veena Sync'}
             >
@@ -463,7 +463,7 @@ export default function FullscreenPlayer({
                 hapticSelection();
                 onOpenEqualizer();
               }}
-              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 backdrop-blur-md active:scale-95 transition-all"
+              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 active:scale-95 transition-all"
               title="Graphic Equalizer"
             >
               <SlidersHorizontal size={14} />
@@ -476,7 +476,7 @@ export default function FullscreenPlayer({
                 hapticSelection();
                 onOpenStandBy();
               }}
-              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 backdrop-blur-md active:scale-95 transition-all shadow-sm"
+              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 active:scale-95 transition-all shadow-sm"
               title="StandBy Clock Mode"
               aria-label="StandBy Clock Mode"
             >
@@ -657,7 +657,7 @@ export default function FullscreenPlayer({
                   hapticSelection();
                   onOpenQuality();
                 }}
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#FA2D48]/15 hover:bg-[#FA2D48]/25 text-[#FA2D48] text-[9px] font-extrabold border border-[#FA2D48]/30 tracking-wider uppercase backdrop-blur-md transition-all active:scale-95 flex-shrink-0"
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#FA2D48]/15 hover:bg-[#FA2D48]/25 text-[#FA2D48] text-[9px] font-extrabold border border-[#FA2D48]/30 tracking-wider uppercase transition-all active:scale-95 flex-shrink-0"
               >
                 <span>{getQualityPillLabel(quality, currentTrack.formatBadge)}</span>
                 {isPlaying && (
@@ -1043,10 +1043,10 @@ export default function FullscreenPlayer({
               setShowLyrics((prev) => !prev);
             }}
             className={cn(
-              'flex items-center gap-1.5 px-4 py-2 short-land:py-1.5 rounded-full transition-all text-xs font-semibold backdrop-blur-2xl active:scale-95 whitespace-nowrap shrink-0',
+              'flex items-center gap-1.5 px-4 py-2 short-land:py-1.5 rounded-full transition-all text-xs font-semibold active:scale-95 whitespace-nowrap shrink-0',
               showLyrics
                 ? 'bg-white text-black shadow-[0_2px_12px_rgba(255,255,255,0.4)] font-bold'
-                : 'bg-black/40 border border-white/20 text-white shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30'
+                : 'bg-[#121218]/75 border border-white/20 text-white shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.22)] hover:border-white/30'
             )}
             aria-label="Toggle Lyrics"
           >
@@ -1059,7 +1059,7 @@ export default function FullscreenPlayer({
               hapticSelection();
               onOpenQueue();
             }}
-            className="flex items-center gap-1.5 px-4 py-2 landscape:py-1.5 rounded-full bg-black/40 backdrop-blur-2xl border border-white/20 text-white text-xs font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.25)] hover:border-white/30 transition-all active:scale-95 whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 px-4 py-2 landscape:py-1.5 rounded-full bg-[#121218]/75 border border-white/20 text-white text-xs font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.22)] hover:border-white/30 transition-all active:scale-95 whitespace-nowrap shrink-0"
             aria-label="View Queue"
           >
             <ListMusic size={14} />

@@ -48,7 +48,7 @@ export function upgradeArtworkUrl(url?: string): string {
   } else if (out.includes('i.ytimg.com') && out.includes('/hqdefault.jpg')) {
     out = out.replace('/hqdefault.jpg', '/sddefault.jpg');
   } else if (out.includes('images.unsplash.com')) {
-    out = out.replace(/([?&])w=\d+/i, '$1w=1200').replace(/([?&])q=\d+/i, '$1q=92');
+    out = out.replace(/([?&])q=\d+/i, '$1q=84');
   }
   return out;
 }
@@ -316,56 +316,56 @@ export const APPLE_CATEGORIES: AppleCategory[] = [
     title: 'Pop',
     gradient: 'from-[#FF2D55]/80 to-[#1C1C1E]',
     iconName: 'Music',
-    imageUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200&h=800&fit=crop&q=92',
+    imageUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=480&h=320&fit=crop&q=82',
   },
   {
     id: 'cat_hiphop',
     title: 'Hip-Hop / Rap',
     gradient: 'from-[#FF9500]/80 to-[#1C1C1E]',
     iconName: 'Mic',
-    imageUrl: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=1200&h=800&fit=crop&q=92',
+    imageUrl: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=480&h=320&fit=crop&q=82',
   },
   {
     id: 'cat_electronic',
     title: 'Dance / Electronic',
     gradient: 'from-[#00F0FF]/80 to-[#1C1C1E]',
     iconName: 'Zap',
-    imageUrl: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1200&h=800&fit=crop&q=92',
+    imageUrl: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=480&h=320&fit=crop&q=82',
   },
   {
     id: 'cat_rb',
     title: 'R&B / Soul',
     gradient: 'from-[#AF52DE]/80 to-[#1C1C1E]',
     iconName: 'Heart',
-    imageUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1200&h=800&fit=crop&q=92',
+    imageUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=480&h=320&fit=crop&q=82',
   },
   {
     id: 'cat_rock',
     title: 'Rock & Alt',
     gradient: 'from-[#FF3B30]/80 to-[#1C1C1E]',
     iconName: 'Flame',
-    imageUrl: 'https://images.unsplash.com/photo-1498038432885-c6f3f1b912ee?w=1200&h=800&fit=crop&q=92',
+    imageUrl: 'https://images.unsplash.com/photo-1498038432885-c6f3f1b912ee?w=480&h=320&fit=crop&q=82',
   },
   {
     id: 'cat_chill',
     title: 'Chill & Ambient',
     gradient: 'from-[#34C759]/80 to-[#1C1C1E]',
     iconName: 'Coffee',
-    imageUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=1200&h=800&fit=crop&q=92',
+    imageUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=480&h=320&fit=crop&q=82',
   },
   {
     id: 'cat_classical',
     title: 'Classical & Acoustic',
     gradient: 'from-[#A1824A]/80 to-[#1C1C1E]',
     iconName: 'Music',
-    imageUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=1200&h=800&fit=crop&q=92',
+    imageUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=480&h=320&fit=crop&q=82',
   },
   {
     id: 'cat_workout',
     title: 'Fitness & Energy',
     gradient: 'from-[#FF5E3A]/80 to-[#1C1C1E]',
     iconName: 'Activity',
-    imageUrl: 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=1200&h=800&fit=crop&q=92',
+    imageUrl: 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=480&h=320&fit=crop&q=82',
   },
 ];
 

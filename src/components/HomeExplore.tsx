@@ -625,32 +625,19 @@ export default function HomeExplore({
       {/* 1. TOP EDITORIAL HERO BILLBOARD (Apple Music Signature) */}
       {/* ========================================================= */}
       <div className="relative" style={{ contain: 'layout style' }}>
-        {/* Liquid Ambient Reflection (Single GPU-cached blurred texture, no double blur) */}
-        <div
-          className="absolute -inset-1 rounded-3xl opacity-35 pointer-events-none transition-opacity duration-700 -z-10 transform-gpu"
-          style={{
-            backgroundImage: `url(${currentHero.artworkUrl})`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            filter: 'blur(28px) saturate(165%)',
-            transform: 'translate3d(0, 0, 0)',
-            willChange: 'transform',
-          }}
-        />
-
         <div
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
-          className="relative rounded-3xl overflow-hidden bg-black/50 border border-white/20 shadow-[0_16px_50px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3),inset_0_-1px_1px_rgba(255,255,255,0.08)] select-none"
+          className="relative rounded-3xl overflow-hidden bg-black/60 border border-white/20 shadow-[0_16px_50px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3),inset_0_-1px_1px_rgba(255,255,255,0.08)] select-none"
         >
-          {/* Card-wide Ambient Artwork Canvas (GPU-cached single blur pass) */}
+          {/* Card-wide Ambient Artwork Canvas (Single GPU-cached blur layer) */}
           <div className="absolute inset-0 overflow-hidden pointer-events-none transform-gpu">
             <CachedImage
               src={currentHero.artworkUrl}
               alt=""
-              className="w-full h-full object-cover scale-150 blur-2xl opacity-30 brightness-55 saturate-125 transform-gpu"
+              className="w-full h-full object-cover scale-125 blur-xl opacity-30 saturate-125 transform-gpu"
             />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/60 to-black/88" />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-black/65 to-black/90" />
           </div>
 
           {/* Specular Top Rim Light */}
@@ -715,8 +702,8 @@ export default function HomeExplore({
             </div>
           </div>
 
-          {/* Carousel indicators with liquid pill */}
-          <div className="absolute top-4 right-4 z-20 flex gap-1.5 px-2.5 py-1.5 rounded-full bg-black/40 backdrop-blur-xl border border-white/20 shadow-md">
+          {/* Carousel indicators with compact translucent pill */}
+          <div className="absolute top-4 right-4 z-20 flex gap-1.5 px-2.5 py-1.5 rounded-full bg-black/60 border border-white/20 shadow-md">
             {heroItems.map((_, i) => (
               <button
                 key={i}
@@ -788,7 +775,7 @@ export default function HomeExplore({
                 className="text-xs text-white/50 font-medium"
               />
             </div>
-            <div className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.08] backdrop-blur-xl border border-white/10 text-white/70 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap flex-shrink-0">
+            <div className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.08] border border-white/10 text-white/70 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap flex-shrink-0">
               <Disc3 size={11} className="text-[#FA2D48]" />
               <span>Veena Edition</span>
             </div>
@@ -1163,11 +1150,11 @@ export default function HomeExplore({
                 <CachedImage
                   src={cat.imageUrl}
                   alt={cat.title}
-                  className="absolute inset-0 w-full h-full object-cover brightness-[0.55] group-hover:scale-105 group-hover:brightness-[0.65] transition-all duration-500 pointer-events-none"
+                  className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 pointer-events-none"
                 />
               )}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/20 pointer-events-none" />
-              <span className="relative z-10 text-xs sm:text-sm font-extrabold text-white tracking-tight drop-shadow-md">
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/35 pointer-events-none" />
+              <span className="relative z-10 text-xs sm:text-sm font-extrabold text-white tracking-tight [text-shadow:0_2px_6px_rgba(0,0,0,0.85)]">
                 {cat.title}
               </span>
             </div>

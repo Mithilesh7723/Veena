@@ -1856,12 +1856,12 @@ export default function App() {
       <div
         className={cn(
           'flex-1 flex flex-col min-w-0 h-full relative overflow-hidden bg-black',
-          (isStandByActive || fullscreen) && 'invisible pointer-events-none veena-occluded'
+          (isStandByActive || fullscreen || showQueue) && 'invisible pointer-events-none veena-occluded'
         )}
       >
         {/* Mobile / Compact Top Bar */}
         <header
-          className="flex lg:hidden items-center justify-between px-3 sm:px-5 py-2.5 sm:py-3 short-land:py-1.5 bg-black/75 backdrop-blur-xl sticky top-0 z-30 transform-gpu"
+          className="flex lg:hidden items-center justify-between px-3 sm:px-5 py-2.5 sm:py-3 short-land:py-1.5 bg-black/80 backdrop-blur-md sticky top-0 z-30 transform-gpu"
           style={{
             paddingTop: 'max(0.625rem, env(safe-area-inset-top, 0px))',
             paddingLeft: 'max(0.75rem, env(safe-area-inset-left, 0px))',
@@ -1959,7 +1959,7 @@ export default function App() {
         {/* 3. MOBILE APPLE MUSIC 4-TAB DOCK (Liquid Glass) */}
         {/* ========================================================= */}
         <nav
-          className="flex lg:hidden z-50 fixed bottom-0 left-0 right-0 backdrop-blur-2xl backdrop-saturate-150 transform-gpu px-1 sm:px-3 border-t border-white/[0.12] shadow-[inset_0_1px_1px_rgba(255,255,255,0.14)] short-land:!h-[calc(3rem+env(safe-area-inset-bottom,0px))]"
+          className="flex lg:hidden z-50 fixed bottom-0 left-0 right-0 backdrop-blur-md backdrop-saturate-150 transform-gpu px-1 sm:px-3 border-t border-white/[0.12] shadow-[inset_0_1px_1px_rgba(255,255,255,0.14)] short-land:!h-[calc(3rem+env(safe-area-inset-bottom,0px))]"
           style={{
             backgroundColor: 'rgba(7, 7, 10, 0.88)',
             height: 'calc(3.75rem + env(safe-area-inset-bottom, 0px))',
@@ -2016,7 +2016,7 @@ export default function App() {
         onExpandPlayer={() => setFullscreen(true)}
         onOpenQueue={() => setShowQueue(true)}
         onOpenQuality={() => setShowQuality(true)}
-        className={cn((isStandByActive || fullscreen) && 'invisible pointer-events-none veena-occluded')}
+        className={cn((isStandByActive || fullscreen || showQueue) && 'invisible pointer-events-none veena-occluded')}
       />
 
       {/* ========================================================= */}

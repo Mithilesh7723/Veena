@@ -227,7 +227,7 @@ export default function PlayerDock({
           backgroundImage: `url(${currentTrack.artworkUrl})`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
-          filter: 'blur(24px) saturate(180%)',
+          filter: 'blur(16px) saturate(165%)',
           transform: 'translate3d(0, 0, 0)',
           willChange: 'transform',
         }}
@@ -240,7 +240,7 @@ export default function PlayerDock({
         onPointerMove={handleCapsulePointerMove}
         onPointerUp={handleCapsulePointerUp}
         onPointerCancel={handleCapsulePointerUp}
-        className="relative rounded-2xl bg-black/75 backdrop-blur-2xl backdrop-saturate-150 border border-white/[0.16] shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.28),inset_0_-1px_1px_rgba(255,255,255,0.06)] overflow-hidden cursor-pointer select-none touch-none active:scale-[0.99] transition-transform"
+        className="relative rounded-2xl bg-black/80 backdrop-blur-md backdrop-saturate-150 border border-white/[0.16] shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.28),inset_0_-1px_1px_rgba(255,255,255,0.06)] overflow-hidden cursor-pointer select-none touch-none active:scale-[0.99] transition-transform"
       >
         {/* Specular top rim light highlight */}
         <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/40 to-transparent pointer-events-none" />
