@@ -766,7 +766,8 @@ const LAUNCH_CACHE = new Map<string, { data: SaavnLaunchData; ts: number }>();
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 export async function saavnGetAlbumDetails(albumId: string, quality: AudioQuality = 'high'): Promise<SaavnCollectionDetails | null> {
-  const key = `album:${albumId}:${quality}`;
+  const cleanId = albumId.replace(/^alb_/, '').trim();
+  const key = `album:${cleanId}:${quality}`;
   const cached = DETAILS_CACHE.get(key);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
   const pending = DETAILS_INFLIGHT.get(key);
@@ -774,11 +775,11 @@ export async function saavnGetAlbumDetails(albumId: string, quality: AudioQualit
 
   const job = (async (): Promise<SaavnCollectionDetails | null> => {
     try {
-      const data = await callSaavnRaw({ __call: 'content.getAlbumDetails', albumid: albumId });
+      const data = await callSaavnRaw({ __call: 'content.getAlbumDetails', albumid: cleanId });
       const list = Array.isArray(data?.list) ? data.list : [];
       const tracks = list.map((s: any) => normalizeSaavnSong(s, quality)).filter(Boolean) as SearchResult[];
       const result: SaavnCollectionDetails = {
-        id: String(data?.id || albumId),
+        id: String(data?.id || cleanId),
         type: 'album',
         title: decodeHtml(data?.title || 'Album'),
         subtitle: decodeHtml(data?.subtitle || data?.more_info?.artistMap?.primary_artists?.[0]?.name || `${tracks.length} Songs`),
@@ -798,7 +799,8 @@ export async function saavnGetAlbumDetails(albumId: string, quality: AudioQualit
 }
 
 export async function saavnGetPlaylistDetails(playlistId: string, quality: AudioQuality = 'high'): Promise<SaavnCollectionDetails | null> {
-  const key = `playlist:${playlistId}:${quality}`;
+  const cleanId = playlistId.replace(/^pl_/, '').trim();
+  const key = `playlist:${cleanId}:${quality}`;
   const cached = DETAILS_CACHE.get(key);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
   const pending = DETAILS_INFLIGHT.get(key);
@@ -806,11 +808,11 @@ export async function saavnGetPlaylistDetails(playlistId: string, quality: Audio
 
   const job = (async (): Promise<SaavnCollectionDetails | null> => {
     try {
-      const data = await callSaavnRaw({ __call: 'playlist.getDetails', listid: playlistId, p: '1', n: '60' });
+      const data = await callSaavnRaw({ __call: 'playlist.getDetails', listid: cleanId, p: '1', n: '60' });
       const list = Array.isArray(data?.list) ? data.list : [];
       const tracks = list.map((s: any) => normalizeSaavnSong(s, quality)).filter(Boolean) as SearchResult[];
       const result: SaavnCollectionDetails = {
-        id: String(data?.id || playlistId),
+        id: String(data?.id || cleanId),
         type: 'playlist',
         title: decodeHtml(data?.title || 'Playlist'),
         subtitle: decodeHtml(data?.subtitle || `${tracks.length} Songs`),
@@ -830,7 +832,8 @@ export async function saavnGetPlaylistDetails(playlistId: string, quality: Audio
 }
 
 export async function saavnGetArtistDetails(artistId: string, quality: AudioQuality = 'high'): Promise<SaavnCollectionDetails | null> {
-  const key = `artist:${artistId}:${quality}`;
+  const cleanId = artistId.replace(/^art_/, '').trim();
+  const key = `artist:${cleanId}:${quality}`;
   const cached = DETAILS_CACHE.get(key);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
   const pending = DETAILS_INFLIGHT.get(key);
@@ -840,7 +843,7 @@ export async function saavnGetArtistDetails(artistId: string, quality: AudioQual
     try {
       const data = await callSaavnRaw({
         __call: 'artist.getArtistPageDetails',
-        artistId,
+        artistId: cleanId,
         n_song: '25',
         n_album: '12',
       });
@@ -857,7 +860,7 @@ export async function saavnGetArtistDetails(artistId: string, quality: AudioQual
 
       const artistArt = upgradeSaavnImage(data?.image) || tracks.find((t) => t.artworkUrl)?.artworkUrl || '';
       const result: SaavnCollectionDetails = {
-        id: String(data?.artistId || artistId),
+        id: String(data?.artistId || cleanId),
         type: 'artist',
         title: decodeHtml(data?.name || 'Artist'),
         subtitle: decodeHtml(data?.subtitle || `${tracks.length} Top Tracks`),

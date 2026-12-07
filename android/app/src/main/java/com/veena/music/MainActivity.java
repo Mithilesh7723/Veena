@@ -140,11 +140,13 @@ public class MainActivity extends BridgeActivity {
         if (widgetAct != null) intent.removeExtra("widget_action");
 
         if (getBridge() != null && getBridge().getWebView() != null) {
+            final String token = String.valueOf(System.nanoTime());
             final String js;
             if (openFs) {
-                js = "window.__veenaPendingFullscreen = true; window.dispatchEvent(new CustomEvent('veena:open_fullscreen'));";
+                js = "if(window.__veenaLastIntentToken!=='" + token + "'){window.__veenaLastIntentToken='" + token + "';window.__veenaPendingFullscreen=true;window.dispatchEvent(new CustomEvent('veena:open_fullscreen'));}";
             } else {
-                js = "window.__veenaPendingWidgetAction = " + org.json.JSONObject.quote(widgetAct) + "; window.dispatchEvent(new CustomEvent('veena:widget_action', { detail: " + org.json.JSONObject.quote(widgetAct) + " }));";
+                String quoted = org.json.JSONObject.quote(widgetAct);
+                js = "if(window.__veenaLastIntentToken!=='" + token + "'){window.__veenaLastIntentToken='" + token + "';window.__veenaPendingWidgetAction=" + quoted + ";window.dispatchEvent(new CustomEvent('veena:widget_action',{detail:" + quoted + "}));}";
             }
             getBridge().getWebView().post(() -> {
                 try { getBridge().getWebView().evaluateJavascript(js, null); } catch (Exception ignored) {}

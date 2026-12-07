@@ -20,11 +20,11 @@ export interface VPhaseAdjustment {
 
 export class VPhase {
   private config: VPhaseConfig = {
-    deadbandMs: 22.0,          // Eliminates Android MediaPlayer currentTime quantization chatter
+    deadbandMs: 12.0,          // Sub-12ms lock while absorbing Chromium currentTime quantization
     maxRateSlew: 0.012,        // Max ±1.2% subtle adaptive speed slew without audible pitch warp
-    coarseThresholdMs: 360.0,  // Snap via seek when drift > 360ms
+    coarseThresholdMs: 280.0,  // Snap via seek when drift > 280ms
     seekCooldownMs: 2500.0,    // Hard-seek rate limiter to guarantee zero word repetition
-    kp: 0.00028,               // Proportional gain for smooth convergence
+    kp: 0.00038,               // Proportional gain for crisp phase convergence
   };
 
   private currentRate = 1.0;
@@ -61,10 +61,10 @@ export class VPhase {
     const errorMs = (targetSeconds - localSeconds) * 1000;
     const absErrorMs = Math.abs(errorMs);
 
-    // Immediate snap when user explicitly adjusts V-Lock latency slider/buttons
+    // Immediate snap when user explicitly adjusts V-Lock latency without DelayNode
     if (this.forceSnapPending) {
       this.forceSnapPending = false;
-      if (absErrorMs > 20) {
+      if (absErrorMs > 12) {
         this.lastHardSeekTime = nowMonotonic;
         this.currentRate = 1.0;
         this.consecutiveDeadbandHits = 0;

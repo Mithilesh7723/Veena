@@ -16,13 +16,13 @@ export type PartyConnectionState = 'idle' | 'connecting' | 'connected' | 'reconn
 export type PartyEvent =
   | { type: 'room_state'; room: PartyRoom }
   | { type: 'prepare_track'; barrierId: string; track: Track; queueIndex?: number; position: number; timeoutMs: number }
-  | { type: 'play_scheduled'; scheduledAt: number; position: number; track: Track; barrierId?: string }
-  | { type: 'pause'; serverTime: number; position?: number }
-  | { type: 'seek'; position: number; scheduledAt?: number }
-  | { type: 'track_changed'; track: Track; queueIndex: number; position: number; scheduledAt: number }
+  | { type: 'play_scheduled'; scheduledAt: number; position: number; track: Track; barrierId?: string; generation?: number }
+  | { type: 'pause'; serverTime: number; position?: number; generation?: number }
+  | { type: 'seek'; position: number; scheduledAt?: number; generation?: number }
+  | { type: 'track_changed'; track: Track; queueIndex: number; position: number; scheduledAt: number; generation?: number }
   | { type: 'queue_synced'; queue: Track[]; currentTrackIndex: number; currentTrack: Track }
   | { type: 'queue_update'; track: Track; requestedBy?: string }
-  | { type: 'host_phase_beacon'; track: Track | null; currentTrackIndex: number; isPlaying: boolean; position: number; anchorServerTime: number }
+  | { type: 'host_phase_beacon'; track: Track | null; currentTrackIndex: number; isPlaying: boolean; position: number; anchorServerTime: number; generation?: number }
   | { type: 'request_acoustic_chirp' }
   | { type: 'acoustic_ping'; triggerAtServerMs: number }
   | { type: 'peer_joined'; peer: PartyPeer }
@@ -66,6 +66,7 @@ export class PartySyncClient {
   private driftCorrectionTimer: ReturnType<typeof setInterval> | null = null;
   private hostBeaconTimer: ReturnType<typeof setInterval> | null = null;
   private vLockUnsub: (() => void) | null = null;
+  private hostOffsetUnsub: (() => void) | null = null;
   private calibrationWaitTimer: ReturnType<typeof setTimeout> | null = null;
   private calibrationWaitResolve: (() => void) | null = null;
   private activeDriftCtx: {
@@ -74,6 +75,12 @@ export class PartySyncClient {
       setPlaybackRate: (r: number) => void;
       seekToTime: (t: number) => void;
       isPlaying: boolean;
+      currentTrack?: { id: string } | null;
+      getHardwareOutputDelayMs?: () => number;
+      getEffectiveAudioTargetOffsetSeconds?: () => number;
+      isDelayNodeHandlingCompensation?: () => boolean;
+      getActiveDelayNodeMs?: () => number;
+      getActiveDspTrimMs?: () => number;
     };
     startedAt: number;
     startPos: number;
@@ -88,8 +95,10 @@ export class PartySyncClient {
     anchorServerTime: number;
   } | null = null;
 
+  public lastRoomGeneration = 0;
   private _lastDriftErrMs = 0;
   private _lastDacDelayMs = 0;
+  private _lastReportedLagMs = -1;
 
   // Arbitration: Host toggle for whether guests can control playback
   public djDemocracy = false;
@@ -250,8 +259,8 @@ export class PartySyncClient {
   }
 
   broadcastPlay(track: Track, positionSeconds: number, scheduledAtOverride?: number): number {
-    // Schedule ~220ms in the future so all devices buffer and start at the exact same epoch millisecond
-    const scheduledAt = scheduledAtOverride ?? (this.serverNow() + 220);
+    // Schedule 550ms in the future so devices pre-fill the 500ms DSP delay line and align on the exact beat
+    const scheduledAt = scheduledAtOverride ?? (this.serverNow() + 550);
     this.send({ type: 'broadcast_play', track, position: Math.max(0, positionSeconds), scheduledAt });
     return scheduledAt;
   }
@@ -588,6 +597,13 @@ export class PartySyncClient {
   private _handleNtpResponse(t0: number, t1: number, t2: number) {
     const t3 = vClock.monotonicNow();
     vClock.ingestSample({ t0, t1, t2, t3 });
+    if (vClock.isCalibrated && this.ws?.readyState === WebSocket.OPEN) {
+      const lagMs = Math.max(0, Math.round(vClock.rttMs));
+      if (this._lastReportedLagMs < 0 || Math.abs(lagMs - this._lastReportedLagMs) >= 3) {
+        this._lastReportedLagMs = lagMs;
+        this.send({ type: 'latency_report', lagMs });
+      }
+    }
     if (vClock.consumeRecalibrationNeeded() && !this.rapidPingTimer && this.ws?.readyState === WebSocket.OPEN) {
       // Fast 4-ping burst after OS sleep jump
       if (this.recalBurstTimer) {
@@ -658,6 +674,8 @@ export class PartySyncClient {
         this._setDjDemocracyLocal(msg.room.djDemocracy);
       }
       this.peers = (msg.room.peers || []).filter((p: PartyPeer) => !p.isHost);
+      const roomGen = Number(msg.room.playback?.generation) || 0;
+      if (roomGen > 0) this.lastRoomGeneration = roomGen;
       this.lastHostSnapshot = {
         track: msg.room.currentTrack || null,
         queueIndex: msg.room.currentTrackIndex ?? 0,
@@ -666,6 +684,13 @@ export class PartySyncClient {
         anchorServerTime: Number(msg.room.playback?.anchorServerTime) || this.serverNow(),
       };
     } else if (msg.type === 'host_phase_beacon') {
+      const beaconGen = Number(msg.generation) || 0;
+      if (beaconGen > 0 && this.lastRoomGeneration > 0 && beaconGen < this.lastRoomGeneration) {
+        return;
+      }
+      if (beaconGen > this.lastRoomGeneration) {
+        this.lastRoomGeneration = beaconGen;
+      }
       const anchor = Number(msg.anchorServerTime) || this.serverNow();
       const pos = Number(msg.position) || 0;
       const isPlay = !!msg.isPlaying;
@@ -676,9 +701,8 @@ export class PartySyncClient {
         position: pos,
         anchorServerTime: anchor,
       };
-      // Smoothly pull active synced Guest drift anchor toward live Host phase beacon without resetting VPhase
+      // Smoothly pull active synced drift anchor toward authoritative room recovery beacon only if outside 250ms
       if (
-        this.role === 'guest' &&
         isPlay &&
         this.activeDriftCtx &&
         this.activeDriftCtx.engine.isPlaying &&
@@ -686,7 +710,7 @@ export class PartySyncClient {
       ) {
         const expectedAtAnchor =
           this.activeDriftCtx.startPos + (anchor - this.activeDriftCtx.startedAt) / 1000;
-        if (Math.abs(pos - expectedAtAnchor) > 0.085) {
+        if (Math.abs(pos - expectedAtAnchor) > 0.250) {
           this.activeDriftCtx.startPos = pos;
           this.activeDriftCtx.startedAt = anchor;
         }
@@ -698,6 +722,7 @@ export class PartySyncClient {
         isPlaying: isPlay,
         position: pos,
         anchorServerTime: anchor,
+        ...(beaconGen > 0 ? { generation: beaconGen } : {}),
       });
       return;
     } else if (msg.type === 'peer_joined' && msg.peer) {
@@ -728,8 +753,10 @@ export class PartySyncClient {
       });
       return;
     } else if (msg.type === 'broadcast_play' || msg.type === 'sync_play' || msg.type === 'play_scheduled') {
-      const scheduledAt = msg.scheduledAt || (this.serverNow() + 260);
+      const scheduledAt = msg.scheduledAt || (this.serverNow() + 550);
       const position = Number(msg.position) || 0;
+      const generation = Number(msg.generation) || 0;
+      if (generation > this.lastRoomGeneration) this.lastRoomGeneration = generation;
       this.lastHostSnapshot = {
         track: msg.track || this.lastHostSnapshot?.track || null,
         queueIndex: this.lastHostSnapshot?.queueIndex ?? 0,
@@ -743,11 +770,14 @@ export class PartySyncClient {
         position,
         track: msg.track,
         barrierId: typeof msg.barrierId === 'string' ? msg.barrierId : undefined,
+        ...(generation > 0 ? { generation } : {}),
       });
       return;
     } else if (msg.type === 'broadcast_pause' || msg.type === 'pause') {
       const srvTime = msg.serverTime || this.serverNow();
       const pos = typeof msg.position === 'number' ? msg.position : undefined;
+      const generation = Number(msg.generation) || 0;
+      if (generation > this.lastRoomGeneration) this.lastRoomGeneration = generation;
       this.lastHostSnapshot = {
         track: this.lastHostSnapshot?.track || null,
         queueIndex: this.lastHostSnapshot?.queueIndex ?? 0,
@@ -759,11 +789,14 @@ export class PartySyncClient {
         type: 'pause',
         serverTime: srvTime,
         ...(pos !== undefined ? { position: pos } : {}),
+        ...(generation > 0 ? { generation } : {}),
       });
       return;
     } else if (msg.type === 'broadcast_seek' || msg.type === 'seek') {
       const srvTime = msg.scheduledAt || msg.serverTime || this.serverNow();
       const pos = Number(msg.position) || 0;
+      const generation = Number(msg.generation) || 0;
+      if (generation > this.lastRoomGeneration) this.lastRoomGeneration = generation;
       this.lastHostSnapshot = {
         track: this.lastHostSnapshot?.track || null,
         queueIndex: this.lastHostSnapshot?.queueIndex ?? 0,
@@ -775,6 +808,7 @@ export class PartySyncClient {
         type: 'seek',
         position: pos,
         scheduledAt: srvTime,
+        ...(generation > 0 ? { generation } : {}),
       });
       return;
     } else if (msg.type === 'broadcast_queue' || msg.type === 'queue_update') {
@@ -785,8 +819,10 @@ export class PartySyncClient {
       });
       return;
     } else if (msg.type === 'track_changed') {
-      const scheduledAt = msg.scheduledAt || (this.serverNow() + 350);
+      const scheduledAt = msg.scheduledAt || (this.serverNow() + 550);
       const pos = Number(msg.position) || 0;
+      const generation = Number(msg.generation) || 0;
+      if (generation > this.lastRoomGeneration) this.lastRoomGeneration = generation;
       this.lastHostSnapshot = {
         track: msg.track || null,
         queueIndex: msg.queueIndex ?? 0,
@@ -800,6 +836,7 @@ export class PartySyncClient {
         queueIndex: msg.queueIndex ?? 0,
         position: pos,
         scheduledAt,
+        ...(generation > 0 ? { generation } : {}),
       });
       return;
     } else if (msg.type === 'queue_synced') {
@@ -851,6 +888,12 @@ export class PartySyncClient {
       this.vLockUnsub();
       this.vLockUnsub = null;
     }
+    if (this.hostOffsetUnsub) {
+      this.hostOffsetUnsub();
+      this.hostOffsetUnsub = null;
+    }
+    this._lastReportedLagMs = -1;
+    this.lastRoomGeneration = 0;
     this.activeDriftCtx = null;
     if (this._fallbackAudioEl) {
       try { this._fallbackAudioEl.playbackRate = 1.0; } catch (_) {}
@@ -898,19 +941,25 @@ export class PartySyncClient {
       return;
     }
 
-    // Feed hardware DAC pipeline latency from AudioContext.getOutputTimestamp() when active
-    let hwOutMs = 0;
+    // Feed hardware DAC pipeline latency from AudioContext.getOutputTimestamp() with EMA smoothing
+    let hwOutMs = this._lastDacDelayMs;
     if (typeof (ctx.engine as any).getHardwareOutputDelayMs === 'function') {
       const dacMs = Number((ctx.engine as any).getHardwareOutputDelayMs());
       if (Number.isFinite(dacMs) && dacMs >= 0) {
-        hwOutMs = dacMs;
-        vLock.setWebPipelineLatencyMs(dacMs);
+        hwOutMs = this._lastDacDelayMs > 0 ? this._lastDacDelayMs * 0.85 + dacMs * 0.15 : dacMs;
+        if (Math.abs(hwOutMs - vLock.halTelemetry.webPipelineLatencyMs) >= 10 || vLock.halTelemetry.webPipelineLatencyMs === 0) {
+          vLock.setWebPipelineLatencyMs(Math.round(hwOutMs));
+        }
       }
     }
     this._lastDacDelayMs = hwOutMs;
 
     const rawExpectedPos = ctx.startPos + (this.serverNow() - ctx.startedAt) / 1000;
-    const compensatedTarget = Math.max(0, vLock.applyCompensation(rawExpectedPos));
+    const targetOffsetSec =
+      typeof ctx.engine.getEffectiveAudioTargetOffsetSeconds === 'function'
+        ? ctx.engine.getEffectiveAudioTargetOffsetSeconds()
+        : vLock.totalCompensationSeconds;
+    const compensatedTarget = Math.max(0, rawExpectedPos + targetOffsetSec);
 
     const adj = vPhase.computeAdjustment(ctx.engine.currentTime, compensatedTarget, performance.now());
 
@@ -926,10 +975,14 @@ export class PartySyncClient {
 
   public getSyncDiagnostics(engine?: {
     getHardwareOutputDelayMs?: () => number;
+    getActiveDelayNodeMs?: () => number;
+    getActiveDspTrimMs?: () => number;
+    isDelayNodeHandlingCompensation?: () => boolean;
   }) {
     const clock = vClock.getStats();
     const dacMs = engine?.getHardwareOutputDelayMs?.() ?? this._lastDacDelayMs;
     const hal = vLock.halTelemetry;
+    const dspActive = Boolean(engine?.isDelayNodeHandlingCompensation?.());
     return {
       clock,
       route: vLock.currentRoute.label,
@@ -941,17 +994,18 @@ export class PartySyncClient {
       dacLatencyMs: Math.round(dacMs),
       sampleRateHz: hal.sampleRateHz,
       bufferFrameMs: hal.bufferFrameMs,
-      delayNodeMs: 0,
-      dspTrimMs: 0,
+      delayNodeMs: Math.round(engine?.getActiveDelayNodeMs?.() ?? 0),
+      dspTrimMs: Math.round(engine?.getActiveDspTrimMs?.() ?? 0),
       driftErrMs: this._lastDriftErrMs,
       activeRate: vPhase.activeRate,
-      syncMode: 'V-Clock Kalman + V-Phase Direct',
+      syncMode: dspActive ? 'V-Clock Kalman + DelayNode DSP' : 'V-Clock Kalman + V-Phase Direct',
     };
   }
 
   /**
-   * For Guests: Continuously aligns playback to the shared acoustic room timeline
+   * Dual-Side Lock: Continuously aligns BOTH Host and Guest playback to the authoritative room timeline
    * via smooth micro-slew and deadband-protected coarse snapping.
+   * When DelayNode handles local V-Lock compensation, changing +/- never snaps or seeks <audio>.
    */
   startEngineDriftCorrection(
     engine: {
@@ -960,6 +1014,11 @@ export class PartySyncClient {
       seekToTime: (t: number) => void;
       isPlaying: boolean;
       currentTrack?: { id: string } | null;
+      getHardwareOutputDelayMs?: () => number;
+      getEffectiveAudioTargetOffsetSeconds?: () => number;
+      isDelayNodeHandlingCompensation?: () => boolean;
+      getActiveDelayNodeMs?: () => number;
+      getActiveDspTrimMs?: () => number;
     },
     startedAt: number,
     startPos: number
@@ -975,8 +1034,10 @@ export class PartySyncClient {
 
     let lastCompMs = vLock.totalCompensationMs;
     this.vLockUnsub = vLock.subscribe(() => {
+      // Sample-accurate DelayNode handles V-Lock shifts without touching <audio> cursor or VPhase
+      if (engine.isDelayNodeHandlingCompensation?.()) return;
       const nextCompMs = vLock.totalCompensationMs;
-      if (Math.abs(nextCompMs - lastCompMs) >= 2) {
+      if (Math.abs(nextCompMs - lastCompMs) >= 15) {
         lastCompMs = nextCompMs;
         vPhase.requestImmediateSnap();
         if (this.hostLockDebounce) clearTimeout(this.hostLockDebounce);
@@ -987,39 +1048,40 @@ export class PartySyncClient {
       }
     });
 
-    this.driftCorrectionTimer = setInterval(() => this._evaluateEngineDrift(), 200);
+    this.driftCorrectionTimer = setInterval(() => this._evaluateEngineDrift(), 100);
   }
 
   /**
-   * For Host: When manual/route compensation changes on the Host device,
-   * nudge Host playback cursor locally by the delta without shifting Guests' Air reference.
+   * Legacy Host fallback listener when Web Audio DelayNode is unavailable (e.g. directAudio CORS fallback).
+   * Separated on hostOffsetUnsub so it never clobbers Dual-Side Lock drift tracking.
    */
   attachHostOffsetListener(
     engine: {
       currentTime: number;
       seekToTime: (t: number) => void;
       isPlaying: boolean;
+      isDelayNodeHandlingCompensation?: () => boolean;
     }
   ) {
-    if (this.vLockUnsub) {
-      this.vLockUnsub();
-      this.vLockUnsub = null;
-    }
-    if (this.hostLockDebounce) {
-      clearTimeout(this.hostLockDebounce);
-      this.hostLockDebounce = null;
+    if (this.hostOffsetUnsub) {
+      this.hostOffsetUnsub();
+      this.hostOffsetUnsub = null;
     }
     let lastCompSec = vLock.totalCompensationSeconds;
-    this.vLockUnsub = vLock.subscribe(() => {
+    this.hostOffsetUnsub = vLock.subscribe(() => {
       const nextCompSec = vLock.totalCompensationSeconds;
       const shiftSec = nextCompSec - lastCompSec;
+      if (engine.isDelayNodeHandlingCompensation?.() || this.activeDriftCtx) {
+        lastCompSec = nextCompSec;
+        return;
+      }
       if (Math.abs(shiftSec) < 0.002) return;
       if (this.hostLockDebounce) clearTimeout(this.hostLockDebounce);
       this.hostLockDebounce = setTimeout(() => {
         const appliedShift = nextCompSec - lastCompSec;
         lastCompSec = nextCompSec;
         this.hostLockDebounce = null;
-        if (engine.isPlaying && Math.abs(appliedShift) >= 0.002) {
+        if (!engine.isDelayNodeHandlingCompensation?.() && !this.activeDriftCtx && engine.isPlaying && Math.abs(appliedShift) >= 0.002) {
           engine.seekToTime(Math.max(0, engine.currentTime + appliedShift));
         }
       }, 50);
@@ -1079,10 +1141,11 @@ export class PartySyncClient {
   private _rewriteLocalUrls(track: any) {
     if (!track || !this.hostIp || this.role !== 'guest') return;
     const host = this.hostIp;
+    const port = this.hostPort || WS_PORT;
     const rewrite = (u: string) =>
       u
-        .replace(/https:\/\/(127\.0\.0\.1|localhost)/g, `http://${host}`)
-        .replace(/127\.0\.0\.1|localhost/g, host);
+        .replace(/https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/g, `http://${host}:${port}`)
+        .replace(/(127\.0\.0\.1|localhost)/g, host);
     if (track.streamUrl && (track.streamUrl.includes('127.0.0.1') || track.streamUrl.includes('localhost'))) {
       track.streamUrl = rewrite(track.streamUrl);
     }

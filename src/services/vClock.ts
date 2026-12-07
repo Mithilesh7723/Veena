@@ -146,8 +146,10 @@ export class VClock {
         if (this._rejectedOutliers < 4) {
           return;
         }
-        // Baseline shifted persistently — reset rolling min window and accept sample
+        // Baseline shifted persistently — reset rolling windows and accept sample
         this._recentSamples = [];
+        this._cleanWindow = [];
+        this._olsSkewPpm = 0;
         this._rejectedOutliers = 0;
       } else {
         this._rejectedOutliers = 0;
@@ -279,6 +281,10 @@ export class VClock {
       this.p01 = 0;
       this.p10 = 0;
       this.p11 = 1e-6;
+      // Purge pre-sleep/pre-step history so OLS regression does not span discontinuity
+      this._recentSamples = this._recentSamples.slice(-1);
+      this._cleanWindow = this._cleanWindow.slice(-1);
+      this._olsSkewPpm = 0;
       return;
     }
 
@@ -328,7 +334,7 @@ export class VClock {
   }
 
   public get isCalibrated(): boolean {
-    return this._sampleCount >= 3;
+    return this._sampleCount >= 4;
   }
 
   public get offsetMs(): number {

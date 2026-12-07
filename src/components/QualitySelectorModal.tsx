@@ -89,7 +89,7 @@ export default function QualitySelectorModal({
                 key={q}
                 onClick={() => {
                   hapticSelection();
-                  onSelect(q, q === 'lossless' ? currentLosslessHz : undefined);
+                  onSelect(q);
                 }}
                 className={cn(
                   'w-full flex items-center justify-between px-4 py-3 text-left transition-colors active:bg-white/[0.06]',

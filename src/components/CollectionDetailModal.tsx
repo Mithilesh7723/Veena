@@ -47,7 +47,7 @@ export default function CollectionDetailModal({
     return registerBackHandler(() => {
       onClose();
       return true;
-    });
+    }, 220);
   }, [activeCollection, onClose]);
 
   useEffect(() => {

@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "server": "node --max-http-header-size=65536 server/partyServer.js"
+    "server": "node --max-http-header-size=65536 server/partyServer.js",
+    "build:apk": "npm run build && npx cap sync android && cd android && ./gradlew assembleRelease"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",

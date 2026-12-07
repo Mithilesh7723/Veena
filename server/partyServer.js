@@ -145,6 +145,7 @@ function getOrCreateRoom(code) {
         isPlaying: false,
         position: 0,
         anchorServerTime: 0,
+        generation: 1,
       },
       peers: new Map(),
       lastActionTime: 0,
@@ -162,6 +163,7 @@ function extrapolatedPlayback(room, now = Date.now()) {
       isPlaying: false,
       position: pb.position || 0,
       anchorServerTime: now,
+      generation: pb.generation || 1,
     };
   }
   const elapsedSec = Math.max(0, (now - (pb.anchorServerTime || now)) / 1000);
@@ -169,6 +171,7 @@ function extrapolatedPlayback(room, now = Date.now()) {
     isPlaying: true,
     position: (pb.position || 0) + elapsedSec,
     anchorServerTime: now,
+    generation: pb.generation || 1,
   };
 }
 
@@ -182,13 +185,15 @@ function releaseBarrier(room, barrierId) {
   room.activeBarrier = null;
 
   const now = Date.now();
-  const leadMs = Math.min(450, Math.max(140, barrier.maxLeadMs || 140));
+  const leadMs = Math.min(750, Math.max(550, barrier.maxLeadMs || 550));
   const scheduledAt = now + leadMs;
+  const nextGen = (room.playback?.generation || 1) + 1;
 
   room.playback = {
     isPlaying: true,
     position: barrier.position,
     anchorServerTime: scheduledAt,
+    generation: nextGen,
   };
   room.lastActionTime = now;
 
@@ -200,6 +205,7 @@ function releaseBarrier(room, barrierId) {
     position: barrier.position,
     scheduledAt,
     serverTime: now,
+    generation: nextGen,
   });
 }
 
@@ -474,6 +480,7 @@ export function startEmbeddedPartyServer(port = PORT) {
           isPlaying: false,
           position: pos,
           anchorServerTime: now,
+          generation: (peerRoom.playback?.generation || 1) + 1,
         };
         peerRoom.activeBarrier = {
           id: barrierId,
@@ -481,12 +488,12 @@ export function startEmbeddedPartyServer(port = PORT) {
           queueIndex: peerRoom.currentTrackIndex,
           position: pos,
           readyPeers: new Set(),
-          maxLeadMs: 140,
+          maxLeadMs: 550,
         };
         const targetRoom = peerRoom;
         peerRoom.activeBarrierTimer = setTimeout(() => {
           releaseBarrier(targetRoom, barrierId);
-        }, 1600);
+        }, 3500);
 
         broadcast(peerRoom, {
           type: 'prepare_track',
@@ -494,7 +501,8 @@ export function startEmbeddedPartyServer(port = PORT) {
           track: msg.track,
           queueIndex: peerRoom.currentTrackIndex,
           position: pos,
-          timeoutMs: 1600,
+          timeoutMs: 3500,
+          generation: peerRoom.playback.generation,
         });
         break;
       }
@@ -504,7 +512,7 @@ export function startEmbeddedPartyServer(port = PORT) {
         if (peerRoom.activeBarrier.id !== msg.barrierId) break;
         const senderKey = ws === peerRoom.host ? '__host__' : peerId;
         peerRoom.activeBarrier.readyPeers.add(senderKey);
-        const lead = Math.min(450, Math.max(140, Number(msg.minLeadMs) || 140));
+        const lead = Math.min(750, Math.max(550, Number(msg.minLeadMs) || 550));
         if (lead > peerRoom.activeBarrier.maxLeadMs) {
           peerRoom.activeBarrier.maxLeadMs = lead;
         }
@@ -523,19 +531,23 @@ export function startEmbeddedPartyServer(port = PORT) {
         if (msg.track !== undefined) {
           peerRoom.currentTrack = msg.track;
         }
-        peerRoom.playback = {
-          isPlaying: !!msg.isPlaying,
-          position: Number(msg.position) || 0,
-          anchorServerTime: Number(msg.anchorServerTime) || now,
-        };
-        if (msg.beacon && peerRoom.currentTrack) {
+        if (!msg.beacon) {
+          peerRoom.playback = {
+            isPlaying: !!msg.isPlaying,
+            position: Number(msg.position) || 0,
+            anchorServerTime: Number(msg.anchorServerTime) || now,
+            generation: (peerRoom.playback?.generation || 1) + 1,
+          };
+        } else if (!peerRoom.activeBarrier && peerRoom.currentTrack) {
+          const ex = extrapolatedPlayback(peerRoom, now);
           broadcast(peerRoom, {
             type: 'host_phase_beacon',
             track: peerRoom.currentTrack,
             currentTrackIndex: peerRoom.currentTrackIndex,
-            isPlaying: peerRoom.playback.isPlaying,
-            position: peerRoom.playback.position,
-            anchorServerTime: peerRoom.playback.anchorServerTime,
+            isPlaying: ex.isPlaying,
+            position: ex.position,
+            anchorServerTime: ex.anchorServerTime,
+            generation: peerRoom.playback?.generation || 1,
           }, ws);
         }
         break;
@@ -671,13 +683,15 @@ export function startEmbeddedPartyServer(port = PORT) {
         peerRoom.currentTrack = msg.track || peerRoom.currentTrack;
         peerRoom.playback.isPlaying = true;
         peerRoom.playback.position = msg.position || 0;
-        peerRoom.playback.anchorServerTime = msg.scheduledAt || (now + 250);
+        peerRoom.playback.anchorServerTime = msg.scheduledAt || (now + 550);
+        peerRoom.playback.generation = (peerRoom.playback.generation || 1) + 1;
 
         broadcast(peerRoom, {
           type: 'play_scheduled',
           track: peerRoom.currentTrack,
           position: peerRoom.playback.position,
           scheduledAt: peerRoom.playback.anchorServerTime,
+          generation: peerRoom.playback.generation,
         }, ws);
         break;
       }
@@ -692,12 +706,14 @@ export function startEmbeddedPartyServer(port = PORT) {
 
         peerRoom.playback.isPlaying = false;
         peerRoom.playback.position = msg.position ?? peerRoom.playback.position;
-        peerRoom.playback.anchorServerTime = now;
+        peerRoom.playback.anchorServerTime = msg.serverTime || now;
+        peerRoom.playback.generation = (peerRoom.playback.generation || 1) + 1;
 
         broadcast(peerRoom, {
           type: 'pause',
-          serverTime: now,
+          serverTime: peerRoom.playback.anchorServerTime,
           position: peerRoom.playback.position,
+          generation: peerRoom.playback.generation,
         }, ws);
         break;
       }
@@ -711,12 +727,14 @@ export function startEmbeddedPartyServer(port = PORT) {
         }
 
         peerRoom.playback.position = msg.position || 0;
-        peerRoom.playback.anchorServerTime = now + 200;
+        peerRoom.playback.anchorServerTime = msg.serverTime || now;
+        peerRoom.playback.generation = (peerRoom.playback.generation || 1) + 1;
 
         broadcast(peerRoom, {
           type: 'seek',
-          position: msg.position,
+          position: peerRoom.playback.position,
           scheduledAt: peerRoom.playback.anchorServerTime,
+          generation: peerRoom.playback.generation,
         }, ws);
         break;
       }
@@ -736,13 +754,13 @@ export function startEmbeddedPartyServer(port = PORT) {
         if (!peerRoom) break;
         const peer = peerRoom.peers.get(peerId);
         if (peer) {
-          peer.lagMs = msg.lagMs ?? 0;
-          if (peerRoom.host?.readyState === WebSocket.OPEN) {
-            peerRoom.host.send(JSON.stringify({
-              type: 'peer_latency',
-              peerId,
-              lagMs: peer.lagMs,
-            }));
+          const nextLag = Math.max(0, Math.min(5000, Math.round(Number(msg.lagMs) || 0)));
+          if (Math.abs(nextLag - (peer.lagMs || 0)) >= 2) {
+            peer.lagMs = nextLag;
+            broadcast(peerRoom, {
+              type: 'peer_updated',
+              peer: { id: peerId, name: peer.name, isHost: false, lagMs: peer.lagMs, connected: true },
+            });
           }
         }
         break;

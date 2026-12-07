@@ -148,11 +148,14 @@ export class VLock {
   }
 
   /**
-   * Sets detected Web Audio pipeline latency (Chrome/Edge on Windows/macOS).
+   * Sets detected Web Audio pipeline latency (Chrome/Edge on Windows/macOS)
+   * with hysteresis to ignore natural getOutputTimestamp() frame jitter.
    */
   public setWebPipelineLatencyMs(ms: number): void {
     const clean = Math.max(0, Math.min(250, Math.round(ms)));
-    if (clean === this.webPipelineLatencyMs) return;
+    if (this.webPipelineLatencyMs > 0 && Math.abs(clean - this.webPipelineLatencyMs) < 8) {
+      return;
+    }
     const prev = this.totalCompensationMs;
     this.webPipelineLatencyMs = clean;
     this._emitDelta(this.totalCompensationMs - prev);
@@ -214,7 +217,10 @@ export class VLock {
   }
 
   public get routeLatencyMs(): number {
-    const profileBase = this.nativeDefaultLatencyMs ?? this.currentRoute.defaultLatencyMs;
+    if (this.nativeDefaultLatencyMs !== null) {
+      return this.nativeDefaultLatencyMs;
+    }
+    const profileBase = this.currentRoute.defaultLatencyMs;
     return profileBase > 0 ? profileBase : this.webPipelineLatencyMs;
   }
 

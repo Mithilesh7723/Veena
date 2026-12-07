@@ -365,9 +365,9 @@ export default function ProfileModal({
       losslessHz: 96000,
       crossfade: 2,
       gapless: true,
-      eqEnabled: true,
-      eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      eqPreset: 'flat',
+      eqEnabled: engine.getEqEnabled(),
+      eqBands: engine.getEqGains(),
+      eqPreset: (engine.getEqPreset() as AetheriaLibrary['settings']['eqPreset']) || 'flat',
       partyName: name,
       visualizerMode: 'wave',
     };

@@ -395,34 +395,82 @@ function getTimeoutSignal(ms: number, externalSignal?: AbortSignal): AbortSignal
   return controller.signal;
 }
 
+const VARIANT_TAG_RE = /\b(live|remix|reverb|slowed|sped|lofi|lo-fi|acoustic|unplugged|cover|instrumental|karaoke|mashup|boiler\s*room|tiny\s*desk|session|extended|edit|bootleg|flip)\b/gi;
+
+function extractVariantTags(s: string): string {
+  const m = (s || '').toLowerCase().match(VARIANT_TAG_RE);
+  return m ? Array.from(new Set(m.map((x) => x.replace(/\s+/g, ' ').trim()))).sort().join('|') : '';
+}
+
+function buildSearchDedupKey(item: { title: string; artist: string }): string {
+  const coreTitle = (item.title || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/\b(feat\.?|ft\.?|official\s*(video|audio|music\s*video|lyric\s*video)|lyrics?|hd|4k)\b/gi, ' ')
+    .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+    .trim();
+  const primaryArtist = (item.artist || '')
+    .split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+    .trim();
+  const variant = extractVariantTags(item.title);
+  return `${coreTitle}::${primaryArtist}::${variant}`;
+}
+
 export async function searchAll(query: string, quality: AudioQuality, signal?: AbortSignal): Promise<SearchResult[]> {
   const q = query.toLowerCase().trim();
   if (!q) {
     return fetchTrendingTracks(quality);
   }
 
-  // 1. Primary: Direct JioSaavn v4 Full-Length Catalog (studio-first reranked & TTL cached)
-  const jsResults = await saavnSearchSongs(query, quality, 25, signal);
+  // Parallel Dual-API Search: JioSaavn 320k studio masters + YouTube InnerTube (live sets, remixes, deep cuts)
+  const ytSignal = getTimeoutSignal(2600, signal);
+  const [jsSettled, ytSettled] = await Promise.allSettled([
+    saavnSearchSongs(query, quality, 25, signal),
+    searchInnerTube(query, ytSignal),
+  ]);
   if (signal?.aborted) return [];
-  if (jsResults.length >= 2) {
-    return jsResults;
-  }
 
-  // 2. Fallback / Supplement: Embedded InnerTube Music (fast timeout for live sets, remixes, rare tracks)
-  const ytResults = await searchInnerTube(query, signal);
-  if (signal?.aborted) return [];
+  const jsResults = jsSettled.status === 'fulfilled' ? jsSettled.value : [];
+  const ytResults = ytSettled.status === 'fulfilled' ? ytSettled.value : [];
+
   if (jsResults.length > 0 || ytResults.length > 0) {
-    const merged = [...jsResults];
-    const seenTitles = new Set(merged.map((m) => m.title.toLowerCase()));
+    const rankedSaavn = rerankSongsStudioFirst(jsResults, query);
+    const seenKeys = new Set(rankedSaavn.map((m) => buildSearchDedupKey(m)));
+    const seenTitleOnly = new Set(
+      rankedSaavn.map((m) =>
+        m.title
+          .toLowerCase()
+          .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+          .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+          .trim() + '::' + extractVariantTags(m.title)
+      )
+    );
+
+    const uniqueYt: SearchResult[] = [];
     for (const y of ytResults) {
-      if (!seenTitles.has(y.title.toLowerCase())) {
-        merged.push(y);
+      const k = buildSearchDedupKey(y);
+      const tOnly =
+        y.title
+          .toLowerCase()
+          .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+          .replace(/\b(official\s*(video|audio|music\s*video|lyric\s*video)|lyrics?|audio|hd|4k)\b/gi, ' ')
+          .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+          .trim() + '::' + extractVariantTags(y.title);
+      if (seenKeys.has(k) || (tOnly !== '::' && seenTitleOnly.has(tOnly))) {
+        continue;
       }
+      seenKeys.add(k);
+      uniqueYt.push(y);
+      if (uniqueYt.length >= 12) break;
     }
-    if (merged.length > 0) return rerankSongsStudioFirst(merged, query);
+
+    const blended = [...rankedSaavn, ...uniqueYt];
+    if (blended.length > 0) return blended;
   }
 
-  // 3. Offline / Last-resort local catalog match
+  // Offline / Last-resort local catalog match
   const localMatches = CURATED_TRACKS.filter((t) =>
     t.title.toLowerCase().includes(q) ||
     t.artist.toLowerCase().includes(q) ||
@@ -598,18 +646,16 @@ export async function resolveTrackQualityVariant(
         streamUrl: `/api/innertube/stream?id=${encodeURIComponent(track.ytVideoId)}&play=1&quality=${encodeURIComponent(quality)}`,
         source: 'youtube',
         isTrueLossless: false,
-        formatBadge: quality === 'low' ? '64k OPUS' : quality === 'medium' ? '128k OPUS' : '256k OPUS',
+        formatBadge: quality === 'low' ? '64k AAC' : quality === 'medium' ? '128k AAC' : '131k AAC',
       };
     }
-    const ytUrl = Capacitor.isNativePlatform()
-      ? await resolveNativeInnerTubeStream(track.ytVideoId, quality)
-      : `/api/innertube/stream?id=${encodeURIComponent(track.ytVideoId)}&play=1&quality=${encodeURIComponent(quality)}`;
-    if (ytUrl) {
+    const ytVariant = await resolveNativeInnerTubeVariant(track.ytVideoId, quality);
+    if (ytVariant.url) {
       return {
-        streamUrl: ytUrl,
+        streamUrl: ytVariant.url,
         source: 'youtube',
         isTrueLossless: false,
-        formatBadge: quality === 'low' ? '64k OPUS' : quality === 'medium' ? '128k OPUS' : '256k OPUS',
+        formatBadge: ytVariant.formatBadge,
       };
     }
   }
@@ -650,15 +696,22 @@ export async function resolveTrackQualityVariant(
   const ytMatches = await searchInnerTube(q);
   for (const yt of ytMatches.slice(0, 3)) {
     if (yt.ytVideoId && isCloseTitleMatch(track.title, yt.title)) {
-      const ytUrl = Capacitor.isNativePlatform()
-        ? await resolveNativeInnerTubeStream(yt.ytVideoId, quality)
-        : `/api/innertube/stream?id=${encodeURIComponent(yt.ytVideoId)}&play=1&quality=${encodeURIComponent(quality)}`;
-      if (ytUrl) {
+      if (Capacitor.isNativePlatform()) {
+        const ytVariant = await resolveNativeInnerTubeVariant(yt.ytVideoId, quality);
+        if (ytVariant.url) {
+          return {
+            streamUrl: ytVariant.url,
+            source: 'youtube',
+            isTrueLossless: false,
+            formatBadge: ytVariant.formatBadge,
+          };
+        }
+      } else {
         return {
-          streamUrl: ytUrl,
+          streamUrl: `/api/innertube/stream?id=${encodeURIComponent(yt.ytVideoId)}&play=1&quality=${encodeURIComponent(quality)}`,
           source: 'youtube',
           isTrueLossless: false,
-          formatBadge: quality === 'low' ? '64k OPUS' : quality === 'medium' ? '128k OPUS' : '256k OPUS',
+          formatBadge: quality === 'low' ? '64k AAC' : quality === 'medium' ? '128k AAC' : '131k AAC',
         };
       }
     }
@@ -716,6 +769,20 @@ export async function resolveFallbackStreamForTrack(
     return wordsA.filter((w) => wordsB.has(w)).length / wordsA.length >= 0.55;
   };
 
+  // Step 0: Offline IndexedDB recovery if network fails or offline mode hit mid-session
+  if (!track.id.startsWith('local_') && (await hasOfflineTrackByIdFast(track.id))) {
+    const offlineUrl = await getOfflineAudioUrl(track.id).catch(() => null);
+    if (isFresh(offlineUrl || undefined)) {
+      return {
+        streamUrl: offlineUrl!,
+        offlineBlob: offlineUrl!,
+        source: track.source,
+        isTrueLossless: false,
+        formatBadge: track.formatBadge || 'OFFLINE',
+      };
+    }
+  }
+
   // Step 1: Instant CDN bitrate cascade (_320 -> _160 -> _96) on existing JioSaavn URL
   const baseUrl = track.streamUrl || '';
   if (baseUrl.includes('saavncdn.com') && /_(96|160|320)\.mp4/.test(baseUrl)) {
@@ -762,11 +829,16 @@ export async function resolveFallbackStreamForTrack(
 
   // Step 4: Cross-provider YouTube Audio fallback (IOS InnerTube on native, proxy on Web)
   if (track.ytVideoId) {
-    const url = Capacitor.isNativePlatform()
-      ? await resolveNativeInnerTubeStream(track.ytVideoId, preferredQuality)
-      : `/api/innertube/stream?id=${encodeURIComponent(track.ytVideoId)}&play=1&quality=${encodeURIComponent(preferredQuality)}`;
-    if (isFresh(url)) {
-      return { streamUrl: url, source: 'youtube', isTrueLossless: false, formatBadge: '128k M4A' };
+    if (Capacitor.isNativePlatform()) {
+      const ytVar = await resolveNativeInnerTubeVariant(track.ytVideoId, preferredQuality);
+      if (isFresh(ytVar.url)) {
+        return { streamUrl: ytVar.url, source: 'youtube', isTrueLossless: false, formatBadge: ytVar.formatBadge };
+      }
+    } else {
+      const url = `/api/innertube/stream?id=${encodeURIComponent(track.ytVideoId)}&play=1&quality=${encodeURIComponent(preferredQuality)}`;
+      if (isFresh(url)) {
+        return { streamUrl: url, source: 'youtube', isTrueLossless: false, formatBadge: preferredQuality === 'low' ? '64k AAC' : '131k AAC' };
+      }
     }
   }
 
@@ -774,11 +846,16 @@ export async function resolveFallbackStreamForTrack(
   for (const yt of ytHits.slice(0, 3)) {
     if (!yt.ytVideoId) continue;
     if (!matchesTitle(track.title, yt.title)) continue;
-    const url = Capacitor.isNativePlatform()
-      ? await resolveNativeInnerTubeStream(yt.ytVideoId, preferredQuality)
-      : `/api/innertube/stream?id=${encodeURIComponent(yt.ytVideoId)}&play=1&quality=${encodeURIComponent(preferredQuality)}`;
-    if (isFresh(url)) {
-      return { streamUrl: url, source: 'youtube', isTrueLossless: false, formatBadge: '128k M4A' };
+    if (Capacitor.isNativePlatform()) {
+      const ytVar = await resolveNativeInnerTubeVariant(yt.ytVideoId, preferredQuality);
+      if (isFresh(ytVar.url)) {
+        return { streamUrl: ytVar.url, source: 'youtube', isTrueLossless: false, formatBadge: ytVar.formatBadge };
+      }
+    } else {
+      const url = `/api/innertube/stream?id=${encodeURIComponent(yt.ytVideoId)}&play=1&quality=${encodeURIComponent(preferredQuality)}`;
+      if (isFresh(url)) {
+        return { streamUrl: url, source: 'youtube', isTrueLossless: false, formatBadge: preferredQuality === 'low' ? '64k AAC' : '131k AAC' };
+      }
     }
   }
 
@@ -1039,10 +1116,18 @@ export async function buildArtistMixTracks(artistId: string, quality: AudioQuali
   return combined.slice(0, 30);
 }
 
-export async function resolveNativeInnerTubeStream(
+export async function resolveNativeInnerTubeVariant(
   videoId: string,
   quality: AudioQuality = 'lossless'
-): Promise<string> {
+): Promise<{ url: string; formatBadge: string }> {
+  const formatLabelFrom = (fmt: any): string => {
+    const bps = Number(fmt?.averageBitrate || fmt?.bitrate || 0);
+    const kbps = bps > 0 ? Math.max(32, Math.round(bps / 1000)) : quality === 'low' ? 64 : quality === 'medium' ? 128 : 131;
+    const mime = String(fmt?.mimeType || '').toLowerCase();
+    const codec = mime.includes('opus') ? 'OPUS' : 'AAC';
+    return `${kbps}k ${codec}`;
+  };
+
   try {
     const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
       method: 'POST',
@@ -1064,7 +1149,7 @@ export async function resolveNativeInnerTubeStream(
       }),
       signal: getTimeoutSignal(4500),
     });
-    if (!res.ok) return '';
+    if (!res.ok) return { url: '', formatBadge: '131k AAC' };
     const json = await res.json();
     const formats = [
       ...(json?.streamingData?.adaptiveFormats || []),
@@ -1072,21 +1157,36 @@ export async function resolveNativeInnerTubeStream(
     ].filter((f: any) => (f.mimeType || '').includes('audio') && f.url);
     if (!formats.length) {
       const fallbackCombined = (json?.streamingData?.formats || []).find((f: any) => f?.url);
-      return fallbackCombined?.url || '';
+      return {
+        url: fallbackCombined?.url || '',
+        formatBadge: fallbackCombined ? formatLabelFrom(fallbackCombined) : '128k AAC',
+      };
     }
 
     formats.sort((a: any, b: any) => (a.bitrate || 0) - (b.bitrate || 0));
+    let chosen: any;
     if (quality === 'low') {
-      return formats[0]?.url || '';
+      chosen = formats[0];
+    } else if (quality === 'medium') {
+      chosen = formats.find((f: any) => (f.bitrate || 0) >= 110000) || formats[Math.floor(formats.length / 2)];
+    } else {
+      chosen = formats[formats.length - 1];
     }
-    if (quality === 'medium') {
-      const mid = formats.find((f: any) => (f.bitrate || 0) >= 110000) || formats[Math.floor(formats.length / 2)];
-      return mid?.url || formats[formats.length - 1]?.url || '';
-    }
-    return formats[formats.length - 1]?.url || '';
+    return {
+      url: chosen?.url || '',
+      formatBadge: formatLabelFrom(chosen),
+    };
   } catch {
-    return '';
+    return { url: '', formatBadge: '131k AAC' };
   }
+}
+
+export async function resolveNativeInnerTubeStream(
+  videoId: string,
+  quality: AudioQuality = 'lossless'
+): Promise<string> {
+  const variant = await resolveNativeInnerTubeVariant(videoId, quality);
+  return variant.url;
 }
 
 function parseInnerTubeDuration(text?: string): number {

@@ -135,6 +135,9 @@ public class MediaNotificationPlugin extends Plugin {
         if (partyServer != null) {
             try { partyServer.stop(); } catch (Exception ignored) {}
         }
+        if (localMediaServer != null) {
+            try { localMediaServer.stop(); } catch (Exception ignored) {}
+        }
     }
 
     private MediaSessionCompat mediaSession;
@@ -175,22 +178,27 @@ public class MediaNotificationPlugin extends Plugin {
     }
 
     private static PartyServer partyServer;
+    private static LocalMediaServer localMediaServer;
+
+    private static synchronized LocalMediaServer ensureLocalMediaServer(Context context) {
+        if (localMediaServer == null) {
+            localMediaServer = new LocalMediaServer(context);
+        }
+        if (!localMediaServer.isRunning()) {
+            localMediaServer.start();
+        }
+        return localMediaServer;
+    }
 
     @Override
     public void load() {
         super.load();
         sInstance = this;
         Context context = getContext();
-        if (partyServer == null) {
-            partyServer = new PartyServer(context);
-        }
-        if (!partyServer.isRunning()) {
-            try {
-                partyServer.start(PartyServer.DEFAULT_PORT);
-                Log.i(TAG, "Veena PartyServer auto-started on load at port " + PartyServer.DEFAULT_PORT);
-            } catch (Exception e) {
-                Log.w(TAG, "Veena PartyServer auto-start: " + e.getMessage());
-            }
+        try {
+            ensureLocalMediaServer(context);
+        } catch (Exception e) {
+            Log.w(TAG, "Veena LocalMediaServer start warning: " + e.getMessage());
         }
 
         // Request POST_NOTIFICATIONS on Android 13+
@@ -582,7 +590,28 @@ public class MediaNotificationPlugin extends Plugin {
                         conn.setReadTimeout(4000);
                         conn.connect();
                         try (InputStream input = conn.getInputStream()) {
-                            artBitmap = BitmapFactory.decodeStream(input);
+                            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                            byte[] buf = new byte[8192];
+                            int r;
+                            int total = 0;
+                            while ((r = input.read(buf)) != -1) {
+                                total += r;
+                                if (total > 4 * 1024 * 1024) break;
+                                baos.write(buf, 0, r);
+                            }
+                            byte[] imgBytes = baos.toByteArray();
+                            if (imgBytes.length > 0) {
+                                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                                bounds.inJustDecodeBounds = true;
+                                BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length, bounds);
+                                int sample = 1;
+                                while ((bounds.outWidth / sample) > 360 || (bounds.outHeight / sample) > 360) {
+                                    sample *= 2;
+                                }
+                                BitmapFactory.Options opts = new BitmapFactory.Options();
+                                opts.inSampleSize = sample;
+                                artBitmap = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length, opts);
+                            }
                         }
                         if (artworkRequestId.get() == reqId && artBitmap != null) {
                             cachedArtBitmap = artBitmap;
@@ -602,7 +631,7 @@ public class MediaNotificationPlugin extends Plugin {
                 final Bitmap finalArt = artBitmap;
                 mainHandler.post(() -> {
                     if (artworkRequestId.get() == reqId) {
-                        postNotificationInternal(title, artist, album, finalArt, isPlaying, estimateCurrentPositionMs(), durationMs, true);
+                        postNotificationInternal(title, artist, album, finalArt, cachedIsPlaying, estimateCurrentPositionMs(), durationMs, true);
                     }
                     call.resolve();
                 });
@@ -842,7 +871,6 @@ public class MediaNotificationPlugin extends Plugin {
 
         if (partyServer == null) {
             partyServer = new PartyServer(getContext());
-            partyServer.start(PartyServer.DEFAULT_PORT);
         }
 
         partyServer.discoverPartyHost(code, new PartyServer.DiscoveryCallback() {
@@ -1255,8 +1283,9 @@ public class MediaNotificationPlugin extends Plugin {
                             trackObj.put("mimeType", mime);
                             trackObj.put("format", format);
                             trackObj.put("dateAdded", dateAdded);
-                            trackObj.put("streamUrl", "http://127.0.0.1:8765/local-audio?id=" + id + "&mime=" + java.net.URLEncoder.encode(mime, "UTF-8"));
-                            trackObj.put("artwork", "http://127.0.0.1:8765/local-art?id=" + id + "&albumId=" + albumId);
+                            int localPort = ensureLocalMediaServer(getContext()).getPort();
+                            trackObj.put("streamUrl", "http://127.0.0.1:" + localPort + "/local-audio?id=" + id + "&mime=" + java.net.URLEncoder.encode(mime, "UTF-8"));
+                            trackObj.put("artwork", "http://127.0.0.1:" + localPort + "/local-art?id=" + id + "&albumId=" + albumId);
                             trackObj.put("isLocal", true);
 
                             tracksArray.put(trackObj);
@@ -1716,6 +1745,9 @@ public class MediaNotificationPlugin extends Plugin {
         } catch (Exception ignored) {}
         if (partyServer != null) {
             try { partyServer.stop(); } catch (Exception ignored) {}
+        }
+        if (localMediaServer != null) {
+            try { localMediaServer.stop(); } catch (Exception ignored) {}
         }
         if (sEqualizer != null) {
             try { sEqualizer.release(); } catch (Exception ignored) {}

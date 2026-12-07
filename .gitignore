@@ -1,1 +1,8 @@
 node_modules
+*.jks
+*.keystore
+*.p12
+android/keystore.properties
+.env
+.env.*
+!.env.example

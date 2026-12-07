@@ -11,6 +11,7 @@ import {
   saavnGetSongDetails,
   fetchRichSuggestions,
   buildArtistMixTracks,
+  upgradeArtworkUrl,
   APPLE_CATEGORIES,
   type SearchResult,
   type SaavnCollectionItem,
@@ -59,6 +60,7 @@ export default function SearchExplore({
 
   const [isSearching, setIsSearching] = useState(false);
   const [loadingArtistMix, setLoadingArtistMix] = useState(false);
+  const [langVersion, setLangVersion] = useState(0);
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<SearchResult | null>(null);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -85,14 +87,20 @@ export default function SearchExplore({
     return registerBackHandler(() => {
       setMenu(null);
       return true;
-    });
+    }, 300);
   }, [menu]);
 
-  // Fetch trending queries once on mount
+  // Fetch trending queries & reload when Preferred Languages change
   useEffect(() => {
     saavnTopSearches().then((items) => {
       if (items.length > 0) setTopSearches(items);
     });
+  }, [langVersion]);
+
+  useEffect(() => {
+    const onLangChanged = () => setLangVersion((v) => v + 1);
+    window.addEventListener('veena_languages_changed', onLangChanged);
+    return () => window.removeEventListener('veena_languages_changed', onLangChanged);
   }, []);
 
   // Ultra-fast rich visual autocomplete (~45ms) with AbortController cancellation
@@ -181,26 +189,26 @@ export default function SearchExplore({
       if (debounceRef.current) clearTimeout(debounceRef.current);
       if (secondaryTimer) clearTimeout(secondaryTimer);
     };
-  }, [query, quality]);
+  }, [query, quality, langVersion]);
 
-  // Lazy-fetch InnerTube videos only when YouTube Audio tab is active
+  // Lazy-fetch InnerTube videos with AbortController when YouTube Audio tab is active
   useEffect(() => {
     const trimmed = query.trim();
     if (activeTab !== 'videos' || !trimmed) return;
     const seq = searchSeqRef.current;
-    let active = true;
+    const controller = new AbortController();
     setIsSearching(true);
-    searchInnerTube(trimmed)
+    searchInnerTube(trimmed, controller.signal)
       .then((res) => {
-        if (active && searchSeqRef.current === seq) {
+        if (!controller.signal.aborted && searchSeqRef.current === seq) {
           setVideoResults(res);
         }
       })
       .finally(() => {
-        if (active) setIsSearching(false);
+        if (!controller.signal.aborted) setIsSearching(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [activeTab, query]);
 
@@ -225,6 +233,22 @@ export default function SearchExplore({
     hapticSelection();
     if (typeof sug === 'string') {
       commitSearchText(sug);
+      return;
+    }
+    if (sug.type === 'artist' || sug.type === 'album' || sug.type === 'playlist') {
+      setShowSuggestions(false);
+      setSuggestions([]);
+      inputRef.current?.blur();
+      const col = sug.collection
+        ? { ...sug.collection, artworkUrl: upgradeArtworkUrl(sug.collection.artworkUrl || sug.artworkUrl) }
+        : {
+            id: sug.id.replace(/^(art|alb|pl)_/, ''),
+            type: sug.type,
+            title: sug.title,
+            subtitle: sug.subtitle || '',
+            artworkUrl: upgradeArtworkUrl(sug.artworkUrl),
+          };
+      setOpenCollection(col);
       return;
     }
     commitSearchText(sug.title);
@@ -355,7 +379,7 @@ export default function SearchExplore({
                         )}
                       >
                         <CachedImage
-                          src={sug.artworkUrl}
+                          src={upgradeArtworkUrl(sug.artworkUrl)}
                           alt={sug.title}
                           loading="eager"
                           className="w-full h-full object-cover"
@@ -529,7 +553,7 @@ export default function SearchExplore({
                         )}
                         <span>Play Mix</span>
                       </button>
-                      <span className="text-[11px] text-white/50 whitespace-nowrap">30 tracks</span>
+                      <span className="text-[11px] text-white/50 whitespace-nowrap">Artist Mix</span>
                     </div>
                   </div>
                 </div>

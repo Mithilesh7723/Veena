@@ -97,7 +97,7 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
         return true;
       }
       return false;
-    }, 80);
+    }, 250);
   }, [showTrackPicker, showCreateModal]);
 
   useEffect(() => {

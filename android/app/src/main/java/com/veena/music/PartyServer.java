@@ -203,6 +203,7 @@ public class PartyServer {
         public volatile boolean isPlaying = false;
         public volatile double position = 0;
         public volatile long anchorServerTime = 0;
+        public volatile long generation = 1L;
         public volatile long lastActionTime = 0;
         public BarrierState activeBarrier = null;
 
@@ -462,24 +463,54 @@ public class PartyServer {
         }
 
         if (url.startsWith("/local-audio") || url.startsWith("/api/party/stream")) {
-            handleLocalAudio(url, headers, out);
+            String reqId = getQueryParam(url, "id");
+            if (reqId == null || reqId.isEmpty()) reqId = getQueryParam(url, "trackId");
+            if (!isTrackSharedInAnyRoom(reqId)) {
+                sendForbidden(out);
+                return;
+            }
+            serveLocalAudio(context, url, headers, out);
             return;
         }
 
         if (url.startsWith("/local-art")) {
-            handleLocalArt(url, out);
+            String reqId = getQueryParam(url, "id");
+            if (!isTrackSharedInAnyRoom(reqId)) {
+                sendForbidden(out);
+                return;
+            }
+            serveLocalArt(context, url, out);
             return;
         }
 
         if (url.startsWith("/api/saavn")) {
-            String qs = "";
-            int qIdx = url.indexOf('?');
-            if (qIdx != -1) qs = url.substring(qIdx);
+            String langQuery = getQueryParam(url, "lang");
             String langHeader = headers.get("x-saavn-lang");
-            String cookieVal = (langHeader != null && !langHeader.isEmpty())
-                    ? "L=" + langHeader
-                    : "L=english%2Chindi%2Cpunjabi";
+            String langVal = (langQuery != null && !langQuery.isEmpty())
+                    ? langQuery
+                    : (langHeader != null && !langHeader.isEmpty() ? langHeader : "english,hindi,punjabi");
+            String qs = buildForwardedSaavnQuery(url);
+            String cookieVal;
+            try {
+                cookieVal = "L=" + java.net.URLEncoder.encode(langVal, "UTF-8") + "; DL=english";
+            } catch (Exception e) {
+                cookieVal = "L=english%2Chindi%2Cpunjabi; DL=english";
+            }
             proxyRemoteGet("https://www.jiosaavn.com/api.php" + qs, "https://www.jiosaavn.com/", cookieVal, out);
+            return;
+        }
+
+        if (url.startsWith("/api/innertube/search")) {
+            String qParam = getQueryParam(url, "q");
+            handleInnerTubeSearchProxy(qParam, out);
+            return;
+        }
+
+        if (url.startsWith("/api/innertube/stream")) {
+            String idParam = getQueryParam(url, "id");
+            String playParam = getQueryParam(url, "play");
+            String qualityParam = getQueryParam(url, "quality");
+            handleInnerTubeStreamProxy(idParam, "1".equals(playParam), qualityParam, headers, out);
             return;
         }
 
@@ -700,12 +731,13 @@ public class PartyServer {
                 b.timeoutFuture = null;
             }
             long now = System.currentTimeMillis();
-            long leadMs = Math.min(450L, Math.max(140L, b.maxLeadMs));
+            long leadMs = Math.min(750L, Math.max(550L, b.maxLeadMs));
             long scheduledAt = now + leadMs;
 
             room.isPlaying = true;
             room.position = b.position;
             room.anchorServerTime = scheduledAt;
+            room.generation++;
             room.lastActionTime = now;
 
             try {
@@ -717,6 +749,7 @@ public class PartyServer {
                 payload.put("position", b.position);
                 payload.put("scheduledAt", scheduledAt);
                 payload.put("serverTime", now);
+                payload.put("generation", room.generation);
             } catch (Exception ignored) {
                 payload = null;
             }
@@ -978,6 +1011,7 @@ public class PartyServer {
                                 playbackObj.put("isPlaying", currentRoom.isPlaying);
                                 playbackObj.put("position", livePos);
                                 playbackObj.put("anchorServerTime", now);
+                                playbackObj.put("generation", currentRoom.generation);
                                 rObj.put("playback", playbackObj);
 
                                 JSONArray peersArr = new JSONArray();
@@ -1059,10 +1093,11 @@ public class PartyServer {
                                         currentRoom.isPlaying = false;
                                         currentRoom.position = pos;
                                         currentRoom.anchorServerTime = System.currentTimeMillis();
+                                        currentRoom.generation++;
 
                                         BarrierState b = new BarrierState(barrierId, trk, currentRoom.currentTrackIndex, pos);
                                         if (barrierScheduler != null && !barrierScheduler.isShutdown()) {
-                                            b.timeoutFuture = barrierScheduler.schedule(() -> releaseBarrier(targetRoom, barrierId), 1600, TimeUnit.MILLISECONDS);
+                                            b.timeoutFuture = barrierScheduler.schedule(() -> releaseBarrier(targetRoom, barrierId), 3500, TimeUnit.MILLISECONDS);
                                         }
                                         currentRoom.activeBarrier = b;
 
@@ -1071,7 +1106,8 @@ public class PartyServer {
                                         prepMsg.put("track", trk);
                                         prepMsg.put("queueIndex", currentRoom.currentTrackIndex);
                                         prepMsg.put("position", pos);
-                                        prepMsg.put("timeoutMs", 1600);
+                                        prepMsg.put("timeoutMs", 3500);
+                                        prepMsg.put("generation", currentRoom.generation);
                                     }
                                     currentRoom.broadcast(prepMsg.toString(), null);
                                 }
@@ -1079,7 +1115,7 @@ public class PartyServer {
 
                         } else if ("ready_ack".equals(type) && currentRoom != null) {
                             String bId = msg.optString("barrierId", "");
-                            long lead = Math.min(450L, Math.max(140L, msg.optLong("minLeadMs", 140L)));
+                            long lead = Math.min(750L, Math.max(550L, msg.optLong("minLeadMs", 550L)));
                             synchronized (currentRoom.lock) {
                                 if (currentRoom.activeBarrier != null && currentRoom.activeBarrier.id.equals(bId)) {
                                     currentRoom.activeBarrier.readyPeers.add(peer.id);
@@ -1093,6 +1129,7 @@ public class PartyServer {
                         } else if ("host_sync_state".equals(type) && currentRoom != null) {
                             if (peer.isHost) {
                                 JSONObject beaconMsg = null;
+                                boolean isBeacon = msg.optBoolean("beacon", false);
                                 synchronized (currentRoom.lock) {
                                     JSONArray q = msg.optJSONArray("queue");
                                     if (q != null) {
@@ -1105,18 +1142,26 @@ public class PartyServer {
                                     if (trk != null) {
                                         currentRoom.currentTrack = trk;
                                     }
-                                    currentRoom.isPlaying = msg.optBoolean("isPlaying", false);
-                                    currentRoom.position = msg.optDouble("position", 0.0);
-                                    currentRoom.anchorServerTime = msg.optLong("anchorServerTime", System.currentTimeMillis());
-
-                                    if (msg.optBoolean("beacon", false) && currentRoom.currentTrack != null) {
+                                    if (!isBeacon) {
+                                        currentRoom.isPlaying = msg.optBoolean("isPlaying", false);
+                                        currentRoom.position = msg.optDouble("position", 0.0);
+                                        currentRoom.anchorServerTime = msg.optLong("anchorServerTime", System.currentTimeMillis());
+                                        currentRoom.generation++;
+                                    } else if (currentRoom.activeBarrier == null && currentRoom.currentTrack != null) {
+                                        // Recovery heartbeat: broadcast authoritative Server RoomAnchor (never Host jitter)
+                                        long now = System.currentTimeMillis();
+                                        double livePos = currentRoom.position;
+                                        if (currentRoom.isPlaying && currentRoom.anchorServerTime > 0) {
+                                            livePos += Math.max(0.0, (now - currentRoom.anchorServerTime) / 1000.0);
+                                        }
                                         beaconMsg = new JSONObject();
                                         beaconMsg.put("type", "host_phase_beacon");
                                         beaconMsg.put("track", currentRoom.currentTrack);
                                         beaconMsg.put("currentTrackIndex", currentRoom.currentTrackIndex);
                                         beaconMsg.put("isPlaying", currentRoom.isPlaying);
-                                        beaconMsg.put("position", currentRoom.position);
-                                        beaconMsg.put("anchorServerTime", currentRoom.anchorServerTime);
+                                        beaconMsg.put("position", livePos);
+                                        beaconMsg.put("anchorServerTime", now);
+                                        beaconMsg.put("generation", currentRoom.generation);
                                     }
                                 }
                                 if (beaconMsg != null) {
@@ -1146,6 +1191,7 @@ public class PartyServer {
                                 playbackObj.put("isPlaying", currentRoom.isPlaying);
                                 playbackObj.put("position", livePos);
                                 playbackObj.put("anchorServerTime", now);
+                                playbackObj.put("generation", currentRoom.generation);
                                 rObj.put("playback", playbackObj);
                                 JSONArray peersArr = new JSONArray();
                                 for (Peer p : currentRoom.peers.values()) {
@@ -1286,6 +1332,22 @@ public class PartyServer {
                             ntpResp.put("t2", now);
                             peer.sendWsText(ntpResp.toString());
 
+                        } else if ("latency_report".equals(type) && currentRoom != null) {
+                            long reportedLag = Math.max(0L, Math.min(5000L, Math.round(msg.optDouble("lagMs", 0.0))));
+                            if (Math.abs(reportedLag - peer.lagMs) >= 2) {
+                                peer.lagMs = reportedLag;
+                                JSONObject updatedObj = new JSONObject();
+                                updatedObj.put("type", "peer_updated");
+                                JSONObject pInfo = new JSONObject();
+                                pInfo.put("id", peer.id);
+                                pInfo.put("name", peer.name);
+                                pInfo.put("isHost", peer.isHost);
+                                pInfo.put("lagMs", peer.lagMs);
+                                pInfo.put("connected", true);
+                                updatedObj.put("peer", pInfo);
+                                currentRoom.broadcast(updatedObj.toString(), null);
+                            }
+
                         } else if (currentRoom != null) {
                             // Check arbitration
                             if (!peer.isHost && !currentRoom.djDemocracy &&
@@ -1303,16 +1365,19 @@ public class PartyServer {
                                         if (trk != null) currentRoom.currentTrack = trk;
                                         currentRoom.isPlaying = true;
                                         currentRoom.position = msg.optDouble("position", 0.0);
-                                        currentRoom.anchorServerTime = msg.optLong("scheduledAt", now + 250);
+                                        currentRoom.anchorServerTime = msg.optLong("scheduledAt", now + 550);
+                                        currentRoom.generation++;
                                     } else if ("broadcast_pause".equals(type)) {
                                         currentRoom.isPlaying = false;
                                         if (msg.has("position")) {
                                             currentRoom.position = msg.optDouble("position", currentRoom.position);
                                         }
                                         currentRoom.anchorServerTime = msg.optLong("serverTime", now);
+                                        currentRoom.generation++;
                                     } else if ("broadcast_seek".equals(type)) {
                                         currentRoom.position = msg.optDouble("position", 0.0);
                                         currentRoom.anchorServerTime = msg.optLong("serverTime", now);
+                                        currentRoom.generation++;
                                     }
                                 }
                                 currentRoom.broadcast(msgText, peer);
@@ -1382,7 +1447,358 @@ public class PartyServer {
         }
     }
 
-    private void handleLocalAudio(String url, Map<String, String> headers, OutputStream out) {
+    private boolean isTrackSharedInAnyRoom(String idStr) {
+        if (idStr == null || idStr.isEmpty()) return false;
+        String bare = idStr.startsWith("local_") ? idStr.substring(6) : idStr;
+        for (Room r : rooms.values()) {
+            if (r.host == null || r.host.closed) continue;
+            JSONObject cur = r.currentTrack;
+            if (cur != null) {
+                String cid = cur.optString("id", "");
+                String cMedia = cur.optString("mediaStoreId", "");
+                if (cid.equals(idStr) || cid.equals("local_" + bare) || cMedia.equals(bare)) return true;
+            }
+            JSONArray q = r.queue;
+            if (q != null) {
+                for (int i = 0; i < q.length(); i++) {
+                    JSONObject item = q.optJSONObject(i);
+                    if (item == null) continue;
+                    String iid = item.optString("id", "");
+                    String iMedia = item.optString("mediaStoreId", "");
+                    if (iid.equals(idStr) || iid.equals("local_" + bare) || iMedia.equals(bare)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void sendForbidden(OutputStream out) {
+        try {
+            byte[] body = "Forbidden".getBytes(StandardCharsets.UTF_8);
+            String resp = "HTTP/1.1 403 Forbidden\r\n" +
+                          "Content-Type: text/plain\r\n" +
+                          "Access-Control-Allow-Origin: *\r\n" +
+                          "Content-Length: " + body.length + "\r\n" +
+                          "Connection: close\r\n\r\n";
+            out.write(resp.getBytes(StandardCharsets.UTF_8));
+            out.write(body);
+            out.flush();
+        } catch (Exception ignored) {}
+    }
+
+    private String buildForwardedSaavnQuery(String url) {
+        int qIdx = url.indexOf('?');
+        if (qIdx == -1 || qIdx == url.length() - 1) {
+            return "?_format=json&_marker=0&api_version=4&ctx=web6dot0";
+        }
+        String raw = url.substring(qIdx + 1);
+        StringBuilder sb = new StringBuilder();
+        boolean hasFormat = false, hasMarker = false, hasApiVer = false, hasCtx = false;
+        for (String pair : raw.split("&")) {
+            if (pair.isEmpty()) continue;
+            int eq = pair.indexOf('=');
+            String k = eq == -1 ? pair : pair.substring(0, eq);
+            if ("lang".equalsIgnoreCase(k)) continue;
+            if ("_format".equalsIgnoreCase(k)) hasFormat = true;
+            if ("_marker".equalsIgnoreCase(k)) hasMarker = true;
+            if ("api_version".equalsIgnoreCase(k)) hasApiVer = true;
+            if ("ctx".equalsIgnoreCase(k)) hasCtx = true;
+            if (sb.length() > 0) sb.append('&');
+            sb.append(pair);
+        }
+        if (!hasFormat) sb.append(sb.length() > 0 ? "&" : "").append("_format=json");
+        if (!hasMarker) sb.append("&_marker=0");
+        if (!hasApiVer) sb.append("&api_version=4");
+        if (!hasCtx) sb.append("&ctx=web6dot0");
+        return "?" + sb.toString();
+    }
+
+    private void handleInnerTubeSearchProxy(String query, OutputStream out) {
+        if (query == null || query.trim().isEmpty()) {
+            sendJsonResponse(out, 400, "{\"error\":\"Missing query\",\"results\":[]}");
+            return;
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL("https://www.youtube.com/youtubei/v1/search?prettyPrint=false");
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(6000);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+
+            JSONObject client = new JSONObject();
+            client.put("clientName", "WEB");
+            client.put("clientVersion", "2.20241101.00.00");
+            client.put("hl", "en");
+            client.put("gl", "IN");
+            JSONObject ctx = new JSONObject();
+            ctx.put("client", client);
+            JSONObject payload = new JSONObject();
+            payload.put("query", query.trim() + " song");
+            payload.put("params", "EgWKAQIIAWoMEAMQBBAJEAoQBRAV");
+            payload.put("context", ctx);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 400) {
+                sendJsonResponse(out, 502, "{\"results\":[]}");
+                return;
+            }
+            String rawJson = readStreamUtf8(conn.getInputStream(), 2 * 1024 * 1024);
+            JSONObject data = new JSONObject(rawJson);
+            JSONArray contents = data.optJSONObject("contents") != null
+                    ? data.getJSONObject("contents")
+                        .optJSONObject("twoColumnSearchResultsRenderer") != null
+                            ? data.getJSONObject("contents").getJSONObject("twoColumnSearchResultsRenderer")
+                                .optJSONObject("primaryContents") != null
+                                ? data.getJSONObject("contents").getJSONObject("twoColumnSearchResultsRenderer")
+                                    .getJSONObject("primaryContents").optJSONObject("sectionListRenderer") != null
+                                    ? data.getJSONObject("contents").getJSONObject("twoColumnSearchResultsRenderer")
+                                        .getJSONObject("primaryContents").getJSONObject("sectionListRenderer")
+                                        .optJSONArray("contents")
+                                    : null
+                                : null
+                            : null
+                    : null;
+
+            JSONArray results = new JSONArray();
+            if (contents != null && contents.length() > 0) {
+                JSONObject firstSection = contents.optJSONObject(0);
+                JSONObject itemSec = firstSection != null ? firstSection.optJSONObject("itemSectionRenderer") : null;
+                JSONArray items = itemSec != null ? itemSec.optJSONArray("contents") : null;
+                if (items != null) {
+                    for (int i = 0; i < items.length() && results.length() < 15; i++) {
+                        JSONObject vr = items.optJSONObject(i) != null ? items.getJSONObject(i).optJSONObject("videoRenderer") : null;
+                        if (vr == null) continue;
+                        String vid = vr.optString("videoId", "");
+                        if (vid.isEmpty()) continue;
+                        JSONObject item = new JSONObject();
+                        item.put("id", vid);
+                        item.put("video_id", vid);
+                        String title = "Unknown Track";
+                        JSONObject titleObj = vr.optJSONObject("title");
+                        if (titleObj != null && titleObj.optJSONArray("runs") != null && titleObj.getJSONArray("runs").length() > 0) {
+                            title = titleObj.getJSONArray("runs").getJSONObject(0).optString("text", title);
+                        }
+                        item.put("title", title);
+                        String artist = "YouTube Audio";
+                        JSONObject ownerObj = vr.optJSONObject("ownerText");
+                        if (ownerObj != null && ownerObj.optJSONArray("runs") != null && ownerObj.getJSONArray("runs").length() > 0) {
+                            artist = ownerObj.getJSONArray("runs").getJSONObject(0).optString("text", artist);
+                        }
+                        JSONObject authorObj = new JSONObject();
+                        authorObj.put("name", artist);
+                        item.put("author", authorObj);
+
+                        JSONArray thumbsOut = new JSONArray();
+                        JSONObject thumbWrap = vr.optJSONObject("thumbnail");
+                        JSONArray thumbsIn = thumbWrap != null ? thumbWrap.optJSONArray("thumbnails") : null;
+                        if (thumbsIn != null && thumbsIn.length() > 0) {
+                            thumbsOut.put(thumbsIn.getJSONObject(thumbsIn.length() - 1));
+                        }
+                        item.put("thumbnails", thumbsOut);
+
+                        JSONObject lenObj = vr.optJSONObject("lengthText");
+                        if (lenObj != null) {
+                            item.put("length_text", lenObj);
+                        }
+                        results.put(item);
+                    }
+                }
+            }
+            JSONObject resp = new JSONObject();
+            resp.put("results", results);
+            sendJsonResponse(out, 200, resp.toString());
+        } catch (Exception e) {
+            sendJsonResponse(out, 500, "{\"results\":[]}");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void handleInnerTubeStreamProxy(String videoId, boolean playMode, String quality, Map<String, String> headers, OutputStream out) {
+        if (videoId == null || videoId.trim().isEmpty()) {
+            sendJsonResponse(out, 400, "{\"error\":\"Missing video id\"}");
+            return;
+        }
+        HttpURLConnection playerConn = null;
+        String resolvedUrl = null;
+        String resolvedMime = "audio/mp4";
+        try {
+            URL u = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
+            playerConn = (HttpURLConnection) u.openConnection();
+            playerConn.setRequestMethod("POST");
+            playerConn.setDoOutput(true);
+            playerConn.setConnectTimeout(4500);
+            playerConn.setReadTimeout(6000);
+            playerConn.setRequestProperty("Content-Type", "application/json");
+            playerConn.setRequestProperty("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
+
+            JSONObject client = new JSONObject();
+            client.put("clientName", "IOS");
+            client.put("clientVersion", "20.10.4");
+            client.put("deviceModel", "iPhone16,2");
+            client.put("hl", "en");
+            client.put("gl", "IN");
+            JSONObject ctx = new JSONObject();
+            ctx.put("client", client);
+            JSONObject payload = new JSONObject();
+            payload.put("videoId", videoId.trim());
+            payload.put("context", ctx);
+
+            try (OutputStream os = playerConn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (playerConn.getResponseCode() == 200) {
+                String raw = readStreamUtf8(playerConn.getInputStream(), 2 * 1024 * 1024);
+                JSONObject json = new JSONObject(raw);
+                JSONObject sd = json.optJSONObject("streamingData");
+                if (sd != null) {
+                    List<JSONObject> audioFmts = new ArrayList<>();
+                    JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
+                    JSONArray regular = sd.optJSONArray("formats");
+                    if (adaptive != null) {
+                        for (int i = 0; i < adaptive.length(); i++) {
+                            JSONObject f = adaptive.optJSONObject(i);
+                            if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
+                                audioFmts.add(f);
+                            }
+                        }
+                    }
+                    if (regular != null) {
+                        for (int i = 0; i < regular.length(); i++) {
+                            JSONObject f = regular.optJSONObject(i);
+                            if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
+                                audioFmts.add(f);
+                            }
+                        }
+                    }
+                    audioFmts.sort((a, b) -> Integer.compare(a.optInt("bitrate", 0), b.optInt("bitrate", 0)));
+                    if (!audioFmts.isEmpty()) {
+                        String q = quality != null ? quality.toLowerCase() : "lossless";
+                        JSONObject chosen;
+                        if ("low".equals(q)) {
+                            chosen = audioFmts.get(0);
+                        } else if ("medium".equals(q)) {
+                            chosen = audioFmts.get(audioFmts.size() / 2);
+                            for (JSONObject f : audioFmts) {
+                                if (f.optInt("bitrate", 0) >= 96000) {
+                                    chosen = f;
+                                    break;
+                                }
+                            }
+                        } else {
+                            chosen = audioFmts.get(audioFmts.size() - 1);
+                        }
+                        resolvedUrl = chosen.optString("url", null);
+                        resolvedMime = chosen.optString("mimeType", "audio/mp4");
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (playerConn != null) playerConn.disconnect();
+        }
+
+        if (resolvedUrl == null || resolvedUrl.isEmpty()) {
+            sendJsonResponse(out, 404, "{\"error\":\"Audio stream unavailable\"}");
+            return;
+        }
+        if (!playMode) {
+            try {
+                JSONObject res = new JSONObject();
+                res.put("url", resolvedUrl);
+                res.put("mime", resolvedMime);
+                sendJsonResponse(out, 200, res.toString());
+            } catch (Exception e) {
+                sendJsonResponse(out, 500, "{\"error\":\"JSON error\"}");
+            }
+            return;
+        }
+
+        // Direct audio proxy pipe for LAN browser guests
+        HttpURLConnection streamConn = null;
+        boolean headersSent = false;
+        try {
+            URL su = new URL(resolvedUrl);
+            streamConn = (HttpURLConnection) su.openConnection();
+            streamConn.setRequestMethod("GET");
+            streamConn.setConnectTimeout(6000);
+            streamConn.setReadTimeout(12000);
+            streamConn.setRequestProperty("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
+            String rangeHeader = headers.get("range");
+            if (rangeHeader != null && !rangeHeader.isEmpty()) {
+                streamConn.setRequestProperty("Range", rangeHeader);
+            }
+            int st = streamConn.getResponseCode();
+            String ctype = streamConn.getContentType();
+            if (ctype == null || ctype.isEmpty()) ctype = resolvedMime;
+            String clen = streamConn.getHeaderField("Content-Length");
+            String crange = streamConn.getHeaderField("Content-Range");
+            StringBuilder hdr = new StringBuilder();
+            hdr.append("HTTP/1.1 ").append(st).append(st == 206 ? " Partial Content" : " OK").append("\r\n")
+               .append("Content-Type: ").append(ctype).append("\r\n")
+               .append("Accept-Ranges: bytes\r\n")
+               .append("Access-Control-Allow-Origin: *\r\n");
+            if (clen != null) hdr.append("Content-Length: ").append(clen).append("\r\n");
+            if (crange != null) hdr.append("Content-Range: ").append(crange).append("\r\n");
+            hdr.append("Connection: close\r\n\r\n");
+            out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+            headersSent = true;
+            try (InputStream sis = st >= 400 ? streamConn.getErrorStream() : streamConn.getInputStream()) {
+                if (sis != null) {
+                    byte[] buf = new byte[32768];
+                    int r;
+                    while ((r = sis.read(buf)) != -1) {
+                        out.write(buf, 0, r);
+                    }
+                }
+            }
+            out.flush();
+        } catch (Exception ignored) {
+            if (!headersSent) send404(out);
+        } finally {
+            if (streamConn != null) streamConn.disconnect();
+        }
+    }
+
+    private String readStreamUtf8(InputStream is, int maxBytes) throws IOException {
+        if (is == null) return "";
+        try (InputStream in = is) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) break;
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private void sendJsonResponse(OutputStream out, int status, String json) {
+        try {
+            byte[] body = json.getBytes(StandardCharsets.UTF_8);
+            String statusText = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 404 ? "Not Found" : "Error";
+            String resp = "HTTP/1.1 " + status + " " + statusText + "\r\n" +
+                          "Content-Type: application/json; charset=utf-8\r\n" +
+                          "Access-Control-Allow-Origin: *\r\n" +
+                          "Content-Length: " + body.length + "\r\n" +
+                          "Connection: close\r\n\r\n";
+            out.write(resp.getBytes(StandardCharsets.UTF_8));
+            out.write(body);
+            out.flush();
+        } catch (Exception ignored) {}
+    }
+
+    public static void serveLocalAudio(Context context, String url, Map<String, String> headers, OutputStream out) {
         String idStr = getQueryParam(url, "id");
         if (idStr == null || idStr.isEmpty()) {
             idStr = getQueryParam(url, "trackId");
@@ -1546,7 +1962,7 @@ public class PartyServer {
         }
     }
 
-    private void handleLocalArt(String url, OutputStream out) {
+    public static void serveLocalArt(Context context, String url, OutputStream out) {
         String idStr = getQueryParam(url, "id");
         String albumIdStr = getQueryParam(url, "albumId");
 
@@ -1630,7 +2046,7 @@ public class PartyServer {
         }
     }
 
-    private void send404(OutputStream out) {
+    public static void send404(OutputStream out) {
         try {
             byte[] notFound = "Not Found".getBytes(StandardCharsets.UTF_8);
             String resp = "HTTP/1.1 404 Not Found\r\n" +
@@ -1644,7 +2060,7 @@ public class PartyServer {
         } catch (Exception ignored) {}
     }
 
-    private String getQueryParam(String url, String key) {
+    public static String getQueryParam(String url, String key) {
         int q = url.indexOf('?');
         if (q == -1 || q == url.length() - 1) return null;
         String queryString = url.substring(q + 1);
@@ -1666,11 +2082,17 @@ public class PartyServer {
     }
 
     public void discoverPartyHost(String code, DiscoveryCallback cb) {
-        if (threadPool == null || threadPool.isShutdown()) {
-            cb.onResult(false, null, null);
-            return;
+        final ExecutorService targetExec;
+        final boolean ownsExec;
+        if (threadPool != null && !threadPool.isShutdown()) {
+            targetExec = threadPool;
+            ownsExec = false;
+        } else {
+            targetExec = Executors.newSingleThreadExecutor();
+            ownsExec = true;
         }
-        threadPool.execute(() -> {
+        targetExec.execute(() -> {
+          try {
             // 1. Check local device room first
             Room localRoom = rooms.get(code);
             if (localRoom != null && localRoom.host != null && !localRoom.host.closed) {
@@ -1753,6 +2175,11 @@ public class PartyServer {
             }
 
             cb.onResult(false, null, null);
+          } finally {
+              if (ownsExec) {
+                  targetExec.shutdown();
+              }
+          }
         });
     }
 

@@ -59,10 +59,19 @@ export const AUDIO_QUALITY_SPECS: Record<AudioQuality, AudioQualitySpec> = {
 };
 
 export function getQualityPillLabel(quality: AudioQuality, formatBadge?: string): string {
+  if (formatBadge) {
+    if (/live/i.test(formatBadge)) return 'LIVE';
+    if (/flac|wav|alac|aiff/i.test(formatBadge)) {
+      return formatBadge.toUpperCase();
+    }
+    if (/opus|m4a|131k|128k/i.test(formatBadge)) {
+      return formatBadge.toUpperCase();
+    }
+  }
   if (quality === 'low') return 'LOW';
   if (quality === 'medium') return 'MED';
   if (quality === 'high') return 'HIGH';
-  if (formatBadge && /flac|wav|alac|aiff/i.test(formatBadge)) {
+  if (formatBadge && /(96k|160k)/i.test(formatBadge)) {
     return formatBadge.toUpperCase();
   }
   return 'LOSSLESS';
@@ -217,7 +226,7 @@ export interface AetheriaSettings {
   crossfade: number; // 0–12 seconds
   gapless: boolean;
   eqEnabled: boolean;
-  eqBands: number[]; // 10 values, -12 to +12 dB
+  eqBands: number[]; // 6 values, -12 to +12 dB
   eqPreset: EqPreset;
   partyName: string;
   visualizerMode: 'wave' | 'spectrum' | 'orb';

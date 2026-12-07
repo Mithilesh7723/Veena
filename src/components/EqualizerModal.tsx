@@ -255,7 +255,7 @@ function TactileRotaryDial({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        className="relative w-14 h-14 sm:w-18 sm:h-18 short-land:w-11 short-land:h-11 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none my-1 short-land:my-0.5"
+        className="relative w-14 h-14 sm:w-[72px] sm:h-[72px] short-land:w-11 short-land:h-11 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none my-1 short-land:my-0.5"
       >
         {/* Notch Arc SVG: Exact 270-degree sweep from bottom-left (21.72, 78.28) clockwise to bottom-right (78.28, 78.28) */}
         <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100">
@@ -336,15 +336,23 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
     setSpatialAudioState(engine.spatialAudio);
   }, []);
 
-  // Draw frequency response curve
+  // Draw frequency response curve (HiDPI DPR-scaled)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const width = canvas.width;
-    const height = canvas.height;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const width = canvas.clientWidth || 380;
+    const height = canvas.clientHeight || 80;
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
     // Grid lines
@@ -446,7 +454,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
     setActivePreset('flat');
     const flat = [0, 0, 0, 0, 0, 0];
     setGains(flat);
-    flat.forEach((g, i) => engine.setEqBand(i, g));
+    engine.applyEqPreset('flat', flat);
     setBassBoostState(0);
     engine.setBassBoost(0);
     setSpatialAudioState(0);
@@ -511,7 +519,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
               </span>
               <div
                 className={cn(
-                  'w-8 h-4.5 rounded-full transition-colors duration-200 relative p-0.5 flex items-center',
+                  'w-8 h-[18px] rounded-full transition-colors duration-200 relative p-0.5 flex items-center',
                   enabled ? 'bg-[#FA2D48] shadow-[0_0_10px_rgba(250,45,72,0.5)]' : 'bg-white/20'
                 )}
               >

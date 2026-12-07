@@ -293,7 +293,7 @@ export default function HomeExplore({
     return registerBackHandler(() => {
       setMenuTrack(null);
       return true;
-    });
+    }, 300);
   }, [menuTrack]);
 
   const fallbackHeroReleases = [

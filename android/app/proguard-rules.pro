@@ -1,21 +1,27 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve Capacitor plugin annotations and reflection entrypoints
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep all Capacitor plugins and methods invoked via bridge reflection
+-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
+-keep class * extends com.getcapacitor.Plugin {
+    <init>();
+    @com.getcapacitor.PluginMethod <methods>;
+    @com.getcapacitor.annotation.PermissionCallback <methods>;
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Veena app components, widgets, and JS bridge hooks cleanly
+-keep class com.veena.music.MainActivity { *; }
+-keep class com.veena.music.MediaNotificationPlugin { *; }
+-keep class com.veena.music.MediaPlaybackService { *; }
+-keep class com.veena.music.widget.** { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Preserve AndroidX Media / MediaSession parcelables and callbacks
+-keep class android.support.v4.media.** { *; }
+-dontwarn android.support.v4.media.**
+-keep class androidx.media.** { *; }
+-dontwarn androidx.media.**

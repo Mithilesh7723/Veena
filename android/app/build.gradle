@@ -1,5 +1,25 @@
 apply plugin: 'com.android.application'
 
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
+def resolveKeystoreFile = { String path ->
+    if (!path) return null
+    def rootCandidate = rootProject.file(path)
+    if (rootCandidate.exists()) return rootCandidate
+    def appCandidate = file(path)
+    return appCandidate.exists() ? appCandidate : rootCandidate
+}
+
+def releaseStorePath = keystoreProperties.getProperty("storeFile") ?: System.getenv("VEENA_STORE_FILE")
+def releaseStorePass = keystoreProperties.getProperty("storePassword") ?: System.getenv("VEENA_STORE_PASSWORD")
+def releaseKeyAlias = keystoreProperties.getProperty("keyAlias") ?: System.getenv("VEENA_KEY_ALIAS")
+def releaseKeyPass = keystoreProperties.getProperty("keyPassword") ?: System.getenv("VEENA_KEY_PASSWORD")
+def releaseKeystoreFile = resolveKeystoreFile(releaseStorePath)
+
 android {
     namespace "com.veena.music"
     compileSdk rootProject.ext.compileSdkVersion
@@ -8,7 +28,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
-        versionName "1.0"
+        versionName "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,10 +36,33 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (releaseKeystoreFile?.exists() && releaseStorePass && releaseKeyAlias && releaseKeyPass) {
+                storeFile releaseKeystoreFile
+                storePassword releaseStorePass
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPass
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
     buildTypes {
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (!(releaseKeystoreFile?.exists() && releaseStorePass && releaseKeyAlias && releaseKeyPass)) {
+                gradle.taskGraph.whenReady { graph ->
+                    if (graph.allTasks.any { it.name.toLowerCase().contains("release") }) {
+                        throw new GradleException("Missing release signing config. Add android/keystore.properties (see android/keystore.properties.example) or VEENA_* env vars.")
+                    }
+                }
+            } else {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 }

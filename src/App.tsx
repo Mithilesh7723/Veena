@@ -207,6 +207,33 @@ export default function App() {
     };
     window.addEventListener('veena:open_fullscreen', openFs);
 
+    const runWidgetAction = (act?: string | null) => {
+      if (!act) return;
+      if (!engine.currentTrack && engine.queue.length === 0) return;
+      delete (window as any).__veenaPendingWidgetAction;
+      if (act === 'play' || act === 'pause' || act === 'next' || act === 'prev') {
+        if (engine.onRemoteAction) {
+          engine.onRemoteAction(act);
+        } else if (act === 'play') {
+          engine.play();
+        } else if (act === 'pause') {
+          engine.pause();
+        } else if (act === 'next') {
+          engine.next();
+        } else if (act === 'prev') {
+          engine.prev();
+        }
+      }
+    };
+    const onWidgetAction = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail || (window as any).__veenaPendingWidgetAction;
+      runWidgetAction(detail);
+    };
+    if ((window as any).__veenaPendingWidgetAction) {
+      runWidgetAction((window as any).__veenaPendingWidgetAction);
+    }
+    window.addEventListener('veena:widget_action', onWidgetAction);
+
     let cleanedUp = false;
     let urlListenerSub: any = null;
     CapApp.addListener('appUrlOpen', (event) => {
@@ -250,6 +277,7 @@ export default function App() {
       cleanedUp = true;
       window.removeEventListener('veena_auto_standby_changed', onAutoStandByChanged);
       window.removeEventListener('veena:open_fullscreen', openFs);
+      window.removeEventListener('veena:widget_action', onWidgetAction);
       if (urlListenerSub && typeof urlListenerSub.remove === 'function') {
         urlListenerSub.remove();
       }
@@ -442,67 +470,82 @@ export default function App() {
   }, []);
 
   const dismissTopOverlay = useCallback(() => {
-    // 1. Check inner modal sub-dialogs first (priority >= 50: WidgetSheet, Help, Privacy, Party setup step)
-    if (handleBackGesture(50, Infinity)) return true;
+    // Match exact visual z-index stacking order (highest layer closes first)
+    // 1. Track action menus & nested top dialogs (priority >= 251, z-[300])
+    if (handleBackGesture(251, Infinity)) return true;
 
     const s = stateRef.current;
-    if (s.showProfile) { setShowProfile(false); return true; }
+    // 2. z-[250] overlays & PlaylistView dialogs
     if (s.showSleepTimer) { setShowSleepTimer(false); return true; }
     if (s.showAddToPlaylist) { setShowAddToPlaylist(false); return true; }
     if (s.showEqualizer) { setShowEqualizer(false); return true; }
-    if (s.showParty) { setShowParty(false); return true; }
+    if (handleBackGesture(210, 250)) return true;
+
+    // 3. z-[220] Queue drawer
     if (s.showQueue) { setShowQueue(false); return true; }
+
+    // 4. Inner dialogs inside Profile/Party (priority 50..209: Privacy, Help, WidgetSheet, Party QR)
+    if (handleBackGesture(50, 209)) return true;
+
+    // 5. z-[200] primary modals
+    if (s.showProfile) { setShowProfile(false); return true; }
+    if (s.showParty) { setShowParty(false); return true; }
     if (s.showQuality) { setShowQuality(false); return true; }
+
+    // 6. z-[150] StandBy dock & z-[100] Fullscreen player
     if (s.isStandByActive) {
       exitStandByMode(s.manualStandBy);
       return true;
     }
     if (s.fullscreen) { setFullscreen(false); return true; }
 
-    // 2. Check tab-level overlays/sub-sheets (CollectionDetailModal, LocalMusicView, etc.)
+    // 7. Tab-level sub-views (LocalMusicView, Playlist detail, etc.)
     if (handleBackGesture(-Infinity, 49)) return true;
 
     if (s.activeTab !== 'home') { setActiveTab('home'); return true; }
     return false;
   }, [exitStandByMode]);
 
-  // Push a single history marker when overlay stack goes 0 -> active, and keep popstate in sync
+  // Maintain 1:1 browser history stack entries across stacked overlays so Back closes one layer at a time
   const [subOverlayCount, setSubOverlayCount] = useState(0);
   useEffect(() => subscribeBackHandlerCount(setSubOverlayCount), []);
 
   const overlayPushCountRef = useRef(0);
   const handlingPopStateRef = useRef(false);
-  const ignoringProgrammaticPopStateRef = useRef(false);
+  const ignoringProgrammaticPopCountRef = useRef(0);
   const ignorePopTimerRef = useRef<number | null>(null);
   const popStateResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const hasOverlay =
-      showSleepTimer ||
-      showAddToPlaylist ||
-      showEqualizer ||
-      showParty ||
-      showProfile ||
-      showQueue ||
-      showQuality ||
-      fullscreen ||
-      isStandByActive ||
-      subOverlayCount > 0;
-    if (hasOverlay && overlayPushCountRef.current === 0) {
-      overlayPushCountRef.current = 1;
-      window.history.pushState({ overlay: true }, '');
-    } else if (!hasOverlay && overlayPushCountRef.current > 0) {
-      overlayPushCountRef.current = 0;
+    const activeOverlayCount =
+      (showSleepTimer ? 1 : 0) +
+      (showAddToPlaylist ? 1 : 0) +
+      (showEqualizer ? 1 : 0) +
+      (showParty ? 1 : 0) +
+      (showProfile ? 1 : 0) +
+      (showQueue ? 1 : 0) +
+      (showQuality ? 1 : 0) +
+      (fullscreen ? 1 : 0) +
+      (isStandByActive ? 1 : 0) +
+      subOverlayCount;
+
+    if (activeOverlayCount > overlayPushCountRef.current) {
+      const toPush = activeOverlayCount - overlayPushCountRef.current;
+      for (let i = 0; i < toPush; i++) {
+        overlayPushCountRef.current += 1;
+        window.history.pushState({ overlay: true, depth: overlayPushCountRef.current }, '');
+      }
+    } else if (activeOverlayCount < overlayPushCountRef.current) {
+      const toPop = overlayPushCountRef.current - activeOverlayCount;
+      overlayPushCountRef.current = activeOverlayCount;
       if (!handlingPopStateRef.current && window.history.state?.overlay) {
-        // Guard against the asynchronous popstate fired by our own window.history.back()
-        // so closing an overlay from Search/Browse/Library never triggers a 2nd back -> Home.
-        ignoringProgrammaticPopStateRef.current = true;
+        ignoringProgrammaticPopCountRef.current += toPop;
         if (ignorePopTimerRef.current !== null) clearTimeout(ignorePopTimerRef.current);
         ignorePopTimerRef.current = window.setTimeout(() => {
-          ignoringProgrammaticPopStateRef.current = false;
+          ignoringProgrammaticPopCountRef.current = 0;
           ignorePopTimerRef.current = null;
-        }, 400);
-        window.history.back();
+        }, 450);
+        window.history.go(-toPop);
       }
     }
   }, [showSleepTimer, showAddToPlaylist, showEqualizer, showParty, showProfile, showQueue, showQuality, fullscreen, isStandByActive, subOverlayCount]);
@@ -529,15 +572,16 @@ export default function App() {
     } catch (_) {}
 
     const onPopState = () => {
-      if (ignoringProgrammaticPopStateRef.current) {
-        ignoringProgrammaticPopStateRef.current = false;
-        if (ignorePopTimerRef.current !== null) {
+      if (ignoringProgrammaticPopCountRef.current > 0) {
+        ignoringProgrammaticPopCountRef.current = Math.max(0, ignoringProgrammaticPopCountRef.current - 1);
+        if (ignoringProgrammaticPopCountRef.current === 0 && ignorePopTimerRef.current !== null) {
           clearTimeout(ignorePopTimerRef.current);
           ignorePopTimerRef.current = null;
         }
         return;
       }
       handlingPopStateRef.current = true;
+      overlayPushCountRef.current = Math.max(0, overlayPushCountRef.current - 1);
       dismissTopOverlay();
       if (popStateResetTimerRef.current !== null) clearTimeout(popStateResetTimerRef.current);
       popStateResetTimerRef.current = window.setTimeout(() => {
@@ -749,6 +793,15 @@ export default function App() {
             engine.queueIndex = 0;
             updateState({ queue: built, queueIndex: 0 });
             await engine.loadTrack(built[0], false);
+            if (!initCancelled && !engine.isPartyGuest && !partyCodeRef.current) {
+              const pendingWidgetAct = (window as any).__veenaPendingWidgetAction;
+              if (pendingWidgetAct) {
+                delete (window as any).__veenaPendingWidgetAction;
+                if (pendingWidgetAct === 'play') engine.play();
+                else if (pendingWidgetAct === 'next') engine.next();
+                else if (pendingWidgetAct === 'prev') engine.prev();
+              }
+            }
           }
         }
       } catch {}
@@ -765,9 +818,12 @@ export default function App() {
           if (engine.currentTrack) {
             const roomPos = engine.getRoomAirPosition();
             if (partyClient.peers.length > 0) {
-              const scheduledAt = partyClient.serverNow() + 180;
-              partyClient.broadcastPlay(engine.currentTrack, roomPos + 0.18, scheduledAt);
+              const scheduledAt = partyClient.serverNow() + 550;
+              const roomStartPos = roomPos + 0.55;
+              partyClient.broadcastPlay(engine.currentTrack, roomStartPos, scheduledAt);
+              partyClient.startEngineDriftCorrection(engine, scheduledAt, roomStartPos);
             } else {
+              const nowSrv = partyClient.serverNow();
               partyClient.syncHostState(
                 engine.currentTrack,
                 engine.queue,
@@ -775,6 +831,7 @@ export default function App() {
                 true,
                 roomPos
               );
+              partyClient.startEngineDriftCorrection(engine, nowSrv, roomPos);
             }
             partyClient.attachHostOffsetListener(engine);
             partyClient.startHostBeacon(() => ({
@@ -785,6 +842,7 @@ export default function App() {
             }));
           }
         } else {
+          partyClient.stopDriftCorrection();
           partyClient.broadcastPause(engine.getRoomAirPosition());
         }
       }
@@ -827,6 +885,7 @@ export default function App() {
         }
         if (partyClient.peers.length > 0) {
           // Pause cleanly until two-phase pre-buffered barrier aligns Host + all Guests
+          partyClient.stopDriftCorrection();
           partyClient.suppressPlayBroadcast++;
           engine.pauseForBarrier();
           partyClient.prepareTrack(track, 0, engine.queueIndex);
@@ -838,6 +897,9 @@ export default function App() {
             engine.isPlaying,
             engine.getRoomAirPosition()
           );
+          if (engine.isPlaying) {
+            partyClient.startEngineDriftCorrection(engine, partyClient.serverNow(), engine.getRoomAirPosition());
+          }
           partyClient.attachHostOffsetListener(engine);
         }
       }
@@ -1024,9 +1086,12 @@ export default function App() {
           partyClient.suppressTrackBroadcast += 1;
         }
         partyClient.suppressPlayBroadcast += 1;
+        const seq = ++partyEventSeqRef.current;
         engine.prepareTrackForSync(target.track, target.position).then(async () => {
+          if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
           const updated = partyClient.getLiveSnapshotTarget() || target;
           await engine.syncPlay(updated.scheduledAt, updated.position, () => partyClient.serverNow());
+          if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
           partyClient.startEngineDriftCorrection(engine, updated.scheduledAt, updated.position);
           showPartyToast('Auto-synced live with Host', 'info');
         });
@@ -1069,6 +1134,9 @@ export default function App() {
     if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy) && engine.currentTrack) {
       const airPos = engine.getRoomAirPosition();
       partyClient.broadcastSeek(airPos);
+      if (engine.isPlaying) {
+        partyClient.startEngineDriftCorrection(engine, partyClient.serverNow(), airPos);
+      }
     }
   }, [playerState.currentTrack?.duration, showPartyToast]);
 
@@ -1332,7 +1400,7 @@ export default function App() {
       }
 
       if (role === 'host') {
-        partyClient.attachHostOffsetListener(engine);
+        const roomPos = engine.getRoomAirPosition();
         if (engine.queue.length > 0) {
           partyClient.syncQueue(engine.queue, engine.queueIndex);
         }
@@ -1341,8 +1409,12 @@ export default function App() {
           engine.queue,
           engine.queueIndex,
           engine.isPlaying,
-          engine.getRoomAirPosition()
+          roomPos
         );
+        if (engine.isPlaying) {
+          partyClient.startEngineDriftCorrection(engine, partyClient.serverNow(), roomPos);
+        }
+        partyClient.attachHostOffsetListener(engine);
         partyClient.startHostBeacon(() => ({
           track: engine.currentTrack,
           queueIndex: engine.queueIndex,
@@ -1366,6 +1438,9 @@ export default function App() {
       if (event.room?.playback?.isPlaying === true && event.room?.currentTrack) {
         const pb = event.room.playback;
         const tr = event.room.currentTrack;
+        if (engine.isPreparingTrack(tr.id)) {
+          return;
+        }
         const anchorTime = pb.anchorServerTime || partyClient.serverNow();
         const anchorPos = pb.position || 0;
         const expectedNow = anchorPos + Math.max(0, (partyClient.serverNow() - anchorTime) / 1000);
@@ -1376,14 +1451,18 @@ export default function App() {
         partyClient.suppressTrackBroadcast += 1;
         partyClient.suppressPlayBroadcast += 1;
         const seq = ++partyEventSeqRef.current;
-        engine.prepareTrackForSync(tr, anchorPos).then(async () => {
+        engine.prepareTrackForSync(tr, expectedNow).then(async () => {
           if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+          const latest = partyClient.getLiveSnapshotTarget();
           const liveNow = partyClient.serverNow();
-          const livePos = anchorPos + Math.max(0, (liveNow - anchorTime) / 1000);
-          const sched = liveNow + 140;
-          await engine.syncPlay(sched, livePos + 0.14, () => partyClient.serverNow());
+          const validLatest = latest && latest.track?.id === tr.id && latest.isPlaying ? latest : null;
+          const sched = validLatest ? validLatest.scheduledAt : liveNow + 140;
+          const playPos = validLatest
+            ? validLatest.position
+            : anchorPos + Math.max(0, (sched - anchorTime) / 1000);
+          await engine.syncPlay(sched, playPos, () => partyClient.serverNow());
           if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
-          partyClient.startEngineDriftCorrection(engine, sched, livePos + 0.14);
+          partyClient.startEngineDriftCorrection(engine, sched, playPos);
         });
       } else {
         partyClient.suppressTrackBroadcast += 1;
@@ -1424,32 +1503,31 @@ export default function App() {
     } else if (event.type === 'host_phase_beacon') {
       if (role === 'guest' && !(guestPersonalPauseRef.current && !partyClient.djDemocracy)) {
         const tr = event.track;
-        if (tr && event.isPlaying && engine.currentTrack?.id !== tr.id) {
-          const sched = partyClient.serverNow() + 140;
-          const elapsed = Math.max(0, (sched - event.anchorServerTime) / 1000);
-          const targetPos = event.position + elapsed;
-          partyClient.suppressTrackBroadcast += 1;
+        if (tr && event.isPlaying && (engine.currentTrack?.id !== tr.id || !engine.isPlaying)) {
+          // Do not abort or restart an active prepareTrackForSync for the same track
+          if (engine.isPreparingTrack(tr.id)) {
+            return;
+          }
+          const initialPos = event.position + Math.max(0, (partyClient.serverNow() - event.anchorServerTime) / 1000);
+          if (engine.currentTrack?.id !== tr.id) {
+            partyClient.suppressTrackBroadcast += 1;
+          }
           partyClient.suppressPlayBroadcast += 1;
           const seq = ++partyEventSeqRef.current;
-          engine.prepareTrackForSync(tr, targetPos).then(async () => {
+          engine.prepareTrackForSync(tr, initialPos).then(async () => {
             if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+            // Re-sample latest room clock AFTER network load completes so stream buffering never introduces fixed lag
+            const latest = partyClient.getLiveSnapshotTarget();
+            const validLatest = latest && latest.track?.id === tr.id && latest.isPlaying ? latest : null;
+            const sched = validLatest ? validLatest.scheduledAt : partyClient.serverNow() + 120;
+            const targetPos = validLatest
+              ? validLatest.position
+              : event.position + Math.max(0, (sched - event.anchorServerTime) / 1000);
             await engine.syncPlay(sched, targetPos, () => partyClient.serverNow());
             if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
             partyClient.startEngineDriftCorrection(engine, sched, targetPos);
           });
-        } else if (tr && event.isPlaying && !engine.isPlaying) {
-          const sched = partyClient.serverNow() + 120;
-          const elapsed = Math.max(0, (sched - event.anchorServerTime) / 1000);
-          const targetPos = event.position + elapsed;
-          partyClient.suppressPlayBroadcast += 1;
-          const seq = ++partyEventSeqRef.current;
-          engine.prepareTrackForSync(tr, targetPos).then(async () => {
-            if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
-            await engine.syncPlay(sched, targetPos, () => partyClient.serverNow());
-            if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
-            partyClient.startEngineDriftCorrection(engine, sched, targetPos);
-          });
-        } else if (!event.isPlaying && engine.isPlaying) {
+        } else if (!event.isPlaying && engine.isPlaying && !engine.isPreparingTrack()) {
           partyClient.suppressPlayBroadcast += 1;
           partyClient.stopDriftCorrection();
           engine.pause();
@@ -1473,7 +1551,7 @@ export default function App() {
       engine.prepareTrackForSync(event.track, event.position || 0).then(() => {
         if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
         const rtt = Math.max(0, partyClient.lagMs);
-        const minLeadMs = Math.max(140, Math.round(1.5 * rtt));
+        const minLeadMs = Math.max(550, Math.round(1.5 * rtt) + 45);
         partyClient.sendReadyAck(event.barrierId, minLeadMs);
       });
     } else if (event.type === 'peer_joined' && event.peer) {
@@ -1497,7 +1575,7 @@ export default function App() {
       if (role === 'guest' && guestPersonalPauseRef.current && !partyClient.djDemocracy) {
         return;
       }
-      const scheduledAt = event.scheduledAt || (partyClient.serverNow() + 250);
+      const scheduledAt = event.scheduledAt || (partyClient.serverNow() + 550);
       const position = event.position || 0;
       if (event.queueIndex !== undefined) {
         engine.queueIndex = event.queueIndex;
@@ -1509,9 +1587,8 @@ export default function App() {
       const seq = ++partyEventSeqRef.current;
       const startTracking = () => {
         if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
-        if (role === 'guest') {
-          partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
-        } else {
+        partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
+        if (role === 'host') {
           partyClient.attachHostOffsetListener(engine);
         }
       };
@@ -1527,6 +1604,7 @@ export default function App() {
         setIsPartyHost(false);
         setPartyPeers([]);
         engine.isPartyGuest = false;
+        engine.setPartySyncMode(false);
         setPartyConnectionState('idle');
       } else if (event.code === 'DJ_DEMOCRACY_DISABLED') {
         showPartyToast(event.message || 'Only host can control playback', 'warning');
@@ -1547,39 +1625,37 @@ export default function App() {
       }
       const targetTrack = event.track || engine.currentTrack;
       if ((event.type === 'play_scheduled' || event.type === 'broadcast_play') && targetTrack) {
-        const scheduledAt = event.scheduledAt || (partyClient.serverNow() + 250);
+        const scheduledAt = event.scheduledAt || (partyClient.serverNow() + 550);
         const position = event.position !== undefined ? event.position : 0;
         if (engine.currentTrack?.id !== targetTrack.id) {
           partyClient.suppressTrackBroadcast += 1;
         }
         partyClient.suppressPlayBroadcast += 1;
+        const seq = ++partyEventSeqRef.current;
         const startTracking = () => {
-          if (role === 'guest') {
-            partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
-          } else {
+          if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
+          partyClient.startEngineDriftCorrection(engine, scheduledAt, position);
+          if (role === 'host') {
             partyClient.attachHostOffsetListener(engine);
           }
         };
         engine.prepareTrackForSync(targetTrack, position).then(() => {
+          if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
           engine.syncPlay(scheduledAt, position, () => partyClient.serverNow()).then(startTracking);
         });
       } else if (event.type === 'pause' || event.type === 'broadcast_pause') {
         partyClient.suppressPlayBroadcast += 1;
-        if (role === 'guest') {
-          partyClient.stopDriftCorrection();
-        }
+        partyClient.stopDriftCorrection();
         engine.pause();
         if (typeof event.position === 'number') {
-          engine.seekToTime(Math.max(0, vLock.applyCompensation(event.position)));
+          engine.seekToTime(Math.max(0, event.position + engine.getEffectiveAudioTargetOffsetSeconds()));
         }
       } else if ((event.type === 'seek' || event.type === 'broadcast_seek') && event.position !== undefined) {
         partyClient.suppressPlayBroadcast += 1;
         const anchorTime = event.scheduledAt || partyClient.serverNow();
-        if (role === 'guest') {
-          partyClient.stopDriftCorrection();
-        }
-        engine.seekToTime(Math.max(0, vLock.applyCompensation(event.position)));
-        if (role === 'guest' && engine.isPlaying) {
+        partyClient.stopDriftCorrection();
+        engine.seekToTime(Math.max(0, event.position + engine.getEffectiveAudioTargetOffsetSeconds()));
+        if (engine.isPlaying) {
           partyClient.startEngineDriftCorrection(engine, anchorTime, event.position);
         }
       } else if ((event.type === 'queue_update' || event.type === 'broadcast_queue') && event.track) {
@@ -1604,6 +1680,7 @@ export default function App() {
     setIsPartyHost(true);
     setPartyConnectionState('connecting');
     engine.isPartyGuest = false;
+    engine.setPartySyncMode(true);
 
     try {
       await mediaNotificationService.startPartyServer();
@@ -1621,6 +1698,7 @@ export default function App() {
     setIsPartyHost(false);
     setPartyConnectionState('connecting');
     engine.isPartyGuest = true;
+    engine.setPartySyncMode(true);
     guestPersonalPauseRef.current = false;
     // Pause any local guest playback so guest syncs strictly to host playback state
     partyClient.suppressPlayBroadcast += 1;
@@ -1659,10 +1737,7 @@ export default function App() {
     return () => window.removeEventListener('veena:join_party_url', onDeepLinkJoin);
   }, [handleJoinRoom]);
 
-  // Auto-start embedded LAN party server on launch
-  useEffect(() => {
-    mediaNotificationService.startPartyServer().catch(() => {});
-  }, []);
+  // PartyServer (0.0.0.0:8765) is started on demand in handleStartHost(); local loopback media uses LocalMediaServer.
 
 
   const handleNavigateTab = useCallback((tab: string) => {
@@ -2117,6 +2192,7 @@ export default function App() {
             setPartyCode('');
             setIsPartyHost(false);
             engine.isPartyGuest = false;
+            engine.setPartySyncMode(false);
             setPartyPeers([]);
             setPartyConnectionState('idle');
             if (wasGuest) {

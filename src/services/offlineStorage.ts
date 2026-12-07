@@ -269,23 +269,56 @@ export async function getOfflineTrack(trackId: string): Promise<Track | undefine
 
 const MAX_OFFLINE_BLOB_URLS = 40;
 const offlineBlobUrlCache = new Map<string, string>();
+const pendingRevokeBlobUrls = new Set<string>();
+let activeBlobUrlsProvider: (() => string[]) | null = null;
 let knownOfflineCount: number | null = null;
 let knownOfflineIds: Set<string> | null = null;
+
+export function registerActiveBlobUrlsProvider(provider: () => string[]): void {
+  activeBlobUrlsProvider = provider;
+}
+
+function isBlobUrlActive(url: string): boolean {
+  if (!url || !activeBlobUrlsProvider) return false;
+  try {
+    return activeBlobUrlsProvider().includes(url);
+  } catch {
+    return false;
+  }
+}
+
+export function releaseUnusedBlobUrl(url?: string): void {
+  if (!url || !url.startsWith('blob:')) return;
+  if (!pendingRevokeBlobUrls.has(url)) return;
+  if (isBlobUrlActive(url)) return;
+  pendingRevokeBlobUrls.delete(url);
+  try { URL.revokeObjectURL(url); } catch {}
+}
+
+function safeRevokeOrDefer(url?: string, activeAudioSrc?: string): void {
+  if (!url || !url.startsWith('blob:')) return;
+  if ((activeAudioSrc && activeAudioSrc === url) || isBlobUrlActive(url)) {
+    pendingRevokeBlobUrls.add(url);
+    return;
+  }
+  pendingRevokeBlobUrls.delete(url);
+  try { URL.revokeObjectURL(url); } catch {}
+}
 
 function setOfflineBlobCache(trackId: string, objectUrl: string): void {
   const prev = offlineBlobUrlCache.get(trackId);
   if (prev && prev !== objectUrl) {
-    setTimeout(() => { try { URL.revokeObjectURL(prev); } catch {} }, 4000);
+    safeRevokeOrDefer(prev);
   }
+  pendingRevokeBlobUrls.delete(objectUrl);
   offlineBlobUrlCache.delete(trackId);
   offlineBlobUrlCache.set(trackId, objectUrl);
-  while (offlineBlobUrlCache.size > MAX_OFFLINE_BLOB_URLS) {
-    const oldestKey = offlineBlobUrlCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldestUrl = offlineBlobUrlCache.get(oldestKey);
-    offlineBlobUrlCache.delete(oldestKey);
-    if (oldestUrl) {
-      setTimeout(() => { try { URL.revokeObjectURL(oldestUrl); } catch {} }, 4000);
+  if (offlineBlobUrlCache.size > MAX_OFFLINE_BLOB_URLS) {
+    for (const [oldestKey, oldestUrl] of Array.from(offlineBlobUrlCache.entries())) {
+      if (offlineBlobUrlCache.size <= MAX_OFFLINE_BLOB_URLS) break;
+      if (isBlobUrlActive(oldestUrl)) continue;
+      offlineBlobUrlCache.delete(oldestKey);
+      safeRevokeOrDefer(oldestUrl);
     }
   }
 }
@@ -345,11 +378,7 @@ export function evictOfflineBlobUrl(trackId: string, activeAudioSrc?: string): v
   const cached = offlineBlobUrlCache.get(trackId);
   if (!cached) return;
   offlineBlobUrlCache.delete(trackId);
-  if (activeAudioSrc && activeAudioSrc === cached) {
-    setTimeout(() => { try { URL.revokeObjectURL(cached); } catch {} }, 4000);
-  } else {
-    try { URL.revokeObjectURL(cached); } catch {}
-  }
+  safeRevokeOrDefer(cached, activeAudioSrc);
 }
 
 export async function deleteOfflineTrack(trackId: string, activeAudioSrc?: string): Promise<void> {
