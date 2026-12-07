@@ -1,42 +1,43 @@
-# VEENA Privacy Policy & Terms
+# Privacy Policy & Terms
 
 **Publisher:** Horizon Flare India  
-**Updated:** December 7, 2026  
+**Effective Date:** December 7, 2026  
 **Contact:** `support@horizonflare.in`
 
 ---
 
-## What stays on your phone
+## Privacy Summary
 
-VEENA has no user accounts, no login wall, no ad SDKs, and no analytics trackers.
+VEENA does not require an account, display advertising, collect analytics, or sell user data.
 
-Listening history, favorites, custom playlists, offline cached tracks, and Flare Acoustic Engine EQ settings are stored locally inside the app sandbox (`IndexedDB` / `localStorage`) and deleted if you clear app storage or uninstall. Manual JSON backups exported from Profile stay wherever you choose to save them.
+Listening history, favorites, playlists, saved offline tracks, and equalizer preferences are stored strictly on your device inside the operating system's app sandbox. Uninstalling VEENA or clearing app data permanently removes that data. Manual backups exported from Profile remain under your sole control.
+
+All sound processing runs locally on your device. VEENA never records or transmits microphone audio.
 
 ---
 
-## Android permissions and why they exist
+## Permissions
 
-| Permission | Reason |
+| Permission | Purpose |
 | :--- | :--- |
-| `CAMERA` | Used only when you open the Party Mode QR scanner to join a room. Frames are read locally and discarded. |
-| `READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE` | Scans audio files stored on your phone for **On This Device**. |
-| `INTERNET`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Streams remote audio/lyrics and runs LAN Party Mode (`0.0.0.0:8765`) when you host or join a room. Personal local audio always stays on `127.0.0.1:8767`. |
-| `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `POST_NOTIFICATIONS` | Keeps audio playing in the background with lockscreen controls and homescreen widget updates. |
-| `MODIFY_AUDIO_SETTINGS`, `WAKE_LOCK`, `VIBRATE` | Connects to native Android hardware audio effects, avoids clock stalls during Party Sync, and triggers battery-aware haptics. |
-
-All Flare Acoustic Engine DSP (EQ, Bass Boost +, Spatial width, limiter, and `DelayNode` latency trim) runs locally on-device. VEENA never opens the microphone.
+| **Camera** | Scans Veena Sync room QR codes when you open the scanner. Images never leave your device. |
+| **Audio / Media Storage** | Reads local audio files on your phone for playback in **On This Device**. |
+| **Network & Wi-Fi** | Streams online audio and connects devices in local **Veena Sync** sessions. |
+| **Media Playback & Notifications** | Keeps music playing in the background with lockscreen controls and homescreen widgets. |
+| **Audio Output & Haptics** | Applies hardware equalizer effects, maintains sync stability, and powers optional tactile feedback. |
 
 ---
 
-## Third-party audio & copyright notice
+## Content Disclaimer
 
-VEENA does not host, upload, store, or claim ownership over any music, albums, lyrics, or artwork accessed from external services. All tracks and artwork belong to their respective artists, labels, and copyright owners.
+VEENA does not host, upload, store, modify, or claim ownership over any music, albums, lyrics, or artwork accessed through external sources. All media belongs exclusively to its respective artists, labels, and copyright owners.
 
-VEENA acts solely as a client playback interface for personal, non-commercial listening. End users are solely responsible for complying with local copyright laws and third-party terms when playing external streams.
+VEENA acts solely as a personal, non-commercial client player. Users are responsible for ensuring their playback of external content complies with applicable laws.
 
 ---
 
-## Ownership & contact
+## Legal
 
-VEENA and Flare Acoustic Engine™ are proprietary software owned by **Horizon Flare India** (Copyright © 2026, governed by the laws of India).  
-Legal or takedown inquiries: **`support@horizonflare.in`**.
+**VEENA** and **Flare Acoustic Engine™** are proprietary software owned by **Horizon Flare India**.  
+Copyright © 2026 Horizon Flare India. All Rights Reserved.  
+Governed by the laws of India · **`support@horizonflare.in`**.
