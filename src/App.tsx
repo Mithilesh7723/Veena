@@ -807,13 +807,10 @@ export default function App() {
       } catch {}
     });
 
-    engine.onPlayStateChange = (playing) => {
+    engine.onPlayStateChange = (playing, origin = 'local') => {
       updateState({ isPlaying: playing });
       mediaNotificationService.syncPlayState(playing, engine.currentTime);
-      if (partyCodeRef.current && isPartyHostRef.current) {
-        if (partyClient.consumePlayBroadcastSuppression()) {
-          return;
-        }
+      if (partyCodeRef.current && isPartyHostRef.current && origin === 'local') {
         if (playing) {
           if (engine.currentTrack) {
             const roomPos = engine.getRoomAirPosition();
@@ -862,7 +859,7 @@ export default function App() {
         partyClient.syncQueue(queue, queueIndex);
       }
     };
-    engine.onTrackChange = (track) => {
+    engine.onTrackChange = (track, origin = 'local') => {
       publishPlaybackProgress(0);
       updateState({ currentTrack: track, queue: [...engine.queue], queueIndex: engine.queueIndex });
       mediaNotificationService.notifyTrackChange(track, engine.isPlaying, engine.currentTime, track.duration);
@@ -879,14 +876,10 @@ export default function App() {
             setLyrics([]);
           }
         });
-      if (partyCodeRef.current && isPartyHostRef.current) {
-        if (partyClient.consumeTrackBroadcastSuppression()) {
-          return;
-        }
+      if (partyCodeRef.current && isPartyHostRef.current && origin === 'local') {
         if (partyClient.peers.length > 0) {
           // Pause cleanly until two-phase pre-buffered barrier aligns Host + all Guests
           partyClient.stopDriftCorrection();
-          partyClient.suppressPlayBroadcast++;
           engine.pauseForBarrier();
           partyClient.prepareTrack(track, 0, engine.queueIndex);
         } else {
@@ -999,7 +992,13 @@ export default function App() {
         const nextIdx = engine.queue.length > 0 ? (engine.queueIndex + 1) % engine.queue.length : 0;
         const nextTrack = engine.queue[nextIdx];
         if (nextTrack) {
-          partyClient.prepareTrack(nextTrack, 0, nextIdx);
+          engine.queueIndex = nextIdx;
+          updateState({ queueIndex: nextIdx });
+          if (!isPartyHostRef.current || partyClient.peers.length > 0) {
+            partyClient.prepareTrack(nextTrack, 0, nextIdx);
+          } else {
+            engine.loadTrack(nextTrack, true);
+          }
         } else {
           partyClient.requestNext();
         }
@@ -1037,12 +1036,22 @@ export default function App() {
     if (partyCodeRef.current) {
       if (isPartyHostRef.current || partyClient.djDemocracy) {
         if (engine.currentTime > 3 && engine.currentTrack) {
-          partyClient.prepareTrack(engine.currentTrack, 0, engine.queueIndex);
+          if (!isPartyHostRef.current || partyClient.peers.length > 0) {
+            partyClient.prepareTrack(engine.currentTrack, 0, engine.queueIndex);
+          } else {
+            engine.seekToTime(0);
+          }
         } else {
           const prevIdx = Math.max(0, engine.queueIndex - 1);
           const prevTrack = engine.queue[prevIdx];
           if (prevTrack) {
-            partyClient.prepareTrack(prevTrack, 0, prevIdx);
+            engine.queueIndex = prevIdx;
+            updateState({ queueIndex: prevIdx });
+            if (!isPartyHostRef.current || partyClient.peers.length > 0) {
+              partyClient.prepareTrack(prevTrack, 0, prevIdx);
+            } else {
+              engine.loadTrack(prevTrack, true);
+            }
           } else {
             partyClient.requestPrev();
           }
@@ -1053,39 +1062,30 @@ export default function App() {
       return;
     }
     engine.prev();
-  }, [showPartyToast]);
+  }, [showPartyToast, updateState]);
 
   const handlePlay = useCallback(() => {
     if (partyCodeRef.current && !isPartyHostRef.current) {
+      guestPersonalPauseRef.current = false;
       if (partyClient.djDemocracy) {
-        guestPersonalPauseRef.current = false;
         if (engine.currentTrack) {
           partyClient.prepareTrack(engine.currentTrack, engine.getRoomAirPosition(), engine.queueIndex);
         } else {
-          engine.play();
+          engine.play('remote');
         }
         return;
       }
 
       // Personal Guest Resume -> Immediately auto-resync to Host's live song & exact beat
-      guestPersonalPauseRef.current = false;
       partyClient.requestSyncState();
       const target = partyClient.getLiveSnapshotTarget();
       if (target?.track) {
         if (!target.isPlaying) {
-          if (engine.currentTrack?.id !== target.track.id) {
-            partyClient.suppressTrackBroadcast += 1;
-          }
-          partyClient.suppressPlayBroadcast += 1;
           engine.prepareTrackForSync(target.track, target.position).then(() => {
             showPartyToast('Host is paused — synced to Host', 'info');
           });
           return;
         }
-        if (engine.currentTrack?.id !== target.track.id) {
-          partyClient.suppressTrackBroadcast += 1;
-        }
-        partyClient.suppressPlayBroadcast += 1;
         const seq = ++partyEventSeqRef.current;
         engine.prepareTrackForSync(target.track, target.position).then(async () => {
           if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
@@ -1097,29 +1097,29 @@ export default function App() {
         });
         return;
       }
-      engine.play();
+      engine.play('remote');
       return;
     }
-    engine.play();
+    engine.play('local');
   }, [showPartyToast]);
 
   const handlePause = useCallback(() => {
     if (partyCodeRef.current && !isPartyHostRef.current) {
       if (partyClient.djDemocracy) {
+        guestPersonalPauseRef.current = false;
         partyClient.broadcastPause(engine.getRoomAirPosition());
-        partyClient.suppressPlayBroadcast++;
-        engine.pause();
+        engine.pause('remote');
         partyClient.stopDriftCorrection();
       } else {
         // Personal Guest Pause: pause ONLY this device without disrupting the room
         guestPersonalPauseRef.current = true;
-        engine.pause();
+        engine.pause('remote');
         partyClient.stopDriftCorrection();
         showPartyToast('Paused locally • Tap Play to resync', 'info');
       }
       return;
     }
-    engine.pause();
+    engine.pause('local');
   }, [showPartyToast]);
 
   const handleSeek = useCallback((ratio: number) => {
@@ -1178,7 +1178,7 @@ export default function App() {
     if (partyCodeRef.current && !isPartyHostRef.current) {
       if (partyClient.djDemocracy) {
         partyClient.syncQueue(tracks, 0);
-        partyClient.broadcastPlay(tracks[0], 0);
+        partyClient.prepareTrack(tracks[0], 0, 0);
       } else {
         showPartyToast('Host locked controls', 'warning');
       }
@@ -1199,11 +1199,36 @@ export default function App() {
       const chosen = await buildTrack(result, playerState.quality);
       if (seq !== searchSelectSeq.current) return;
 
-      // In Party Mode as Guest (DJ Democracy OFF), tapping a searched song adds it straight to Host's queue
-      if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-        partyClient.requestAddQueue(chosen);
-        updateState({ isBuffering: false });
-        showPartyToast(`Queued "${chosen.title}" on Host`, 'info');
+      // In Party Mode as Guest: queue on Host if locked, or broadcast barrier play if DJ Democracy is ON
+      if (partyCodeRef.current && !isPartyHostRef.current) {
+        if (!partyClient.djDemocracy) {
+          partyClient.requestAddQueue(chosen);
+          updateState({ isBuffering: false });
+          showPartyToast(`Queued "${chosen.title}" on Host`, 'info');
+          return;
+        }
+        let nextQueue: Track[];
+        let nextIdx: number;
+        if (mode === 'smart_insert' && engine.queue.length > 0) {
+          const filtered = engine.queue.filter((t) => t.id !== chosen.id);
+          const curId = engine.currentTrack?.id;
+          const anchorIdx = curId ? filtered.findIndex((t) => t.id === curId) : engine.queueIndex;
+          const insertAt = anchorIdx >= 0 ? anchorIdx + 1 : 0;
+          filtered.splice(insertAt, 0, chosen);
+          nextQueue = filtered;
+          nextIdx = insertAt;
+        } else {
+          const list = results && results.length ? results : [result];
+          nextQueue = await Promise.all(list.map((r) => buildTrack(r, playerState.quality)));
+          if (seq !== searchSelectSeq.current) return;
+          nextIdx = Math.max(0, nextQueue.findIndex((r) => r.id === chosen.id));
+        }
+        guestPersonalPauseRef.current = false;
+        engine.queue = nextQueue;
+        engine.queueIndex = nextIdx;
+        updateState({ queue: [...nextQueue], queueIndex: nextIdx, isBuffering: false });
+        partyClient.syncQueue(nextQueue, nextIdx);
+        partyClient.prepareTrack(nextQueue[nextIdx] || chosen, 0, nextIdx);
         return;
       }
 
@@ -1395,9 +1420,6 @@ export default function App() {
     }
     if (event.type === 'room_state') {
       setPartyPeers((event.room?.peers ?? []).filter((p: PartyPeer) => !p.isHost));
-      if (event.room?.djDemocracy !== undefined) {
-        partyClient.djDemocracy = event.room.djDemocracy;
-      }
 
       if (role === 'host') {
         const roomPos = engine.getRoomAirPosition();
@@ -1448,8 +1470,6 @@ export default function App() {
         if (engine.isPlaying && engine.currentTrack?.id === tr.id && Math.abs(engine.getRoomAirPosition() - expectedNow) < 0.28) {
           return;
         }
-        partyClient.suppressTrackBroadcast += 1;
-        partyClient.suppressPlayBroadcast += 1;
         const seq = ++partyEventSeqRef.current;
         engine.prepareTrackForSync(tr, expectedNow).then(async () => {
           if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
@@ -1465,9 +1485,7 @@ export default function App() {
           partyClient.startEngineDriftCorrection(engine, sched, playPos);
         });
       } else {
-        partyClient.suppressTrackBroadcast += 1;
-        partyClient.suppressPlayBroadcast += 1;
-        engine.pause();
+        engine.pause('remote');
         partyClient.stopDriftCorrection();
         if (event.room?.currentTrack) {
           engine.prepareTrackForSync(event.room.currentTrack, event.room.playback?.position || 0);
@@ -1509,10 +1527,6 @@ export default function App() {
             return;
           }
           const initialPos = event.position + Math.max(0, (partyClient.serverNow() - event.anchorServerTime) / 1000);
-          if (engine.currentTrack?.id !== tr.id) {
-            partyClient.suppressTrackBroadcast += 1;
-          }
-          partyClient.suppressPlayBroadcast += 1;
           const seq = ++partyEventSeqRef.current;
           engine.prepareTrackForSync(tr, initialPos).then(async () => {
             if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
@@ -1528,9 +1542,8 @@ export default function App() {
             partyClient.startEngineDriftCorrection(engine, sched, targetPos);
           });
         } else if (!event.isPlaying && engine.isPlaying && !engine.isPreparingTrack()) {
-          partyClient.suppressPlayBroadcast += 1;
           partyClient.stopDriftCorrection();
-          engine.pause();
+          engine.pause('remote');
         }
       }
       return;
@@ -1543,10 +1556,6 @@ export default function App() {
         engine.queueIndex = event.queueIndex;
         updateState({ queueIndex: event.queueIndex });
       }
-      if (engine.currentTrack?.id !== event.track.id) {
-        partyClient.suppressTrackBroadcast += 1;
-      }
-      partyClient.suppressPlayBroadcast += 1;
       const seq = ++partyEventSeqRef.current;
       engine.prepareTrackForSync(event.track, event.position || 0).then(() => {
         if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
@@ -1561,7 +1570,8 @@ export default function App() {
     } else if (event.type === 'peer_updated' && event.peer) {
       setPartyPeers((prev) => prev.map((p) => (p.id === event.peer.id ? { ...p, ...event.peer } : p)));
     } else if (event.type === 'dj_democracy_changed') {
-      partyClient.djDemocracy = !!event.enabled;
+      // Clear any stale personal pause across mode switches so Host & Guests stay in lockstep
+      guestPersonalPauseRef.current = false;
       showPartyToast(event.enabled ? 'DJ Democracy on • Guests can control' : 'DJ Democracy off • Host only', 'info');
     } else if (event.type === 'queue_synced') {
       if (Array.isArray(event.queue)) {
@@ -1580,10 +1590,6 @@ export default function App() {
       if (event.queueIndex !== undefined) {
         engine.queueIndex = event.queueIndex;
       }
-      if (engine.currentTrack?.id !== event.track.id) {
-        partyClient.suppressTrackBroadcast += 1;
-      }
-      partyClient.suppressPlayBroadcast += 1;
       const seq = ++partyEventSeqRef.current;
       const startTracking = () => {
         if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
@@ -1627,10 +1633,6 @@ export default function App() {
       if ((event.type === 'play_scheduled' || event.type === 'broadcast_play') && targetTrack) {
         const scheduledAt = event.scheduledAt || (partyClient.serverNow() + 550);
         const position = event.position !== undefined ? event.position : 0;
-        if (engine.currentTrack?.id !== targetTrack.id) {
-          partyClient.suppressTrackBroadcast += 1;
-        }
-        partyClient.suppressPlayBroadcast += 1;
         const seq = ++partyEventSeqRef.current;
         const startTracking = () => {
           if (seq !== partyEventSeqRef.current || !partyCodeRef.current) return;
@@ -1644,14 +1646,12 @@ export default function App() {
           engine.syncPlay(scheduledAt, position, () => partyClient.serverNow()).then(startTracking);
         });
       } else if (event.type === 'pause' || event.type === 'broadcast_pause') {
-        partyClient.suppressPlayBroadcast += 1;
         partyClient.stopDriftCorrection();
-        engine.pause();
+        engine.pause('remote');
         if (typeof event.position === 'number') {
           engine.seekToTime(Math.max(0, event.position + engine.getEffectiveAudioTargetOffsetSeconds()));
         }
       } else if ((event.type === 'seek' || event.type === 'broadcast_seek') && event.position !== undefined) {
-        partyClient.suppressPlayBroadcast += 1;
         const anchorTime = event.scheduledAt || partyClient.serverNow();
         partyClient.stopDriftCorrection();
         engine.seekToTime(Math.max(0, event.position + engine.getEffectiveAudioTargetOffsetSeconds()));
@@ -1701,8 +1701,7 @@ export default function App() {
     engine.setPartySyncMode(true);
     guestPersonalPauseRef.current = false;
     // Pause any local guest playback so guest syncs strictly to host playback state
-    partyClient.suppressPlayBroadcast += 1;
-    engine.pause();
+    engine.pause('remote');
     partyClient.stopDriftCorrection();
 
     // Use the explicitly provided IP (from QR scan / keypad entry)
@@ -2196,8 +2195,7 @@ export default function App() {
             setPartyPeers([]);
             setPartyConnectionState('idle');
             if (wasGuest) {
-              partyClient.suppressPlayBroadcast += 1;
-              engine.pause();
+              engine.pause('remote');
             }
             mediaNotificationService.stopPartyServer().catch(() => {});
           }}

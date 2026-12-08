@@ -8,14 +8,12 @@ import {
   saavnSearchPlaylists,
   saavnSearchArtists,
   saavnTopSearches,
-  saavnGetSongDetails,
-  fetchRichSuggestions,
+  fetchSearchSuggestions,
   buildArtistMixTracks,
   upgradeArtworkUrl,
   APPLE_CATEGORIES,
   type SearchResult,
   type SaavnCollectionItem,
-  type RichSuggestion,
 } from '@/services/musicApi';
 import type { AudioQuality, Track } from '@/types/music';
 import { hapticMedium, hapticSelection } from '@/services/haptics';
@@ -55,7 +53,7 @@ export default function SearchExplore({
   const [playlists, setPlaylists] = useState<SaavnCollectionItem[]>([]);
   const [artists, setArtists] = useState<SaavnCollectionItem[]>([]);
   const [topSearches, setTopSearches] = useState<string[]>([]);
-  const [suggestions, setSuggestions] = useState<RichSuggestion[]>([]);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
 
   const [isSearching, setIsSearching] = useState(false);
@@ -71,9 +69,11 @@ export default function SearchExplore({
   const suggestDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suggestSeqRef = useRef(0);
   const searchSeqRef = useRef(0);
+  const suggestionDismissedAtRef = useRef(0);
 
   const commitSearchText = (text: string) => {
     const clean = text.trim();
+    suggestionDismissedAtRef.current = Date.now();
     setShowSuggestions(false);
     setSuggestions([]);
     if (clean !== query) {
@@ -103,7 +103,7 @@ export default function SearchExplore({
     return () => window.removeEventListener('veena_languages_changed', onLangChanged);
   }, []);
 
-  // Ultra-fast rich visual autocomplete (~45ms) with AbortController cancellation
+  // Fast text search autocomplete (~60ms) with AbortController cancellation
   useEffect(() => {
     if (suggestDebounceRef.current) clearTimeout(suggestDebounceRef.current);
     const trimmed = query.trim();
@@ -116,7 +116,7 @@ export default function SearchExplore({
     const controller = new AbortController();
     suggestDebounceRef.current = setTimeout(async () => {
       try {
-        const list = await fetchRichSuggestions(trimmed, controller.signal);
+        const list = await fetchSearchSuggestions(trimmed, controller.signal);
         if (!controller.signal.aborted && suggestSeqRef.current === seq) {
           setSuggestions(list);
         }
@@ -125,7 +125,7 @@ export default function SearchExplore({
           setSuggestions([]);
         }
       }
-    }, 45);
+    }, 60);
     return () => {
       controller.abort();
       if (suggestDebounceRef.current) clearTimeout(suggestDebounceRef.current);
@@ -229,42 +229,9 @@ export default function SearchExplore({
     }
   };
 
-  const handlePickSuggestion = async (sug: RichSuggestion | string) => {
+  const handlePickSuggestion = (sug: string) => {
     hapticSelection();
-    if (typeof sug === 'string') {
-      commitSearchText(sug);
-      return;
-    }
-    if (sug.type === 'artist' || sug.type === 'album' || sug.type === 'playlist') {
-      setShowSuggestions(false);
-      setSuggestions([]);
-      inputRef.current?.blur();
-      const col = sug.collection
-        ? { ...sug.collection, artworkUrl: upgradeArtworkUrl(sug.collection.artworkUrl || sug.artworkUrl) }
-        : {
-            id: sug.id.replace(/^(art|alb|pl)_/, ''),
-            type: sug.type,
-            title: sug.title,
-            subtitle: sug.subtitle || '',
-            artworkUrl: upgradeArtworkUrl(sug.artworkUrl),
-          };
-      setOpenCollection(col);
-      return;
-    }
-    commitSearchText(sug.title);
-    if (sug.type === 'song') {
-      try {
-        const exact = await saavnGetSongDetails(sug.id, quality);
-        if (exact) {
-          onSelectTrack(exact, undefined, 'smart_insert');
-          return;
-        }
-        const candidates = await searchAll(sug.title, quality);
-        if (candidates.length > 0) {
-          onSelectTrack(candidates[0], candidates, 'smart_insert');
-        }
-      } catch (_) {}
-    }
+    commitSearchText(sug);
   };
 
   const topResult = results[0];
@@ -347,68 +314,36 @@ export default function SearchExplore({
             {isSearching && <Loader2 size={16} className="text-[#FA2D48] animate-spin flex-shrink-0" />}
           </form>
 
-          {/* Compact Autocomplete Dropdown (Pure Search Suggestions, Max 5 Rows) */}
+          {/* Search Query Suggestions Dropdown (commits text query on click — never bleeds through to background tabs) */}
           {showSuggestions && query.trim() && suggestions.length > 0 && (
-            <div className="absolute left-0 right-0 top-full mt-1.5 rounded-2xl veena-liquid-sheet overflow-hidden divide-y divide-white/[0.06] z-30 max-h-[250px] overflow-y-auto">
-              {suggestions.slice(0, 5).map((sug) => {
-                const typeHint =
-                  sug.type === 'artist'
-                    ? 'Artist'
-                    : sug.type === 'album'
-                      ? 'Album'
-                      : sug.type === 'playlist'
-                        ? 'Playlist'
-                        : sug.type === 'song'
-                          ? 'Song'
-                          : '';
-                return (
-                  <button
-                    key={`${sug.type}_${sug.id}`}
-                    type="button"
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      handlePickSuggestion(sug);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left hover:bg-white/[0.08] transition-colors"
-                  >
-                    {sug.artworkUrl ? (
-                      <div
-                        className={cn(
-                          'w-7 h-7 overflow-hidden bg-black/40 shrink-0 border border-white/10',
-                          sug.type === 'artist' ? 'rounded-full' : 'rounded-md'
-                        )}
-                      >
-                        <CachedImage
-                          src={upgradeArtworkUrl(sug.artworkUrl)}
-                          alt={sug.title}
-                          loading="eager"
-                          className="w-full h-full object-cover"
-                          fallbackIconSize={12}
-                        />
-                      </div>
-                    ) : (
-                      <div className="w-7 h-7 rounded-full bg-white/[0.06] flex items-center justify-center shrink-0 border border-white/10">
-                        {sug.type === 'artist' ? (
-                          <User2 size={13} className="text-white/60" />
-                        ) : (
-                          <Search size={13} className="text-white/50" />
-                        )}
-                      </div>
-                    )}
-
-                    <div className="min-w-0 flex-1 flex items-baseline gap-1.5">
-                      <span className="text-xs sm:text-sm font-medium text-white truncate">
-                        {sug.title}
-                      </span>
-                      {typeHint && (
-                        <span className="text-[11px] text-white/40 shrink-0">
-                          · {typeHint}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
+            <div
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              className="absolute left-0 right-0 top-full mt-1.5 rounded-2xl veena-liquid-sheet overflow-hidden divide-y divide-white/[0.06] z-30 max-h-[250px] overflow-y-auto"
+            >
+              {suggestions.slice(0, 6).map((sug) => (
+                <button
+                  key={sug.toLowerCase()}
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handlePickSuggestion(sug);
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors"
+                >
+                  <Search size={14} className="text-white/45 shrink-0" />
+                  <span className="text-xs sm:text-sm font-medium text-white truncate">
+                    {sug}
+                  </span>
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -429,6 +364,7 @@ export default function SearchExplore({
               <button
                 key={tab.id}
                 onClick={() => {
+                  if (Date.now() - suggestionDismissedAtRef.current < 350) return;
                   hapticSelection();
                   setActiveTab(tab.id);
                 }}

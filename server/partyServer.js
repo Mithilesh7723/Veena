@@ -629,7 +629,8 @@ export function startEmbeddedPartyServer(port = PORT) {
           peerRoom.currentTrack = peerRoom.queue[peerRoom.currentTrackIndex];
           peerRoom.playback.isPlaying = true;
           peerRoom.playback.position = 0;
-          peerRoom.playback.anchorServerTime = now + 350;
+          peerRoom.playback.anchorServerTime = now + 550;
+          peerRoom.playback.generation = (peerRoom.playback.generation || 1) + 1;
 
           broadcast(peerRoom, {
             type: 'track_changed',
@@ -637,6 +638,7 @@ export function startEmbeddedPartyServer(port = PORT) {
             queueIndex: peerRoom.currentTrackIndex,
             position: 0,
             scheduledAt: peerRoom.playback.anchorServerTime,
+            generation: peerRoom.playback.generation,
           });
         }
         break;
@@ -658,7 +660,8 @@ export function startEmbeddedPartyServer(port = PORT) {
           peerRoom.currentTrack = peerRoom.queue[peerRoom.currentTrackIndex];
           peerRoom.playback.isPlaying = true;
           peerRoom.playback.position = 0;
-          peerRoom.playback.anchorServerTime = now + 350;
+          peerRoom.playback.anchorServerTime = now + 550;
+          peerRoom.playback.generation = (peerRoom.playback.generation || 1) + 1;
 
           broadcast(peerRoom, {
             type: 'track_changed',
@@ -666,6 +669,7 @@ export function startEmbeddedPartyServer(port = PORT) {
             queueIndex: peerRoom.currentTrackIndex,
             position: 0,
             scheduledAt: peerRoom.playback.anchorServerTime,
+            generation: peerRoom.playback.generation,
           });
         }
         break;

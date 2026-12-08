@@ -102,24 +102,6 @@ export class PartySyncClient {
 
   // Arbitration: Host toggle for whether guests can control playback
   public djDemocracy = false;
-  public suppressTrackBroadcast = 0;
-  public suppressPlayBroadcast = 0;
-
-  public consumeTrackBroadcastSuppression(): boolean {
-    if (this.suppressTrackBroadcast > 0) {
-      this.suppressTrackBroadcast--;
-      return true;
-    }
-    return false;
-  }
-
-  public consumePlayBroadcastSuppression(): boolean {
-    if (this.suppressPlayBroadcast > 0) {
-      this.suppressPlayBroadcast--;
-      return true;
-    }
-    return false;
-  }
 
   public get roomCode() { return this.roomCode_; }
   public get currentHostIp() { return this.hostIp; }
@@ -169,8 +151,6 @@ export class PartySyncClient {
     this.hostPort = WS_PORT;
     this.roomCode_ = '';
     this._setDjDemocracyLocal(false);
-    this.suppressTrackBroadcast = 0;
-    this.suppressPlayBroadcast = 0;
     this.peers = [];
     this.lastHostSnapshot = null;
     vClock.reset();
@@ -217,13 +197,23 @@ export class PartySyncClient {
 
   // ---- Broadcast Actions ---------------------------------------------------
 
+  private _sanitizeTrackForRoom(track: Track): Track {
+    const clean: Track = { ...track };
+    if (clean.offlineBlob) delete clean.offlineBlob;
+    // Direct googlevideo.com URLs are IP- and UA-locked to the resolving device; let peers resolve for themselves
+    if (clean.ytVideoId && clean.streamUrl && clean.streamUrl.includes('googlevideo.com')) {
+      delete clean.streamUrl;
+    }
+    return clean;
+  }
+
   prepareTrack(track: Track, positionSeconds = 0, queueIndex?: number): string {
     const barrierId = `b_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     this.send({
       type: 'prepare_track',
       code: this.roomCode_,
       barrierId,
-      track,
+      track: this._sanitizeTrackForRoom(track),
       position: Math.max(0, positionSeconds),
       ...(typeof queueIndex === 'number' ? { queueIndex } : {}),
     });
@@ -249,8 +239,8 @@ export class PartySyncClient {
     this.send({
       type: 'host_sync_state',
       code: this.roomCode_,
-      track,
-      queue,
+      track: track ? this._sanitizeTrackForRoom(track) : null,
+      queue: queue.map((t) => this._sanitizeTrackForRoom(t)),
       currentTrackIndex,
       isPlaying,
       position: Math.max(0, positionSeconds),
@@ -261,7 +251,7 @@ export class PartySyncClient {
   broadcastPlay(track: Track, positionSeconds: number, scheduledAtOverride?: number): number {
     // Schedule 550ms in the future so devices pre-fill the 500ms DSP delay line and align on the exact beat
     const scheduledAt = scheduledAtOverride ?? (this.serverNow() + 550);
-    this.send({ type: 'broadcast_play', track, position: Math.max(0, positionSeconds), scheduledAt });
+    this.send({ type: 'broadcast_play', track: this._sanitizeTrackForRoom(track), position: Math.max(0, positionSeconds), scheduledAt });
     return scheduledAt;
   }
 
@@ -282,7 +272,7 @@ export class PartySyncClient {
   }
 
   broadcastQueue(track: Track) {
-    this.send({ type: 'broadcast_queue', track });
+    this.send({ type: 'broadcast_queue', track: this._sanitizeTrackForRoom(track) });
   }
 
   requestAddQueue(track: Track, requestedBy?: string) {
@@ -290,7 +280,7 @@ export class PartySyncClient {
     if (!name) {
       try { name = localStorage.getItem('veena_party_user_name') || undefined; } catch (_) {}
     }
-    this.send({ type: 'request_add_queue', track, requestedBy: name || this._getDeviceName() });
+    this.send({ type: 'request_add_queue', track: this._sanitizeTrackForRoom(track), requestedBy: name || this._getDeviceName() });
   }
 
   requestSyncState() {
@@ -375,7 +365,11 @@ export class PartySyncClient {
   }
 
   syncQueue(queue: Track[], currentTrackIndex = 0) {
-    this.send({ type: 'sync_queue', queue, currentTrackIndex });
+    this.send({
+      type: 'sync_queue',
+      queue: queue.map((t) => this._sanitizeTrackForRoom(t)),
+      currentTrackIndex,
+    });
   }
 
   updateName(name: string) {

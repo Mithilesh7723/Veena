@@ -1274,7 +1274,8 @@ public class PartyServer {
                                         currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
                                         currentRoom.isPlaying = true;
                                         currentRoom.position = 0;
-                                        currentRoom.anchorServerTime = now + 350;
+                                        currentRoom.anchorServerTime = now + 550;
+                                        currentRoom.generation++;
 
                                         change = new JSONObject();
                                         change.put("type", "track_changed");
@@ -1282,6 +1283,7 @@ public class PartyServer {
                                         change.put("queueIndex", currentRoom.currentTrackIndex);
                                         change.put("position", 0);
                                         change.put("scheduledAt", currentRoom.anchorServerTime);
+                                        change.put("generation", currentRoom.generation);
                                     }
                                 }
                                 if (change != null) {
@@ -1307,7 +1309,8 @@ public class PartyServer {
                                         currentRoom.currentTrack = currentRoom.queue.optJSONObject(currentRoom.currentTrackIndex);
                                         currentRoom.isPlaying = true;
                                         currentRoom.position = 0;
-                                        currentRoom.anchorServerTime = now + 350;
+                                        currentRoom.anchorServerTime = now + 550;
+                                        currentRoom.generation++;
 
                                         change = new JSONObject();
                                         change.put("type", "track_changed");
@@ -1315,6 +1318,7 @@ public class PartyServer {
                                         change.put("queueIndex", currentRoom.currentTrackIndex);
                                         change.put("position", 0);
                                         change.put("scheduledAt", currentRoom.anchorServerTime);
+                                        change.put("generation", currentRoom.generation);
                                     }
                                 }
                                 if (change != null) {
@@ -1621,150 +1625,197 @@ public class PartyServer {
         }
     }
 
+    private HttpURLConnection openInnerTubeStreamConn(String targetUrl, String ua, String rangeHeader) throws IOException {
+        String current = targetUrl;
+        for (int hops = 0; hops < 4; hops++) {
+            URL u = new URL(current);
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("User-Agent", ua);
+            if (rangeHeader != null && !rangeHeader.isEmpty()) {
+                conn.setRequestProperty("Range", rangeHeader);
+            }
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect");
+                current = new URL(u, loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IOException("Too many redirects");
+    }
+
     private void handleInnerTubeStreamProxy(String videoId, boolean playMode, String quality, Map<String, String> headers, OutputStream out) {
         if (videoId == null || videoId.trim().isEmpty()) {
             sendJsonResponse(out, 400, "{\"error\":\"Missing video id\"}");
             return;
         }
-        HttpURLConnection playerConn = null;
-        String resolvedUrl = null;
-        String resolvedMime = "audio/mp4";
-        try {
-            URL u = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
-            playerConn = (HttpURLConnection) u.openConnection();
-            playerConn.setRequestMethod("POST");
-            playerConn.setDoOutput(true);
-            playerConn.setConnectTimeout(4500);
-            playerConn.setReadTimeout(6000);
-            playerConn.setRequestProperty("Content-Type", "application/json");
-            playerConn.setRequestProperty("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
+        String[][] clients = new String[][] {
+            { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" },
+            { "IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" }
+        };
+        String rangeHeader = headers.get("range");
+        int lastErrorStatus = 404;
 
-            JSONObject client = new JSONObject();
-            client.put("clientName", "IOS");
-            client.put("clientVersion", "20.10.4");
-            client.put("deviceModel", "iPhone16,2");
-            client.put("hl", "en");
-            client.put("gl", "IN");
-            JSONObject ctx = new JSONObject();
-            ctx.put("client", client);
-            JSONObject payload = new JSONObject();
-            payload.put("videoId", videoId.trim());
-            payload.put("context", ctx);
+        for (String[] cfg : clients) {
+            String cName = cfg[0];
+            String cVer = cfg[1];
+            String cId = cfg[2];
+            String ua = cfg[3];
+            HttpURLConnection playerConn = null;
+            String resolvedUrl = null;
+            String resolvedMime = "audio/mp4";
 
-            try (OutputStream os = playerConn.getOutputStream()) {
-                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            if (playerConn.getResponseCode() == 200) {
-                String raw = readStreamUtf8(playerConn.getInputStream(), 2 * 1024 * 1024);
-                JSONObject json = new JSONObject(raw);
-                JSONObject sd = json.optJSONObject("streamingData");
-                if (sd != null) {
-                    List<JSONObject> audioFmts = new ArrayList<>();
-                    JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
-                    JSONArray regular = sd.optJSONArray("formats");
-                    if (adaptive != null) {
-                        for (int i = 0; i < adaptive.length(); i++) {
-                            JSONObject f = adaptive.optJSONObject(i);
-                            if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
-                                audioFmts.add(f);
-                            }
-                        }
-                    }
-                    if (regular != null) {
-                        for (int i = 0; i < regular.length(); i++) {
-                            JSONObject f = regular.optJSONObject(i);
-                            if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
-                                audioFmts.add(f);
-                            }
-                        }
-                    }
-                    audioFmts.sort((a, b) -> Integer.compare(a.optInt("bitrate", 0), b.optInt("bitrate", 0)));
-                    if (!audioFmts.isEmpty()) {
-                        String q = quality != null ? quality.toLowerCase() : "lossless";
-                        JSONObject chosen;
-                        if ("low".equals(q)) {
-                            chosen = audioFmts.get(0);
-                        } else if ("medium".equals(q)) {
-                            chosen = audioFmts.get(audioFmts.size() / 2);
-                            for (JSONObject f : audioFmts) {
-                                if (f.optInt("bitrate", 0) >= 96000) {
-                                    chosen = f;
-                                    break;
+            try {
+                URL u = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
+                playerConn = (HttpURLConnection) u.openConnection();
+                playerConn.setRequestMethod("POST");
+                playerConn.setDoOutput(true);
+                playerConn.setConnectTimeout(4500);
+                playerConn.setReadTimeout(6000);
+                playerConn.setRequestProperty("Content-Type", "application/json");
+                playerConn.setRequestProperty("User-Agent", ua);
+                playerConn.setRequestProperty("X-YouTube-Client-Name", cId);
+                playerConn.setRequestProperty("X-YouTube-Client-Version", cVer);
+
+                JSONObject client = new JSONObject();
+                client.put("clientName", cName);
+                client.put("clientVersion", cVer);
+                client.put("hl", "en");
+                client.put("gl", "IN");
+                if ("IOS".equals(cName)) {
+                    client.put("deviceModel", "iPhone16,2");
+                } else {
+                    client.put("androidSdkVersion", 34);
+                }
+                JSONObject ctx = new JSONObject();
+                ctx.put("client", client);
+                JSONObject payload = new JSONObject();
+                payload.put("videoId", videoId.trim());
+                payload.put("contentCheckOk", true);
+                payload.put("racyCheckOk", true);
+                payload.put("context", ctx);
+
+                try (OutputStream os = playerConn.getOutputStream()) {
+                    os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                if (playerConn.getResponseCode() == 200) {
+                    String raw = readStreamUtf8(playerConn.getInputStream(), 2 * 1024 * 1024);
+                    JSONObject json = new JSONObject(raw);
+                    JSONObject sd = json.optJSONObject("streamingData");
+                    if (sd != null) {
+                        List<JSONObject> audioFmts = new ArrayList<>();
+                        JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
+                        JSONArray regular = sd.optJSONArray("formats");
+                        if (adaptive != null) {
+                            for (int i = 0; i < adaptive.length(); i++) {
+                                JSONObject f = adaptive.optJSONObject(i);
+                                if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
+                                    audioFmts.add(f);
                                 }
                             }
-                        } else {
-                            chosen = audioFmts.get(audioFmts.size() - 1);
                         }
-                        resolvedUrl = chosen.optString("url", null);
-                        resolvedMime = chosen.optString("mimeType", "audio/mp4");
+                        if (regular != null) {
+                            for (int i = 0; i < regular.length(); i++) {
+                                JSONObject f = regular.optJSONObject(i);
+                                if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
+                                    audioFmts.add(f);
+                                }
+                            }
+                        }
+                        audioFmts.sort((a, b) -> Integer.compare(a.optInt("bitrate", 0), b.optInt("bitrate", 0)));
+                        if (!audioFmts.isEmpty()) {
+                            String q = quality != null ? quality.toLowerCase() : "lossless";
+                            JSONObject chosen;
+                            if ("low".equals(q)) {
+                                chosen = audioFmts.get(0);
+                            } else if ("medium".equals(q)) {
+                                chosen = audioFmts.get(audioFmts.size() / 2);
+                                for (JSONObject f : audioFmts) {
+                                    if (f.optInt("bitrate", 0) >= 96000) {
+                                        chosen = f;
+                                        break;
+                                    }
+                                }
+                            } else {
+                                chosen = audioFmts.get(audioFmts.size() - 1);
+                            }
+                            resolvedUrl = chosen.optString("url", null);
+                            resolvedMime = chosen.optString("mimeType", "audio/mp4");
+                        }
                     }
                 }
+            } catch (Exception ignored) {
+            } finally {
+                if (playerConn != null) playerConn.disconnect();
             }
-        } catch (Exception ignored) {
-        } finally {
-            if (playerConn != null) playerConn.disconnect();
-        }
 
-        if (resolvedUrl == null || resolvedUrl.isEmpty()) {
-            sendJsonResponse(out, 404, "{\"error\":\"Audio stream unavailable\"}");
-            return;
-        }
-        if (!playMode) {
+            if (resolvedUrl == null || resolvedUrl.isEmpty()) continue;
+
+            if (!playMode) {
+                try {
+                    JSONObject res = new JSONObject();
+                    res.put("url", resolvedUrl);
+                    res.put("mime", resolvedMime);
+                    sendJsonResponse(out, 200, res.toString());
+                } catch (Exception e) {
+                    sendJsonResponse(out, 500, "{\"error\":\"JSON error\"}");
+                }
+                return;
+            }
+
+            // Direct audio proxy pipe: retry alternate client if upstream returns 403/404 before writing headers
+            HttpURLConnection streamConn = null;
+            boolean headersSent = false;
             try {
-                JSONObject res = new JSONObject();
-                res.put("url", resolvedUrl);
-                res.put("mime", resolvedMime);
-                sendJsonResponse(out, 200, res.toString());
-            } catch (Exception e) {
-                sendJsonResponse(out, 500, "{\"error\":\"JSON error\"}");
-            }
-            return;
-        }
-
-        // Direct audio proxy pipe for LAN browser guests
-        HttpURLConnection streamConn = null;
-        boolean headersSent = false;
-        try {
-            URL su = new URL(resolvedUrl);
-            streamConn = (HttpURLConnection) su.openConnection();
-            streamConn.setRequestMethod("GET");
-            streamConn.setConnectTimeout(6000);
-            streamConn.setReadTimeout(12000);
-            streamConn.setRequestProperty("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
-            String rangeHeader = headers.get("range");
-            if (rangeHeader != null && !rangeHeader.isEmpty()) {
-                streamConn.setRequestProperty("Range", rangeHeader);
-            }
-            int st = streamConn.getResponseCode();
-            String ctype = streamConn.getContentType();
-            if (ctype == null || ctype.isEmpty()) ctype = resolvedMime;
-            String clen = streamConn.getHeaderField("Content-Length");
-            String crange = streamConn.getHeaderField("Content-Range");
-            StringBuilder hdr = new StringBuilder();
-            hdr.append("HTTP/1.1 ").append(st).append(st == 206 ? " Partial Content" : " OK").append("\r\n")
-               .append("Content-Type: ").append(ctype).append("\r\n")
-               .append("Accept-Ranges: bytes\r\n")
-               .append("Access-Control-Allow-Origin: *\r\n");
-            if (clen != null) hdr.append("Content-Length: ").append(clen).append("\r\n");
-            if (crange != null) hdr.append("Content-Range: ").append(crange).append("\r\n");
-            hdr.append("Connection: close\r\n\r\n");
-            out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
-            headersSent = true;
-            try (InputStream sis = st >= 400 ? streamConn.getErrorStream() : streamConn.getInputStream()) {
-                if (sis != null) {
-                    byte[] buf = new byte[32768];
-                    int r;
-                    while ((r = sis.read(buf)) != -1) {
-                        out.write(buf, 0, r);
+                streamConn = openInnerTubeStreamConn(resolvedUrl, ua, rangeHeader);
+                int st = streamConn.getResponseCode();
+                if (st >= 400) {
+                    lastErrorStatus = st;
+                    Log.w(TAG, "InnerTube " + cName + " upstream status " + st + " for " + videoId);
+                    streamConn.disconnect();
+                    continue;
+                }
+                String ctype = streamConn.getContentType();
+                if (ctype == null || ctype.isEmpty()) ctype = resolvedMime;
+                String clen = streamConn.getHeaderField("Content-Length");
+                String crange = streamConn.getHeaderField("Content-Range");
+                String reason = st == 206 ? "Partial Content" : "OK";
+                StringBuilder hdr = new StringBuilder();
+                hdr.append("HTTP/1.1 ").append(st).append(" ").append(reason).append("\r\n")
+                   .append("Content-Type: ").append(ctype).append("\r\n")
+                   .append("Accept-Ranges: bytes\r\n")
+                   .append("Access-Control-Allow-Origin: *\r\n");
+                if (clen != null) hdr.append("Content-Length: ").append(clen).append("\r\n");
+                if (crange != null) hdr.append("Content-Range: ").append(crange).append("\r\n");
+                hdr.append("Connection: close\r\n\r\n");
+                out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+                headersSent = true;
+                try (InputStream sis = streamConn.getInputStream()) {
+                    if (sis != null) {
+                        byte[] buf = new byte[32768];
+                        int r;
+                        while ((r = sis.read(buf)) != -1) {
+                            out.write(buf, 0, r);
+                        }
                     }
                 }
+                out.flush();
+                return;
+            } catch (Exception ex) {
+                if (headersSent) return;
+            } finally {
+                if (streamConn != null) streamConn.disconnect();
             }
-            out.flush();
-        } catch (Exception ignored) {
-            if (!headersSent) send404(out);
-        } finally {
-            if (streamConn != null) streamConn.disconnect();
         }
+
+        sendJsonResponse(out, lastErrorStatus, "{\"error\":\"Audio stream unavailable\"}");
     }
 
     private String readStreamUtf8(InputStream is, int maxBytes) throws IOException {

@@ -3,8 +3,54 @@
 // Shared across Vite Dev/Preview & partyServer.js
 // =========================================================
 import { Innertube } from 'youtubei.js';
-import { request as httpsRequest } from 'https';
+import { request as httpsRequest, Agent as HttpsAgent } from 'https';
 import { request as httpRequest } from 'http';
+import { connect as tlsConnect } from 'tls';
+
+function getEnvProxyUrl(targetUrlObj) {
+  const isHttps = targetUrlObj.protocol === 'https:';
+  const raw =
+    (isHttps ? process.env.HTTPS_PROXY || process.env.https_proxy : process.env.HTTP_PROXY || process.env.http_proxy) ||
+    process.env.ALL_PROXY ||
+    process.env.all_proxy ||
+    '';
+  if (!raw) return null;
+  try {
+    return new URL(raw);
+  } catch {
+    return null;
+  }
+}
+
+function buildHttpsProxyAgent(proxyUrl, targetUrlObj) {
+  const agent = new HttpsAgent({ keepAlive: false });
+  agent.createConnection = (opts, cb) => {
+    const port = Number(targetUrlObj.port || 443);
+    const req = httpRequest({
+      host: proxyUrl.hostname,
+      port: Number(proxyUrl.port || 80),
+      method: 'CONNECT',
+      path: `${targetUrlObj.hostname}:${port}`,
+      headers: { Host: `${targetUrlObj.hostname}:${port}` },
+    });
+    req.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        cb(new Error(`Proxy CONNECT failed: ${res.statusCode}`));
+        return;
+      }
+      const tlsSocket = tlsConnect({
+        socket,
+        servername: targetUrlObj.hostname,
+        rejectUnauthorized: true,
+      });
+      cb(null, tlsSocket);
+    });
+    req.on('error', (err) => cb(err));
+    req.end();
+  };
+  return agent;
+}
 
 /**
  * Custom fetch with maxHeaderSize=65536 so YouTube/Google responses >16 KB
@@ -34,13 +80,15 @@ async function highHeaderFetch(input, init = {}) {
 
       const method = reqInit?.method || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET');
       const runReq = (forceIpv4) => {
+        const proxyUrl = isHttps ? getEnvProxyUrl(urlObj) : null;
+        const agent = proxyUrl ? buildHttpsProxyAgent(proxyUrl, urlObj) : undefined;
         const req = requester(
           urlObj,
           {
             method,
             headers: rawHeaders,
             maxHeaderSize: 65536,
-            ...(forceIpv4 ? { family: 4 } : {}),
+            ...(agent ? { agent } : forceIpv4 ? { family: 4 } : {}),
           },
           (res) => {
             const status = res.statusCode || 200;
@@ -248,13 +296,13 @@ export async function handleCatalogMiddleware(req, res) {
       let streamUrl = null;
       let info = null;
 
-      // Prefer IOS client first (returns direct un-ciphered googlevideo audio URLs),
-      // falling back to default WEB/getInfo + decipher if needed.
-      for (const attempt of ['IOS', 'WEB']) {
+      // Prefer IOS / ANDROID clients first (direct audio URLs), falling back to WEB/decipher
+      let activeClient = 'IOS';
+      for (const attempt of ['IOS', 'ANDROID', 'WEB']) {
         try {
-          info = attempt === 'IOS'
-            ? await yt.getBasicInfo(id, { client: 'IOS' })
-            : await yt.getInfo(id);
+          info = attempt === 'WEB'
+            ? await yt.getInfo(id)
+            : await yt.getBasicInfo(id, { client: attempt });
           const sd = info?.streaming_data;
           const audioFormats = (sd?.adaptive_formats || sd?.formats || []).filter((f) =>
             (f.mime_type || '').includes('audio')
@@ -278,7 +326,10 @@ export async function handleCatalogMiddleware(req, res) {
               streamUrl = null;
             }
           }
-          if (streamUrl) break;
+          if (streamUrl) {
+            activeClient = attempt;
+            break;
+          }
         } catch {}
       }
 
@@ -294,7 +345,10 @@ export async function handleCatalogMiddleware(req, res) {
 
       // Direct piped audio playback via Node https/http with HTTP Range forwarding (avoids undici header limits & req close abort bug)
       const fetchHeaders = {
-        'User-Agent': 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
+        'User-Agent':
+          activeClient === 'ANDROID'
+            ? 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip'
+            : 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
       };
       if (req.headers.range) {
         fetchHeaders.Range = req.headers.range;
@@ -306,9 +360,16 @@ export async function handleCatalogMiddleware(req, res) {
           const parsed = new URL(targetStr);
           triedHosts.add(parsed.hostname);
           const requester = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
+          const proxyUrl = parsed.protocol === 'https:' ? getEnvProxyUrl(parsed) : null;
+          const agent = proxyUrl ? buildHttpsProxyAgent(proxyUrl, parsed) : undefined;
           const upReq = requester(
             parsed,
-            { method: 'GET', headers: fetchHeaders, maxHeaderSize: 65536, family: 4 },
+            {
+              method: 'GET',
+              headers: fetchHeaders,
+              maxHeaderSize: 65536,
+              ...(agent ? { agent } : { family: 4 }),
+            },
             (upRes) => {
               const st = upRes.statusCode || 200;
               if ([301, 302, 303, 307, 308].includes(st) && upRes.headers.location && redirectsLeft > 0) {

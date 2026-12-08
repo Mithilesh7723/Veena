@@ -3,8 +3,8 @@
 // Web Audio API + 10-Band EQ + MediaSession + Guaranteed Sound
 // =========================================================
 
-import { Capacitor, registerPlugin } from '@capacitor/core';
-const NativeMediaNotification = registerPlugin<any>('MediaNotification');
+import { Capacitor } from '@capacitor/core';
+import { NativeMediaNotification } from '@/services/mediaNotification';
 import type {
   Track,
   AudioQuality,
@@ -65,6 +65,8 @@ export class AudioEngine {
   private _currentTrack: Track | null = null;
   private _isPlaying = false;
   private _lastEmittedPlaying: boolean | null = null;
+  private _nextPlayOrigin: 'local' | 'remote' = 'local';
+  private _nextPlayOriginSetAt = 0;
   private _syncPrepareKey: string | null = null;
   private _syncPreparePromise: Promise<boolean> | null = null;
   private _repeat: RepeatMode = 'none';
@@ -105,16 +107,19 @@ export class AudioEngine {
   private _crossfadeInEl: HTMLAudioElement | null = null;
   private _crossfadeTimer: number | null = null;
   private _rampTimer: number | null = null;
+  private _resolvingFallbackReqId = 0;
+  private _streamLoadWatchdog: number | null = null;
+  private _playInFlight = false;
 
   public isPartyGuest = false;
   public queue: Track[] = [];
   public queueIndex = 0;
 
   // Callbacks
-  public onTrackChange?: (track: Track) => void;
+  public onTrackChange?: (track: Track, origin: 'local' | 'remote') => void;
   public onTrackMetaUpdate?: (track: Track) => void;
   public onQueueChange?: (queue: Track[], queueIndex: number) => void;
-  public onPlayStateChange?: (playing: boolean) => void;
+  public onPlayStateChange?: (playing: boolean, origin: 'local' | 'remote') => void;
   public onProgressUpdate?: (progress: number, currentTime: number, duration: number) => void;
   public onTrackEnd?: () => boolean | void;
   public onBuffering?: (buffering: boolean) => void;
@@ -152,21 +157,47 @@ export class AudioEngine {
     return urls;
   }
 
+  private clearStreamLoadWatchdog() {
+    if (this._streamLoadWatchdog !== null) {
+      clearTimeout(this._streamLoadWatchdog);
+      this._streamLoadWatchdog = null;
+    }
+  }
+
+  private armStreamLoadWatchdog(reqId: number, el: HTMLAudioElement | null, timeoutMs = 8500) {
+    this.clearStreamLoadWatchdog();
+    if (!el || this._currentTrack?.source === 'local') return;
+    this._streamLoadWatchdog = window.setTimeout(() => {
+      this._streamLoadWatchdog = null;
+      if (this._loadRequestId !== reqId || this.audioEl !== el) return;
+      if (el.readyState < 2 && !el.paused) {
+        console.warn('[VEENA Engine] Stream load watchdog triggered recovery for:', this._currentTrack?.title);
+        this.handleStreamError(true);
+      } else if (el.readyState < 2 && el.paused) {
+        this.onBuffering?.(false);
+      }
+    }, timeoutMs);
+  }
+
   private bindAudioListeners(el: HTMLAudioElement) {
     el.addEventListener('ended', () => {
       if (el !== this.audioEl) return;
+      this.clearStreamLoadWatchdog();
       this.handleEnded();
     });
     el.addEventListener('waiting', () => {
       if (el !== this.audioEl) return;
       this.onBuffering?.(true);
+      this.armStreamLoadWatchdog(this._loadRequestId, el, 9000);
     });
     el.addEventListener('canplay', () => {
       if (el !== this.audioEl) return;
+      this.clearStreamLoadWatchdog();
       this.onBuffering?.(false);
     });
     el.addEventListener('playing', () => {
       if (el !== this.audioEl) return;
+      this.clearStreamLoadWatchdog();
       this.onBuffering?.(false);
       this.emitPlayState(true);
       this.syncMediaSessionState(true);
@@ -174,6 +205,7 @@ export class AudioEngine {
     el.addEventListener('pause', () => {
       if (el !== this.audioEl) return;
       if (this._switchingTracks) return;
+      this.clearStreamLoadWatchdog();
       this.onBuffering?.(false);
       this.emitPlayState(false);
       this.syncMediaSessionState(false);
@@ -181,6 +213,7 @@ export class AudioEngine {
     el.addEventListener('error', (e) => {
       if (el !== this.audioEl) return;
       if (el.error?.code === 1) return;
+      this.clearStreamLoadWatchdog();
       console.warn('[VEENA Engine] Audio element error:', e);
       this.handleStreamError();
     });
@@ -244,11 +277,25 @@ export class AudioEngine {
     this.restoreState();
   }
 
-  private emitPlayState(playing: boolean): void {
+  private markPendingPlayOrigin(origin: 'local' | 'remote'): void {
+    this._nextPlayOrigin = origin;
+    this._nextPlayOriginSetAt = origin === 'remote' ? Date.now() : 0;
+  }
+
+  private emitPlayState(playing: boolean, originOverride?: 'local' | 'remote'): void {
+    const activeOrigin: 'local' | 'remote' =
+      originOverride ??
+      (this._nextPlayOrigin === 'remote' && Date.now() - this._nextPlayOriginSetAt < 1200
+        ? 'remote'
+        : 'local');
+    if (originOverride !== undefined || this._nextPlayOrigin === 'remote') {
+      this._nextPlayOrigin = 'local';
+      this._nextPlayOriginSetAt = 0;
+    }
     this._isPlaying = playing;
     if (this._lastEmittedPlaying === playing) return;
     this._lastEmittedPlaying = playing;
-    this.onPlayStateChange?.(playing);
+    this.onPlayStateChange?.(playing, activeOrigin);
   }
 
   public setPartySyncMode(enabled: boolean): void {
@@ -309,7 +356,7 @@ export class AudioEngine {
 
   public pauseForBarrier(): void {
     this._pendingBarrierReqId = this._loadRequestId;
-    this.pause();
+    this.pause('remote');
   }
 
   public getWebAudioContext(): AudioContext | null {
@@ -371,7 +418,6 @@ export class AudioEngine {
         const splitter = this.ctx.createChannelSplitter(2);
         splitter.channelCount = 2;
         splitter.channelCountMode = 'explicit';
-        splitter.channelInterpretation = 'speakers';
         const merger = this.ctx.createChannelMerger(2);
 
         const midGain = this.ctx.createGain();
@@ -830,26 +876,42 @@ export class AudioEngine {
     }
   }
 
-  async loadTrack(track: Track, autoplay = true) {
+  async loadTrack(track: Track, autoplay = true, origin: 'local' | 'remote' = 'local') {
     this.cancelActiveCrossfade();
+    this.clearStreamLoadWatchdog();
     this._preloadedTrackId = null;
     this._preloadedUrl = null;
     const reqId = ++this._loadRequestId;
+    this._resolvingFallbackReqId = 0;
 
-    // Only reuse loaded element if exact same track AND valid non-expired stream is already loaded
+    // Only reuse loaded element if exact same track AND valid non-errored stream is already loaded
     const hasSameSrc =
       this._currentTrack?.id === track.id &&
       this.audioEl &&
       this.audioEl.src &&
       this.audioEl.src !== window.location.href &&
-      (!this.audioEl.src.startsWith('blob:') || !this.audioEl.error) &&
+      !this.audioEl.error &&
       (!track.streamUrl || this.audioEl.src === track.streamUrl);
 
     if (hasSameSrc) {
       if (autoplay && !this._isPlaying) {
-        await this.play();
+        await this.play(origin, true);
       }
       return;
+    }
+
+    // If reloading the same track after a stream error, clear dead URL so fresh/fallback recovery runs
+    if (this._currentTrack?.id === track.id && this.audioEl?.error) {
+      const deadSrc = this.audioEl.src;
+      if (deadSrc && deadSrc !== window.location.href) {
+        this._failedUrls.add(deadSrc);
+        if (track.streamUrl === deadSrc) {
+          track.streamUrl = undefined;
+        }
+      }
+    } else if (track.streamUrl && track.streamUrl.includes('googlevideo.com') && !this._currentTrack) {
+      // Initial cold boot: never reuse a persisted googlevideo URL across app sessions
+      track.streamUrl = undefined;
     }
 
     await this.init();
@@ -863,13 +925,15 @@ export class AudioEngine {
     this._lastHandledErrorKey = '';
     this._lastHandledErrorAt = 0;
     this._nextShuffleIndex = null;
-    this._failedUrls.clear();
-    this._fallbackAttempts = 0;
+    if (this._currentTrack?.id !== track.id) {
+      this._failedUrls.clear();
+      this._fallbackAttempts = 0;
+    }
 
     // Immediately fade out & unload previous audio BEFORE resolving the next track
     // so an old song can never keep playing behind the new title/artwork.
     const switchingTracks = !!this._currentTrack && this._currentTrack.id !== track.id;
-    if (switchingTracks) {
+    if (switchingTracks || this.audioEl?.error) {
       await this.fadeOutAndClearAll(reqId, this._isPlaying ? 105 : 0);
       if (this._loadRequestId !== reqId) return;
     }
@@ -894,7 +958,7 @@ export class AudioEngine {
     // AND wait until network streamUrl resolves when missing so Party barriers never fire twice or without a URL.
     const alreadyHasStream = !!streamUrl && !streamUrl.startsWith('/api/');
     if (alreadyHasStream) {
-      this.onTrackChange?.(track);
+      this.onTrackChange?.(track, origin);
     }
 
     // Resolve exact quality variant (or missing streamUrl) cleanly without double-firing onTrackChange barriers
@@ -945,7 +1009,7 @@ export class AudioEngine {
     }
 
     if (!alreadyHasStream && this._loadRequestId === reqId) {
-      this.onTrackChange?.({ ...track });
+      this.onTrackChange?.({ ...track }, origin);
     }
 
     if (!streamUrl) {
@@ -981,10 +1045,13 @@ export class AudioEngine {
 
     // Never auto-play if a Party sync barrier paused this load request to synchronize all peers!
     if (autoplay && this._loadRequestId === reqId && this._pendingBarrierReqId !== reqId) {
+      this.armStreamLoadWatchdog(reqId, targetEl, 8500);
       if (switchingTracks && !this._partySyncMode) {
         this.rampInActiveVolume(targetEl, reqId, 120);
       }
-      await this.play();
+      await this.play(origin, true);
+    } else if (!autoplay && this._loadRequestId === reqId) {
+      this.onBuffering?.(false);
     }
 
     if (this._loadRequestId === reqId) {
@@ -1064,53 +1131,90 @@ export class AudioEngine {
     }
   }
 
-  async play() {
-    await this.init();
-    if (!this.audioEl || !this.corsAudio || !this.directAudio) return;
-
-    if ((!this.audioEl.src || this.audioEl.src === window.location.href || this.audioEl.error) && (this._currentTrack || this.queue.length > 0)) {
-      const track = this._currentTrack || this.queue[0];
-      await this.loadTrack(track, true);
+  async play(origin: 'local' | 'remote' = 'local', fromLoadTrack = false) {
+    if (this._playInFlight && !fromLoadTrack) {
       return;
     }
-
-    if (this.audioEl.ended) {
-      try { this.audioEl.currentTime = 0; } catch (_) {}
-    }
-
-    await this.ensureActiveAudioReady();
-    if (this.ctx && this.ctx.state === 'suspended') {
-      try {
-        await this.ctx.resume();
-      } catch (_) {}
-    }
-
+    this._playInFlight = true;
     try {
-      await this.audioEl.play();
-      this.emitPlayState(true);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
+      await this.init();
+      if (!this.audioEl || !this.corsAudio || !this.directAudio) return;
+
+      if ((!this.audioEl.src || this.audioEl.src === window.location.href || this.audioEl.error) && (this._currentTrack || this.queue.length > 0)) {
+        if (fromLoadTrack) {
+          this.onBuffering?.(false);
+          this.emitPlayState(false, origin);
+          return;
+        }
+        const track = this._currentTrack || this.queue[0];
+        if (this.audioEl.error && this.audioEl.src && this.audioEl.src !== window.location.href) {
+          this._failedUrls.add(this.audioEl.src);
+          if (track.streamUrl === this.audioEl.src) {
+            track.streamUrl = undefined;
+          }
+          this._fallbackAttempts = 0;
+          this._retriedLiveResolve = false;
+        }
+        await this.loadTrack(track, true, origin);
         return;
       }
-      if (err?.name === 'NotAllowedError') {
-        this.emitPlayState(false);
-        this.onAutoplayBlocked?.();
-        return;
+
+      if (this.audioEl.ended) {
+        try { this.audioEl.currentTime = 0; } catch (_) {}
       }
-      console.warn('[VEENA Engine] Play failed:', err);
-      if (err?.name === 'NotSupportedError' && !this.audioEl.error) {
-        this.handleStreamError();
+
+      await this.ensureActiveAudioReady();
+      if (this.ctx && this.ctx.state === 'suspended') {
+        try {
+          await this.ctx.resume();
+        } catch (_) {}
       }
+
+      if (this.audioEl.readyState < 2) {
+        this.onBuffering?.(true);
+        this.armStreamLoadWatchdog(this._loadRequestId, this.audioEl, 8500);
+      }
+
+      this.markPendingPlayOrigin(origin);
+      try {
+        await this.audioEl.play();
+        this.emitPlayState(true, origin);
+      } catch (err: any) {
+        this.markPendingPlayOrigin('local');
+        if (err?.name === 'AbortError') {
+          return;
+        }
+        if (err?.name === 'NotAllowedError') {
+          this.clearStreamLoadWatchdog();
+          this.onBuffering?.(false);
+          this.emitPlayState(false, origin);
+          this.onAutoplayBlocked?.();
+          return;
+        }
+        console.warn('[VEENA Engine] Play failed:', err);
+        if (err?.name === 'NotSupportedError' && !this.audioEl.error) {
+          this.handleStreamError();
+        } else {
+          this.clearStreamLoadWatchdog();
+          this.onBuffering?.(false);
+          this.emitPlayState(false, origin);
+        }
+      }
+    } finally {
+      this._playInFlight = false;
     }
   }
 
-  pause() {
+  pause(origin: 'local' | 'remote' = 'local') {
     this.cancelActiveCrossfade();
+    this.clearStreamLoadWatchdog();
+    this.onBuffering?.(false);
     ++this._syncPlayId;
     this.resolvePendingSyncPlay();
     if (!this.audioEl) return;
+    this.markPendingPlayOrigin(origin);
     this.audioEl.pause();
-    this.emitPlayState(false);
+    this.emitPlayState(false, origin);
   }
 
   togglePlay() {
@@ -1251,7 +1355,7 @@ export class AudioEngine {
         this.audioEl.error != null;
 
       if (needsLoad) {
-        await this.loadTrack(track, false);
+        await this.loadTrack(track, false, 'remote');
       } else if (this.audioEl && !this.audioEl.paused) {
         this._switchingTracks = true;
         try {
@@ -1370,13 +1474,14 @@ export class AudioEngine {
             return;
           }
           try {
+            this.markPendingPlayOrigin('remote');
             await this.audioEl.play();
             if (this._syncPlayId !== syncId) {
               try { this.audioEl.pause(); } catch (_) {}
               done();
               return;
             }
-            this.emitPlayState(true);
+            this.emitPlayState(true, 'remote');
             this.syncMediaSessionState(true);
             const driftAfterStart =
               trackPosition + (serverNow() - scheduledServerTime) / 1000 + getCompensationSeconds();
@@ -1413,12 +1518,13 @@ export class AudioEngine {
         if (Math.abs((this.audioEl.currentTime || 0) - clampTarget(targetTime)) > 0.04) {
           this.audioEl.currentTime = clampTarget(targetTime);
         }
+        this.markPendingPlayOrigin('remote');
         await this.audioEl.play();
         if (this._syncPlayId !== syncId) {
           try { this.audioEl.pause(); } catch (_) {}
           return;
         }
-        this.emitPlayState(true);
+        this.emitPlayState(true, 'remote');
         const postTarget =
           trackPosition + (serverNow() - scheduledServerTime) / 1000 + getCompensationSeconds();
         if (postTarget >= 0 && Math.abs(this.audioEl.currentTime - postTarget) > 0.045) {
@@ -1505,10 +1611,13 @@ export class AudioEngine {
     }
   }
 
-  private handleStreamError() {
+  private handleStreamError(fromWatchdog = false) {
     if (!this._currentTrack) return;
+    this.clearStreamLoadWatchdog();
     if (this._currentTrack.source === 'local' && (!this._currentTrack.streamUrl?.startsWith('http://') || this._retriedDirect)) {
       console.warn('[VEENA Engine] Local track decode/stream issue:', this._currentTrack.title);
+      this.onBuffering?.(false);
+      this.emitPlayState(false);
       this.onError?.('Unable to play local file');
       return;
     }
@@ -1516,19 +1625,23 @@ export class AudioEngine {
     const reqId = this._loadRequestId;
     const curSrc = this.audioEl?.src || this._currentTrack.streamUrl || '';
     const errKey = `${reqId}:${curSrc}`;
-    if (errKey === this._lastHandledErrorKey && now - this._lastHandledErrorAt < 350) {
+    if (!fromWatchdog && errKey === this._lastHandledErrorKey && now - this._lastHandledErrorAt < 350) {
+      return;
+    }
+    if (this._resolvingFallbackReqId === reqId) {
       return;
     }
     this._lastHandledErrorKey = errKey;
     this._lastHandledErrorAt = now;
     const savedPos = this.audioEl?.currentTime || 0;
 
-    // 1. If CORS element failed on a valid stream URL, retry exact URL directly without CORS before falling back
+    // 1. If cross-origin CORS element failed, retry directly without CORS (skip same-origin /api/ proxies)
     if (
       this.audioEl === this.corsAudio &&
       !this._retriedDirect &&
       this.directAudio &&
-      this._currentTrack.streamUrl
+      this._currentTrack.streamUrl &&
+      !curSrc.includes('/api/innertube/stream')
     ) {
       this._retriedDirect = true;
       this._lastStreamErrorTime = now;
@@ -1538,6 +1651,7 @@ export class AudioEngine {
       this.directAudio.volume = this._muted ? 0 : this._volume;
       this.directAudio.src = this._currentTrack.streamUrl;
       this.directAudio.load();
+      this.armStreamLoadWatchdog(reqId, this.directAudio, 8500);
       this.syncNativeHardwareEq();
       this.updatePartyDelayNode(false);
       if (savedPos > 0.8) {
@@ -1553,13 +1667,12 @@ export class AudioEngine {
       this._failedUrls.add(curSrc);
     }
 
-    // Anti-flutter debounce between cascading fallback attempts
-    if (this._retriedLiveResolve && now - this._lastStreamErrorTime < 900) return;
     this._lastStreamErrorTime = now;
 
     // 2. Multi-tier cascade: _320 -> _160 -> _96 -> fresh Saavn decrypt -> mirror search -> YouTube IOS/Proxy
     if (this._fallbackAttempts < 3 && this.audioEl) {
       this._retriedLiveResolve = true;
+      this._resolvingFallbackReqId = reqId;
       this._fallbackAttempts += 1;
       const failedTrack = this._currentTrack;
       if (this.audioEl.src?.startsWith('blob:')) {
@@ -1569,8 +1682,8 @@ export class AudioEngine {
       this.onBuffering?.(true);
       resolveFallbackStreamForTrack(failedTrack, this._quality, this._failedUrls)
         .then((fallback) => {
+          if (this._resolvingFallbackReqId === reqId) this._resolvingFallbackReqId = 0;
           if (this._loadRequestId !== reqId || this._currentTrack?.id !== failedTrack.id || !this.audioEl) return;
-          this.onBuffering?.(false);
           if (fallback?.streamUrl) {
             failedTrack.streamUrl = fallback.streamUrl;
             if (fallback.source) failedTrack.source = fallback.source;
@@ -1579,8 +1692,10 @@ export class AudioEngine {
 
             const targetEl = this.isCorsFriendlyUrl(fallback.streamUrl) ? this.corsAudio : this.directAudio;
             if (targetEl) {
+              this._switchingTracks = true;
               try { this.corsAudio?.pause(); } catch (_) {}
               try { this.directAudio?.pause(); } catch (_) {}
+              this._switchingTracks = false;
               this.audioEl = targetEl;
               this._retriedDirect = targetEl === this.directAudio;
               targetEl.muted = this._muted;
@@ -1594,15 +1709,25 @@ export class AudioEngine {
               this.updatePartyDelayNode(false);
               targetEl.src = fallback.streamUrl;
               targetEl.load();
+              this.armStreamLoadWatchdog(reqId, targetEl, 8500);
               if (savedPos > 0.8) {
                 targetEl.addEventListener('loadedmetadata', () => {
                   try { if (this._loadRequestId === reqId) targetEl.currentTime = savedPos; } catch (_) {}
                 }, { once: true });
               }
-              targetEl.play().catch(() => {});
+              targetEl.play().catch((err) => {
+                if (err?.name === 'NotAllowedError') {
+                  this.clearStreamLoadWatchdog();
+                  this.onBuffering?.(false);
+                  this.emitPlayState(false);
+                }
+              });
               return;
             }
           }
+          this.clearAudioElement(this.corsAudio);
+          this.clearAudioElement(this.directAudio);
+          this.onBuffering?.(false);
           if (this.gainNode && this.webAudioConnected) {
             this.gainNode.gain.value = this.getEffectiveVolume();
           }
@@ -1610,7 +1735,10 @@ export class AudioEngine {
           this.onError?.(`Unable to play "${failedTrack.title}" — no healthy stream found`);
         })
         .catch(() => {
+          if (this._resolvingFallbackReqId === reqId) this._resolvingFallbackReqId = 0;
           if (this._loadRequestId !== reqId || this._currentTrack?.id !== failedTrack.id) return;
+          this.clearAudioElement(this.corsAudio);
+          this.clearAudioElement(this.directAudio);
           this.onBuffering?.(false);
           if (this.gainNode && this.webAudioConnected) {
             this.gainNode.gain.value = this.getEffectiveVolume();
@@ -1620,6 +1748,9 @@ export class AudioEngine {
       return;
     }
 
+    this.clearAudioElement(this.corsAudio);
+    this.clearAudioElement(this.directAudio);
+    this.onBuffering?.(false);
     if (this.gainNode && this.webAudioConnected) {
       this.gainNode.gain.value = this.getEffectiveVolume();
     }
@@ -2008,7 +2139,7 @@ export class AudioEngine {
     if (this.queue[this.queueIndex]?.id === updatedTrack.id) {
       this.queue[this.queueIndex] = updatedTrack;
     }
-    this.onTrackChange?.(updatedTrack);
+    this.onTrackChange?.(updatedTrack, 'remote');
     this.updateMediaSession(updatedTrack);
 
     if (nextUrl && nextUrl !== this.audioEl.src) {
@@ -2363,7 +2494,13 @@ export class AudioEngine {
         album: t.album,
         duration: t.duration,
         artworkUrl: t.artworkUrl,
-        streamUrl: t.streamUrl && !t.streamUrl.includes('itunes.apple.com') && !t.streamUrl.startsWith('blob:') ? t.streamUrl : undefined,
+        streamUrl:
+          t.streamUrl &&
+          !t.streamUrl.includes('itunes.apple.com') &&
+          !t.streamUrl.includes('googlevideo.com') &&
+          !t.streamUrl.startsWith('blob:')
+            ? t.streamUrl
+            : undefined,
         ytVideoId: t.ytVideoId,
         source: t.source,
         quality: t.quality,
@@ -2403,8 +2540,15 @@ export class AudioEngine {
       if (!t || !t.id || t.id === 'am_1' || (t.streamUrl && t.streamUrl.includes('itunes.apple.com'))) {
         return { track: null, queue: [], queueIndex: 0 };
       }
+      if (t.streamUrl && t.streamUrl.includes('googlevideo.com')) {
+        t.streamUrl = undefined;
+      }
       const q: Track[] = Array.isArray(s.lastQueue)
-        ? s.lastQueue.filter((x: Track) => x && x.id && x.id !== 'am_1')
+        ? s.lastQueue
+            .filter((x: Track) => x && x.id && x.id !== 'am_1')
+            .map((x: Track) =>
+              x.streamUrl && x.streamUrl.includes('googlevideo.com') ? { ...x, streamUrl: undefined } : x
+            )
         : [t];
       const finalQ = q.length > 0 ? q : [t];
       const matchIdx = finalQ.findIndex((x) => x.id === t.id);
@@ -2479,6 +2623,7 @@ export class AudioEngine {
 
   destroy() {
     this.pause();
+    this.clearStreamLoadWatchdog();
     this.cancelRampTimer();
     this.resolvePendingSyncPlay();
     this.cancelActiveCrossfade();

@@ -748,8 +748,34 @@ export async function resolveFallbackStreamForTrack(
   preferredQuality: AudioQuality = 'high',
   failedUrls: ReadonlySet<string> = new Set()
 ): Promise<ResolvedStreamVariant | null> {
-  const isFresh = (url?: string): url is string =>
-    !!url && !failedUrls.has(url) && !url.includes('audio-ssl.itunes.apple.com');
+  const normalizedFailedPaths = new Set<string>();
+  const failedYtIds = new Set<string>();
+  let failedGooglevideoCount = 0;
+  for (const raw of failedUrls) {
+    if (raw.includes('googlevideo.com')) {
+      failedGooglevideoCount += 1;
+    }
+    try {
+      const parsed = new URL(raw, 'http://localhost');
+      normalizedFailedPaths.add(parsed.pathname + parsed.search);
+      if (parsed.pathname.includes('/api/innertube/stream')) {
+        const vid = parsed.searchParams.get('id');
+        if (vid) failedYtIds.add(vid);
+      }
+    } catch {}
+  }
+  if (track.ytVideoId && failedGooglevideoCount >= 1) {
+    failedYtIds.add(track.ytVideoId);
+  }
+
+  const isFresh = (url?: string): url is string => {
+    if (!url || failedUrls.has(url) || url.includes('audio-ssl.itunes.apple.com')) return false;
+    try {
+      const parsed = new URL(url, 'http://localhost');
+      if (normalizedFailedPaths.has(parsed.pathname + parsed.search)) return false;
+    } catch {}
+    return true;
+  };
 
   const normCore = (s: string) =>
     (s || '')
@@ -816,19 +842,39 @@ export async function resolveFallbackStreamForTrack(
     }
   }
 
-  // Step 3: Search alternative JioSaavn upload or mirror
-  const cleanTitle = track.title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').trim();
+  // Step 3: Search alternative JioSaavn upload or mirror (clean pipe/SEO suffixes from YouTube titles)
+  const cleanTitle = track.title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+  const titleSegments = cleanTitle.split(/\s*[|–—]\s*/).map((s) => s.trim()).filter(Boolean);
+  const primaryTitle = titleSegments[0] || cleanTitle;
+  const secondaryTitle = titleSegments[1] || '';
   const cleanArtist = track.artist.split(',')[0].replace(/feat\..*/i, '').trim();
-  const q = `${cleanTitle} ${cleanArtist}`.trim() || track.title;
-  const altSongs = await saavnSearchSongs(q, 'medium', 6);
-  for (const cand of altSongs) {
-    if (matchesTitle(track.title, cand.title) && isFresh(cand.streamUrl)) {
-      return { streamUrl: cand.streamUrl, isTrueLossless: false, formatBadge: '160k AAC' };
+  const skipArtistInQuery = /official|vevo|records|music|t-series|tips|sony|zee|saregama|speed|yrf/i.test(cleanArtist);
+
+  const searchQueries: string[] = [];
+  if (!cleanTitle.includes('|') && cleanTitle.length <= 48) {
+    searchQueries.push(skipArtistInQuery ? cleanTitle : `${cleanTitle} ${cleanArtist}`.trim());
+  }
+  if (secondaryTitle) {
+    searchQueries.push(`${primaryTitle} ${secondaryTitle}`.trim());
+  }
+  searchQueries.push(primaryTitle);
+  if (!skipArtistInQuery && cleanArtist && primaryTitle !== cleanTitle) {
+    searchQueries.push(`${primaryTitle} ${cleanArtist}`.trim());
+  }
+
+  const targetMatchTitle = primaryTitle.length >= 3 ? primaryTitle : track.title;
+  const saavnQ = preferredQuality === 'low' ? 'low' : 'medium';
+  for (const q of Array.from(new Set(searchQueries)).filter(Boolean)) {
+    const altSongs = await saavnSearchSongs(q, saavnQ, 6);
+    for (const cand of altSongs) {
+      if ((matchesTitle(targetMatchTitle, cand.title) || matchesTitle(track.title, cand.title)) && isFresh(cand.streamUrl)) {
+        return { streamUrl: cand.streamUrl, isTrueLossless: false, formatBadge: saavnQ === 'low' ? '96k AAC' : '160k AAC' };
+      }
     }
   }
 
-  // Step 4: Cross-provider YouTube Audio fallback (IOS InnerTube on native, proxy on Web)
-  if (track.ytVideoId) {
+  // Step 4: Cross-provider YouTube Audio fallback (skipping videoIds/URLs that already failed)
+  if (track.ytVideoId && !failedYtIds.has(track.ytVideoId)) {
     if (Capacitor.isNativePlatform()) {
       const ytVar = await resolveNativeInnerTubeVariant(track.ytVideoId, preferredQuality);
       if (isFresh(ytVar.url)) {
@@ -842,10 +888,15 @@ export async function resolveFallbackStreamForTrack(
     }
   }
 
-  const ytHits = await searchInnerTube(q);
-  for (const yt of ytHits.slice(0, 3)) {
-    if (!yt.ytVideoId) continue;
-    if (!matchesTitle(track.title, yt.title)) continue;
+  if (failedGooglevideoCount >= 2) {
+    return null;
+  }
+
+  const ytQuery = (skipArtistInQuery ? primaryTitle : `${primaryTitle} ${cleanArtist}`).trim() || track.title;
+  const ytHits = await searchInnerTube(ytQuery);
+  for (const yt of ytHits.slice(0, 2)) {
+    if (!yt.ytVideoId || failedYtIds.has(yt.ytVideoId)) continue;
+    if (!matchesTitle(targetMatchTitle, yt.title) && !matchesTitle(track.title, yt.title)) continue;
     if (Capacitor.isNativePlatform()) {
       const ytVar = await resolveNativeInnerTubeVariant(yt.ytVideoId, preferredQuality);
       if (isFresh(ytVar.url)) {
@@ -1077,14 +1128,14 @@ export async function fetchRichSuggestions(query: string, signal?: AbortSignal):
   return out.slice(0, 8);
 }
 
-export async function fetchSearchSuggestions(query: string): Promise<string[]> {
+export async function fetchSearchSuggestions(query: string, signal?: AbortSignal): Promise<string[]> {
   if (!query.trim()) return [];
   const suggestPromise = (async (): Promise<string[]> => {
     try {
       const target = Capacitor.isNativePlatform()
         ? `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(query)}`
         : `/api/suggest?q=${encodeURIComponent(query)}`;
-      const res = await fetch(target, { signal: getTimeoutSignal(2500) });
+      const res = await fetch(target, { signal: getTimeoutSignal(2500, signal) });
       if (!res.ok) return [];
       const arr = await res.json();
       return Array.isArray(arr?.[1]) ? arr[1].slice(0, 6) : [];
@@ -1094,10 +1145,14 @@ export async function fetchSearchSuggestions(query: string): Promise<string[]> {
   })();
 
   const [saavnSug, ytSug] = await Promise.all([saavnAutocomplete(query), suggestPromise]);
-  const merged = new Set<string>();
-  for (const s of saavnSug) merged.add(s);
-  for (const y of ytSug) merged.add(y);
-  return Array.from(merged).slice(0, 8);
+  if (signal?.aborted) return [];
+  const merged = new Map<string, string>();
+  for (const s of [...ytSug, ...saavnSug]) {
+    const clean = String(s || '').trim();
+    const key = clean.toLowerCase();
+    if (clean && !merged.has(key)) merged.set(key, clean);
+  }
+  return Array.from(merged.values()).slice(0, 6);
 }
 
 export async function buildArtistMixTracks(artistId: string, quality: AudioQuality = 'high'): Promise<SearchResult[]> {
@@ -1128,57 +1183,73 @@ export async function resolveNativeInnerTubeVariant(
     return `${kbps}k ${codec}`;
   };
 
-  try {
-    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
-      },
-      body: JSON.stringify({
-        videoId,
-        context: {
-          client: {
-            clientName: 'IOS',
-            clientVersion: '20.10.4',
-            deviceModel: 'iPhone16,2',
-            hl: 'en',
-            gl: 'IN',
-          },
-        },
-      }),
-      signal: getTimeoutSignal(4500),
-    });
-    if (!res.ok) return { url: '', formatBadge: '131k AAC' };
-    const json = await res.json();
-    const formats = [
-      ...(json?.streamingData?.adaptiveFormats || []),
-      ...(json?.streamingData?.formats || []),
-    ].filter((f: any) => (f.mimeType || '').includes('audio') && f.url);
-    if (!formats.length) {
-      const fallbackCombined = (json?.streamingData?.formats || []).find((f: any) => f?.url);
-      return {
-        url: fallbackCombined?.url || '',
-        formatBadge: fallbackCombined ? formatLabelFrom(fallbackCombined) : '128k AAC',
-      };
-    }
+  // Prefer IOS first for native HTMLAudioElement AAC MP4 compatibility (131k AAC),
+  // falling back to ANDROID only if IOS yields no playable audio formats.
+  const clientAttempts = [
+    {
+      ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      headers: { 'X-YouTube-Client-Name': '5', 'X-YouTube-Client-Version': '20.10.4' },
+      client: { clientName: 'IOS', clientVersion: '20.10.4', deviceModel: 'iPhone16,2', hl: 'en', gl: 'IN' },
+    },
+    {
+      ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
+      headers: { 'X-YouTube-Client-Name': '3', 'X-YouTube-Client-Version': '20.10.38' },
+      client: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'en', gl: 'IN' },
+    },
+  ];
 
-    formats.sort((a: any, b: any) => (a.bitrate || 0) - (b.bitrate || 0));
-    let chosen: any;
-    if (quality === 'low') {
-      chosen = formats[0];
-    } else if (quality === 'medium') {
-      chosen = formats.find((f: any) => (f.bitrate || 0) >= 110000) || formats[Math.floor(formats.length / 2)];
-    } else {
-      chosen = formats[formats.length - 1];
-    }
-    return {
-      url: chosen?.url || '',
-      formatBadge: formatLabelFrom(chosen),
-    };
-  } catch {
-    return { url: '', formatBadge: '131k AAC' };
+  for (const cfg of clientAttempts) {
+    try {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': cfg.ua,
+          ...cfg.headers,
+        },
+        body: JSON.stringify({
+          videoId,
+          contentCheckOk: true,
+          racyCheckOk: true,
+          context: { client: cfg.client },
+        }),
+        signal: getTimeoutSignal(4500),
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const formats = [
+        ...(json?.streamingData?.adaptiveFormats || []),
+        ...(json?.streamingData?.formats || []),
+      ].filter((f: any) => (f.mimeType || '').includes('audio') && f.url);
+      if (!formats.length) {
+        const fallbackCombined = (json?.streamingData?.formats || []).find((f: any) => f?.url);
+        if (fallbackCombined?.url) {
+          return { url: fallbackCombined.url, formatBadge: formatLabelFrom(fallbackCombined) };
+        }
+        continue;
+      }
+
+      // Strongly prefer AAC (audio/mp4) over WebM OPUS on WebView <audio> to avoid cue-less stalls
+      const mp4Audio = formats.filter((f: any) => (f.mimeType || '').toLowerCase().includes('mp4'));
+      const pool = mp4Audio.length > 0 ? mp4Audio : formats;
+      pool.sort((a: any, b: any) => (a.bitrate || 0) - (b.bitrate || 0));
+      let chosen: any;
+      if (quality === 'low') {
+        chosen = pool[0];
+      } else if (quality === 'medium') {
+        chosen = pool.find((f: any) => (f.bitrate || 0) >= 95000) || pool[Math.floor(pool.length / 2)];
+      } else {
+        chosen = pool[pool.length - 1];
+      }
+      if (chosen?.url) {
+        return {
+          url: chosen.url,
+          formatBadge: formatLabelFrom(chosen),
+        };
+      }
+    } catch {}
   }
+  return { url: '', formatBadge: '131k AAC' };
 }
 
 export async function resolveNativeInnerTubeStream(
