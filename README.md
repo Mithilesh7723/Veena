@@ -6,7 +6,7 @@
 
 **Sound beyond the soul.**
 
-[![Download APK](https://img.shields.io/badge/Download-Android%20APK%20v1.0.0-FA2D48?style=flat-square)](https://github.com/Mithilesh7723/Veena/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-Android%20APK-FA2D48?style=flat-square)](https://github.com/Mithilesh7723/Veena/releases/latest)
 [![Website](https://img.shields.io/badge/Website-mithilesh7723.github.io%2FVeena-18181B?style=flat-square)](https://mithilesh7723.github.io/Veena/)
 [![Privacy](https://img.shields.io/badge/Privacy-Zero%20Telemetry-10B981?style=flat-square)](PRIVACY.md)
 
@@ -22,7 +22,7 @@
 
 ## Download
 
-Get the signed Android release (`v1.0.0`, 3.7 MB, Android 6.0+) from **[Releases](https://github.com/Mithilesh7723/Veena/releases/latest)** or **[mithilesh7723.github.io/Veena](https://mithilesh7723.github.io/Veena/)**.
+Get the signed Android release (`3.8 MB`, Android 6.0+) from **[Releases](https://github.com/Mithilesh7723/Veena/releases/latest)** or **[mithilesh7723.github.io/Veena](https://mithilesh7723.github.io/Veena/)**.
 
 - Verify authenticity before installing via our [signing certificate fingerprint](SECURITY.md).
 - Track automatic updates in **[Obtainium](https://obtainium.imranr.dev/)** using `https://github.com/Mithilesh7723/Veena`.

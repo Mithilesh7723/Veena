@@ -1,8 +1,13 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { readFileSync } from 'fs';
 import { handleCatalogMiddleware } from './server/catalogMiddleware.js';
 import { getLocalIp, startEmbeddedPartyServer } from './server/partyServer.js';
+
+const pkg = JSON.parse(readFileSync(path.resolve(__dirname, './package.json'), 'utf8'));
+const appVersion = String(pkg.version || '1.0.1');
+const buildDateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '.');
 
 function veenaCatalogPlugin(): Plugin {
   const attach = (middlewares: any) => {
@@ -45,6 +50,10 @@ function veenaCatalogPlugin(): Plugin {
 
 // https://vitejs.dev/config/
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+    __APP_BUILD__: JSON.stringify(`Build ${buildDateStamp}`),
+  },
   plugins: [react(), veenaCatalogPlugin()],
   resolve: {
     alias: {

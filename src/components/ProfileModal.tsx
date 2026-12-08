@@ -20,6 +20,13 @@ import { hapticSelection, hapticSuccess, hapticLight, hapticMedium, isHapticsEna
 import { registerBackHandler } from '@/services/backHandler';
 import { partyClient } from '@/services/partySync';
 import { engine } from '@/services/audioEngine';
+import {
+  APP_VERSION,
+  APP_BUILD,
+  checkForAppUpdate,
+  formatBytesCompact,
+  type AppUpdateInfo,
+} from '@/services/appUpdate';
 import { NativeMediaNotification, mediaNotificationService } from '@/services/mediaNotification';
 import AvatarIcon, {
   AVATAR_PRESETS,
@@ -36,9 +43,6 @@ interface ProfileModalProps {
   onRestoreComplete?: () => void;
   onOpenStandBy?: () => void;
 }
-
-const APP_VERSION = 'v2.4.0';
-const APP_BUILD = 'Build 2026.11.27';
 
 export default function ProfileModal({
   onClose,
@@ -168,8 +172,9 @@ export default function ProfileModal({
     }
   }, [showWidgetSheet, isNative, refreshWidgetStatus]);
 
-  // Check for updates simulation
+  // App release update checking
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
 
   // Help & Support Modal state
@@ -323,37 +328,41 @@ export default function ProfileModal({
     }
   };
 
+  useEffect(() => {
+    let active = true;
+    checkForAppUpdate({ force: false })
+      .then((info) => {
+        if (!active) return;
+        setUpdateInfo(info);
+        if (info.status === 'update_available') {
+          setUpdateMessage(`Update v${info.latestVersion} available`);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleCheckUpdates = async () => {
     hapticSelection();
     setCheckingUpdates(true);
     setUpdateMessage(null);
-    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const tid = ac ? setTimeout(() => ac.abort(), 4000) : null;
     try {
-      const res = await fetch('https://api.github.com/repos/horizonflare/veena-music/releases/latest', {
-        signal: ac?.signal,
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const remoteTag = String(data?.tag_name || '').replace(/^v/i, '').trim();
-        const localTag = APP_VERSION.replace(/^v/i, '').trim();
-        if (remoteTag && remoteTag !== localTag) {
-          setUpdateMessage(`Update v${remoteTag} available (current v${localTag}).`);
-        } else {
-          setUpdateMessage(`You are up to date (v${localTag}).`);
-        }
+      const info = await checkForAppUpdate({ force: true });
+      setUpdateInfo(info);
+      if (info.status === 'update_available') {
+        setUpdateMessage(`VEENA v${info.latestVersion} is ready to download.`);
+        hapticSuccess();
+      } else if (info.status === 'up_to_date') {
+        setUpdateMessage(`You are on the latest version (v${info.currentVersion}).`);
+        hapticLight();
       } else {
-        setUpdateMessage(`Current build ${APP_VERSION} • remote release check unavailable (${res.status}).`);
+        setUpdateMessage(`Current build ${APP_VERSION} • offline or release check unavailable.`);
+        hapticLight();
       }
-      hapticLight();
-    } catch {
-      setUpdateMessage(`Current build ${APP_VERSION} • connect to check remote releases.`);
-      hapticLight();
     } finally {
-      if (tid) clearTimeout(tid);
       setCheckingUpdates(false);
-      setTimeout(() => setUpdateMessage(null), 4000);
     }
   };
 
@@ -858,29 +867,75 @@ export default function ProfileModal({
               </div>
 
             {/* App Version */}
-            <div className="flex items-center justify-between p-3 border-t border-white/[0.04]">
-              <div className="flex items-center gap-2.5">
-                <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/70">
-                  <Info size={13} />
+            <div className="p-3 border-t border-white/[0.04] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/70">
+                    <Info size={13} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-white font-semibold text-xs">Version {APP_VERSION}</p>
+                      {updateInfo?.status === 'update_available' && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#FA2D48]/20 border border-[#FA2D48]/40 text-[#FA2D48] text-[9px] font-bold uppercase tracking-wide">
+                          Update v{updateInfo.latestVersion}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-white/40 text-[10px] font-mono">{APP_BUILD}</p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-white font-semibold text-xs">Version {APP_VERSION}</p>
-                  <p className="text-white/40 text-[10px] font-mono">{APP_BUILD}</p>
-                </div>
+
+                <button
+                  onClick={handleCheckUpdates}
+                  disabled={checkingUpdates}
+                  className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[11px] font-medium text-white/80 active:scale-95 transition-all flex items-center gap-1.5"
+                >
+                  <RefreshCw size={10} className={checkingUpdates ? 'animate-spin' : ''} />
+                  <span>{checkingUpdates ? 'Checking…' : 'Check'}</span>
+                </button>
               </div>
 
-              <button
-                onClick={handleCheckUpdates}
-                disabled={checkingUpdates}
-                className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[11px] font-medium text-white/80 active:scale-95 transition-all flex items-center gap-1.5"
-              >
-                <RefreshCw size={10} className={checkingUpdates ? 'animate-spin' : ''} />
-                <span>{checkingUpdates ? 'Checking…' : 'Check'}</span>
-              </button>
+              {updateInfo?.status === 'update_available' && (
+                <div className="rounded-xl bg-[#FA2D48]/10 border border-[#FA2D48]/30 p-2.5 space-y-2 veena-fade-in">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-white font-semibold text-[11px]">
+                      VEENA v{updateInfo.latestVersion} available
+                      {updateInfo.sizeBytes ? ` · ${formatBytesCompact(updateInfo.sizeBytes)}` : ''}
+                    </p>
+                  </div>
+                  {updateInfo.notes && (
+                    <p className="text-white/65 text-[10px] leading-relaxed line-clamp-2">
+                      {updateInfo.notes}
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <a
+                      href={updateInfo.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => hapticMedium()}
+                      className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-bold text-[11px] shadow-md active:scale-95 transition-all"
+                    >
+                      <Download size={12} />
+                      <span>Download APK</span>
+                    </a>
+                    <a
+                      href={updateInfo.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => hapticLight()}
+                      className="py-1.5 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white/80 font-semibold text-[11px] active:scale-95 transition-all"
+                    >
+                      Notes
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
-          {updateMessage && (
+          {updateMessage && updateInfo?.status !== 'update_available' && (
             <p className="text-center text-xs text-white/80 font-medium veena-fade-in">
               {updateMessage}
             </p>

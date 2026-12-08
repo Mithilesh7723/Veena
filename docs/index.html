@@ -37,21 +37,21 @@
         height="112"
         fetchpriority="high"
       >
-      <p class="eyebrow">Horizon Flare India · v1.0.0</p>
+      <p id="release-eyebrow" class="eyebrow">Horizon Flare India · v1.0.1</p>
       <h1 id="hero-title">Sound beyond the soul.</h1>
       <p class="subtitle">
         A high-fidelity music player and shared listening experience for Android—driven by the Flare Acoustic Engine for precision tuning, spatial depth, and real-time multi-device sync.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.0.0/Veena-v1.0.0-release.apk">
-          Download APK (v1.0.0)
+        <a id="download-apk-btn" class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.0.1/Veena-v1.0.1-release.apk">
+          Download APK (v1.0.1)
         </a>
-        <a class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.0.0">
+        <a id="release-notes-btn" class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.0.1">
           Release Notes
         </a>
       </div>
       <div class="meta-pills">
-        <span class="pill pill-emerald">Signed Android Release · 3.7 MB</span>
+        <span id="release-size-pill" class="pill pill-emerald">Signed Android Release · 3.8 MB</span>
         <span class="pill">Android 6.0+</span>
         <span class="pill">Zero Ads · Zero Tracking</span>
       </div>
@@ -151,6 +151,45 @@
         }
       });
     }
+
+    (async function syncLatestRelease() {
+      try {
+        const res = await fetch('https://api.github.com/repos/Mithilesh7723/Veena/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json' }
+        });
+        if (!res.ok) return;
+        const rel = await res.json();
+        const tag = String(rel.tag_name || '').trim();
+        if (!tag) return;
+        const apks = Array.isArray(rel.assets)
+          ? rel.assets.filter((a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk') && a.browser_download_url)
+          : [];
+        const asset =
+          apks.find((a) => a.name === `Veena-${tag}-release.apk`) ||
+          apks.find((a) => a.name.toLowerCase().startsWith('veena-')) ||
+          apks[0];
+
+        const eyebrow = document.getElementById('release-eyebrow');
+        const dlBtn = document.getElementById('download-apk-btn');
+        const notesBtn = document.getElementById('release-notes-btn');
+        const sizePill = document.getElementById('release-size-pill');
+
+        if (eyebrow) eyebrow.textContent = `Horizon Flare India · ${tag}`;
+        if (notesBtn && rel.html_url) notesBtn.href = rel.html_url;
+        if (dlBtn && asset) {
+          dlBtn.href = asset.browser_download_url;
+          dlBtn.textContent = `Download APK (${tag})`;
+        } else if (dlBtn) {
+          dlBtn.textContent = `Download APK (${tag})`;
+        }
+        if (sizePill && typeof asset?.size === 'number' && asset.size > 0) {
+          const mb = (asset.size / (1024 * 1024)).toFixed(1);
+          sizePill.textContent = `Signed Android Release · ${mb} MB`;
+        }
+      } catch {
+        // Static fallback already points to signed release
+      }
+    })();
   </script>
 </body>
 </html>
