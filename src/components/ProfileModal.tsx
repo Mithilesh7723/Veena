@@ -785,14 +785,14 @@ export default function ProfileModal({
 
               {/* Homescreen Widgets (Shown ONLY in Native Android App) */}
               {isNative && (
-                <div className="flex items-center justify-between p-3 border-t border-white/[0.04]">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-[#D4AF37]">
+                <div className="flex items-center justify-between gap-2 p-3 border-t border-white/[0.04]">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-[#D4AF37] flex-shrink-0">
                       <Disc3 size={13} />
                     </div>
-                    <div>
-                      <p className="text-white font-semibold text-xs">Homescreen Widgets</p>
-                      <p className="text-white/40 text-[10px]">Obsidian acoustic glass suite</p>
+                    <div className="min-w-0">
+                      <p className="text-white font-semibold text-xs truncate">Homescreen Widgets</p>
+                      <p className="text-white/40 text-[10px] truncate">Obsidian acoustic glass suite</p>
                     </div>
                   </div>
 
@@ -801,7 +801,7 @@ export default function ProfileModal({
                       hapticSelection();
                       setShowWidgetSheet(true);
                     }}
-                    className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-medium text-white/90 active:scale-95 transition-all flex items-center gap-1"
+                    className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-medium text-white/90 whitespace-nowrap flex-shrink-0 active:scale-95 transition-all flex items-center gap-1"
                     title="Configure Homescreen Widgets"
                   >
                     <span>Configure</span>
@@ -812,20 +812,20 @@ export default function ProfileModal({
 
               {/* Install Desktop App (Shown ONLY on Web Browser / Desktop) */}
               {!isNative && !pwaInstalled && (
-                <div className="flex items-center justify-between p-3 border-t border-white/[0.04]">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+                <div className="flex items-center justify-between gap-2 p-3 border-t border-white/[0.04]">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 flex-shrink-0">
                       <MonitorDown size={13} />
                     </div>
-                    <div>
-                      <p className="text-white font-semibold text-xs">Install Desktop App</p>
-                      <p className="text-white/40 text-[10px]">Windows, macOS & Linux standalone app</p>
+                    <div className="min-w-0">
+                      <p className="text-white font-semibold text-xs truncate">Install Desktop App</p>
+                      <p className="text-white/40 text-[10px] truncate">Windows, macOS & Linux standalone app</p>
                     </div>
                   </div>
 
                   <button
                     onClick={handleInstallPwa}
-                    className="px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[10px] font-semibold text-emerald-400 active:scale-95 transition-all flex items-center gap-1"
+                    className="px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[10px] font-semibold text-emerald-400 whitespace-nowrap flex-shrink-0 active:scale-95 transition-all flex items-center gap-1"
                     title="Install Desktop App"
                   >
                     <Download size={10} />
@@ -955,20 +955,20 @@ export default function ProfileModal({
                 hapticSelection();
                 setShowHelpModal(true);
               }}
-              className="w-full flex items-center justify-between p-3 hover:bg-white/[0.04] transition-colors text-left group active:scale-[0.99]"
+              className="w-full flex items-center justify-between gap-2 p-3 hover:bg-white/[0.04] transition-colors text-left group active:scale-[0.99]"
             >
-              <div className="flex items-center gap-2.5">
-                <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#FA2D48]/20 to-white/10 border border-[#FA2D48]/30 flex items-center justify-center text-[#FA2D48]">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#FA2D48]/20 to-white/10 border border-[#FA2D48]/30 flex items-center justify-center text-[#FA2D48] flex-shrink-0">
                   <HelpCircle size={13} />
                 </div>
-                <div>
-                  <p className="text-white font-semibold text-xs">Help & Suggestions</p>
-                  <p className="text-white/40 text-[10px]">Ask for assistance or submit feature ideas</p>
+                <div className="min-w-0">
+                  <p className="text-white font-semibold text-xs truncate">Help & Suggestions</p>
+                  <p className="text-white/40 text-[10px] truncate">Ask for assistance or submit feature ideas</p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <span className="px-2.5 py-1 rounded-full bg-white/[0.08] group-hover:bg-white/[0.14] border border-white/15 text-[11px] font-semibold text-white/90 transition-all flex items-center gap-1">
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <span className="px-2.5 py-1 rounded-full bg-white/[0.08] group-hover:bg-white/[0.14] border border-white/15 text-[11px] font-semibold text-white/90 whitespace-nowrap transition-all flex items-center gap-1">
                   <span>Get Help</span>
                 </span>
               </div>
