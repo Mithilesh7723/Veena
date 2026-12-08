@@ -107,9 +107,15 @@ export interface Track {
   queueOrigin?: 'context' | 'play_next' | 'added' | 'autoplay';
 }
 
+export interface LyricWord {
+  time: number; // seconds
+  text: string;
+}
+
 export interface LyricLine {
   time: number; // seconds
   text: string;
+  words?: LyricWord[];
 }
 
 export interface Album {

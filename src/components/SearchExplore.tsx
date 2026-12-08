@@ -25,6 +25,7 @@ import CollectionDetailModal from './CollectionDetailModal';
 interface SearchExploreProps {
   quality: AudioQuality;
   currentTrackId?: string;
+  initialQuery?: { term: string; nonce: number } | null;
   onSelectTrack: (result: SearchResult, results?: SearchResult[], mode?: 'smart_insert' | 'replace') => void;
   onPlayAlbum?: (tracks: Track[], title: string, artworkUrl?: string) => void;
   onAddToQueue?: (result: SearchResult) => void;
@@ -38,6 +39,7 @@ type SearchTab = 'all' | 'songs' | 'albums' | 'playlists' | 'artists' | 'videos'
 export default function SearchExplore({
   quality,
   currentTrackId,
+  initialQuery,
   onSelectTrack,
   onPlayAlbum,
   onAddToQueue,
@@ -70,6 +72,16 @@ export default function SearchExplore({
   const suggestSeqRef = useRef(0);
   const searchSeqRef = useRef(0);
   const suggestionDismissedAtRef = useRef(0);
+
+  useEffect(() => {
+    if (initialQuery?.term) {
+      suggestionDismissedAtRef.current = Date.now();
+      setShowSuggestions(false);
+      setSuggestions([]);
+      setActiveTab('all');
+      setQuery(initialQuery.term);
+    }
+  }, [initialQuery?.term, initialQuery?.nonce]);
 
   const commitSearchText = (text: string) => {
     const clean = text.trim();

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Moon, Check, PowerOff } from 'lucide-react';
+import { X, Check, PowerOff, Plus, Minus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { sleepTimerService, SleepTimerOption } from '@/services/sleepTimer';
 import { hapticSelection, hapticSuccess, hapticLight } from '@/services/haptics';
@@ -9,16 +9,17 @@ interface SleepTimerModalProps {
   onClose: () => void;
 }
 
-const OPTION_DURATION_SEC: Partial<Record<string, number>> = {
-  '15': 15 * 60,
-  '30': 30 * 60,
-  '45': 45 * 60,
-  '60': 60 * 60,
-};
-
 export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
   const [currentOption, setCurrentOption] = useState<SleepTimerOption>(null);
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
+  const [customMinutes, setCustomMinutes] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('veena_sleep_custom_min') || '20');
+      return Number.isFinite(saved) && saved >= 1 && saved <= 180 ? saved : 20;
+    } catch {
+      return 20;
+    }
+  });
 
   useEffect(() => {
     return sleepTimerService.subscribe((rem, opt) => {
@@ -36,7 +37,6 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
     } else {
       sleepTimerService.setTimer(opt);
       hapticSuccess();
-      // Don't auto-close — let user see the countdown
     }
   };
 
@@ -44,6 +44,14 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
     e.stopPropagation();
     hapticLight();
     sleepTimerService.setTimer(null);
+  };
+
+  const handleStartCustom = () => {
+    hapticSuccess();
+    const clamped = Math.max(1, Math.min(180, Math.round(customMinutes) || 20));
+    setCustomMinutes(clamped);
+    try { localStorage.setItem('veena_sleep_custom_min', String(clamped)); } catch {}
+    sleepTimerService.setTimer(clamped);
   };
 
   const options: { label: string; desc: string; value: SleepTimerOption }[] = [
@@ -85,14 +93,9 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
 
         {/* Header */}
         <div className="flex items-center justify-between pb-1">
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-amber-400/10 border border-amber-400/20 flex items-center justify-center text-amber-400">
-              <Moon size={14} />
-            </div>
-            <div>
-              <h3 className="text-white font-bold text-sm tracking-tight">Sleep Timer</h3>
-              <p className="text-white/40 text-[11px]">Auto-stop playback at sleep</p>
-            </div>
+          <div>
+            <h3 className="text-white font-semibold text-base tracking-tight">Sleep Timer</h3>
+            <p className="text-white/45 text-xs">Auto-stop playback at sleep</p>
           </div>
           <button
             onClick={() => {
@@ -137,51 +140,112 @@ export default function SleepTimerModal({ onClose }: SleepTimerModalProps) {
               </div>
             )}
 
-            {/* Turn Off button */}
-            <button
-              onClick={handleTurnOff}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.08] border border-white/10 active:scale-95 text-white/60 text-xs font-semibold transition-all hover:bg-white/[0.14] hover:text-white"
-            >
-              <PowerOff size={11} className="text-[#FA2D48]" />
-              Turn Off Timer
-            </button>
+            {/* Action pills when active: +5 min & Turn Off */}
+            <div className="flex items-center gap-2">
+              {typeof currentOption === 'number' && (
+                <button
+                  onClick={() => {
+                    hapticSelection();
+                    sleepTimerService.extendTimer(5);
+                  }}
+                  className="flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/30 active:scale-95 text-amber-200 text-xs font-semibold transition-all hover:bg-amber-400/25"
+                >
+                  <Plus size={12} />
+                  5 min
+                </button>
+              )}
+              <button
+                onClick={handleTurnOff}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.08] border border-white/10 active:scale-95 text-white/60 text-xs font-semibold transition-all hover:bg-white/[0.14] hover:text-white"
+              >
+                <PowerOff size={11} className="text-[#FA2D48]" />
+                Turn Off
+              </button>
+            </div>
           </div>
         )}
 
         {/* ── Options Grid ─────────────────────────────────────────────── */}
-        <div className="grid grid-cols-2 gap-2 pt-1">
-          {options.map((opt) => {
-            const isSelected = currentOption === opt.value;
-            const isFullSpan = opt.value === 'end_of_track';
-            return (
-              <button
-                key={String(opt.value)}
-                onClick={() => handleSelect(opt.value)}
-                className={cn(
-                  'relative flex flex-col items-start p-3 rounded-2xl transition-all text-left select-none active:scale-[0.97]',
-                  isFullSpan ? 'col-span-2' : 'col-span-1',
-                  isSelected
-                    ? 'bg-white text-black shadow-[0_2px_16px_rgba(255,255,255,0.35)] border border-white font-bold'
-                    : 'bg-white/[0.07] backdrop-blur-2xl text-white/80 border border-white/15 hover:bg-white/[0.12] shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)]'
-                )}
-              >
-                <div className="flex items-center justify-between w-full">
-                  <span className={cn('text-xs font-bold', isSelected ? 'text-black' : 'text-white')}>
-                    {opt.label}
-                  </span>
-                  {isSelected && (
-                    <span className="flex items-center gap-1 text-[10px] font-semibold text-black/50">
-                      <Check size={10} strokeWidth={3} className="text-black" />
-                      tap to cancel
-                    </span>
+        <div className="space-y-2.5 pt-1">
+          <div className="grid grid-cols-2 gap-2">
+            {options.map((opt) => {
+              const isSelected = currentOption === opt.value;
+              const isFullSpan = opt.value === 'end_of_track';
+              return (
+                <button
+                  key={String(opt.value)}
+                  onClick={() => handleSelect(opt.value)}
+                  className={cn(
+                    'relative flex flex-col items-start p-3 rounded-2xl transition-all text-left select-none active:scale-[0.97]',
+                    isFullSpan ? 'col-span-2' : 'col-span-1',
+                    isSelected
+                      ? 'bg-white text-black shadow-[0_2px_16px_rgba(255,255,255,0.35)] border border-white font-bold'
+                      : 'bg-white/[0.07] backdrop-blur-2xl text-white/80 border border-white/15 hover:bg-white/[0.12] shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)]'
                   )}
-                </div>
-                <span className={cn('text-[10px] mt-1', isSelected ? 'text-black/55' : 'text-white/40')}>
-                  {opt.desc}
-                </span>
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className={cn('text-xs font-bold', isSelected ? 'text-black' : 'text-white')}>
+                      {opt.label}
+                    </span>
+                    {isSelected && (
+                      <span className="flex items-center gap-1 text-[10px] font-semibold text-black/50">
+                        <Check size={10} strokeWidth={3} className="text-black" />
+                        tap to cancel
+                      </span>
+                    )}
+                  </div>
+                  <span className={cn('text-[10px] mt-1', isSelected ? 'text-black/55' : 'text-white/40')}>
+                    {opt.desc}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Custom minutes picker */}
+          <div className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-white/[0.05] border border-white/10">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  hapticLight();
+                  setCustomMinutes((m) => Math.max(1, m - 5));
+                }}
+                className="w-8 h-8 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] active:scale-90 flex items-center justify-center text-white/80"
+                aria-label="Decrease custom minutes"
+              >
+                <Minus size={14} />
               </button>
-            );
-          })}
+              <input
+                type="number"
+                min={1}
+                max={180}
+                value={customMinutes}
+                onChange={(e) => setCustomMinutes(Math.max(1, Math.min(180, Number(e.target.value) || 1)))}
+                className="w-12 text-center bg-transparent text-white font-mono text-sm font-bold outline-none"
+                aria-label="Custom sleep minutes"
+              />
+              <span className="text-[11px] text-white/45 pr-1">min</span>
+              <button
+                type="button"
+                onClick={() => {
+                  hapticLight();
+                  setCustomMinutes((m) => Math.min(180, m + 5));
+                }}
+                className="w-8 h-8 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] active:scale-90 flex items-center justify-center text-white/80"
+                aria-label="Increase custom minutes"
+              >
+                <Plus size={14} />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleStartCustom}
+              className="px-3.5 py-2 rounded-xl bg-[#FA2D48]/90 hover:bg-[#FA2D48] text-white text-xs font-bold active:scale-95 transition-all"
+            >
+              Set Custom
+            </button>
+          </div>
         </div>
         </div>
       </div>

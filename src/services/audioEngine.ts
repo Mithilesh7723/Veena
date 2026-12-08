@@ -91,6 +91,16 @@ export class AudioEngine {
   private limiter: DynamicsCompressorNode | null = null;
   private _eqEntryNode: GainNode | null = null;
   private _deckWebAudioNodes = new WeakMap<HTMLAudioElement, { source: MediaElementAudioSourceNode; gain: GainNode }>();
+  private _boundAudioEls = new WeakSet<HTMLAudioElement>();
+  private _duckFactor = 1.0;
+  private _sleepFadeFactor = 1.0;
+  private _hwEqParams: {
+    bands: Array<{ index: number; centerFreqHz: number }>;
+    minLevelDb: number;
+    maxLevelDb: number;
+    bassBoostSupported: boolean;
+  } | null = null;
+  private _hwEqProbeStarted = false;
   private _nextShuffleIndex: number | null = null;
   private _crossfadeSec = (() => {
     try { return Math.max(0, Math.min(12, Number(localStorage.getItem('veena_crossfade_sec') || '0') || 0)); } catch { return 0; }
@@ -180,6 +190,17 @@ export class AudioEngine {
   }
 
   private bindAudioListeners(el: HTMLAudioElement) {
+    if (this._boundAudioEls.has(el)) return;
+    this._boundAudioEls.add(el);
+    el.addEventListener('loadedmetadata', () => {
+      if (el !== this.audioEl || !this._currentTrack) return;
+      const d = el.duration;
+      if (d && Number.isFinite(d) && d > 0 && Math.abs((this._currentTrack.duration || 0) - d) >= 1) {
+        this._currentTrack.duration = Math.round(d);
+        this.onTrackMetaUpdate?.({ ...this._currentTrack });
+        this.syncMediaSessionPosition();
+      }
+    });
     el.addEventListener('ended', () => {
       if (el !== this.audioEl) return;
       this.clearStreamLoadWatchdog();
@@ -504,7 +525,35 @@ export class AudioEngine {
   // ---- Playback ----------------------------------------------------------------
 
   private getEffectiveVolume(): number {
-    return this._muted ? 0 : this._volume;
+    return (this._muted ? 0 : this._volume) * this._duckFactor * this._sleepFadeFactor;
+  }
+
+  private applyActiveOutputVolume() {
+    const eff = this.getEffectiveVolume();
+    if (this.corsAudio) {
+      this.corsAudio.muted = this._muted;
+      this.corsAudio.volume = this.webAudioConnected ? 1.0 : eff;
+    }
+    if (this.directAudio) {
+      this.directAudio.muted = this._muted;
+      this.directAudio.volume = eff;
+    }
+    if (this.audioEl && this.audioEl !== this.corsAudio && this.audioEl !== this.directAudio) {
+      this.audioEl.muted = this._muted;
+      this.audioEl.volume = this._deckWebAudioNodes.has(this.audioEl) ? 1.0 : eff;
+    }
+    this.setGainImmediate(eff);
+  }
+
+  public setAudioFocusDucking(ducking: boolean) {
+    this._duckFactor = ducking ? 0.3 : 1.0;
+    this.applyActiveOutputVolume();
+  }
+
+  public setSleepFadeFactor(factor: number) {
+    const clamped = Math.max(0, Math.min(1, Number(factor) || 0));
+    this._sleepFadeFactor = clamped;
+    this.applyActiveOutputVolume();
   }
 
   private peekNextTrackIndex(): number | null {
@@ -583,6 +632,67 @@ export class AudioEngine {
     }
   }
 
+  private promotePreloadedDeck(el: HTMLAudioElement, nextTrack: Track, nextIdx: number, isWebAudioDeck: boolean) {
+    const oldEl = this.audioEl;
+    if (oldEl && oldEl !== el) {
+      const oldDeck = this._deckWebAudioNodes.get(oldEl);
+      if (oldDeck) {
+        try { oldDeck.gain.gain.value = 1.0; } catch (_) {}
+      }
+      this.clearAudioElement(oldEl);
+    }
+
+    this.bindAudioListeners(el);
+
+    if (isWebAudioDeck) {
+      if (this.corsAudio && this.corsAudio !== el) {
+        this.clearAudioElement(this.corsAudio);
+      }
+      this.corsAudio = el;
+      el.volume = 1.0;
+      const deckNode = this._deckWebAudioNodes.get(el);
+      if (deckNode) {
+        try { deckNode.gain.gain.value = 1.0; } catch (_) {}
+      }
+      this.setGainImmediate(this.getEffectiveVolume());
+    } else {
+      if (this.directAudio && this.directAudio !== el) {
+        this.clearAudioElement(this.directAudio);
+      }
+      this.directAudio = el;
+      el.volume = this.getEffectiveVolume();
+    }
+
+    // Allocate a clean preload element for the upcoming track so this promoted deck stays untouched
+    if (el === this._preloadAudio) {
+      this._preloadAudio = new Audio();
+      this._preloadAudio.preload = 'auto';
+    }
+
+    this.audioEl = el;
+    this._currentTrack = nextTrack;
+    this.queueIndex = nextIdx;
+    this._loadRequestId++;
+    this._preloadedTrackId = null;
+    this._preloadedUrl = null;
+    this._preloadingTrackId = null;
+    this._nextShuffleIndex = null;
+    this._failedUrls.clear();
+    this._fallbackAttempts = 0;
+
+    if (el.duration && Number.isFinite(el.duration) && el.duration > 0) {
+      nextTrack.duration = Math.round(el.duration);
+    }
+
+    this.updateMediaSession(nextTrack);
+    this.onTrackChange?.({ ...nextTrack }, 'local');
+    this.onQueueChange?.([...this.queue], this.queueIndex);
+    this.emitPlayState(true, 'local');
+    this.syncMediaSessionState(true);
+    this.onBuffering?.(false);
+    this.saveState();
+  }
+
   private async triggerCrossfadeTransition(fadeDurationSec: number) {
     const nextIdx = this.peekNextTrackIndex();
     if (nextIdx === null) return;
@@ -595,7 +705,6 @@ export class AudioEngine {
     // Respect Sleep Timer ("End of current track") cleanly before overlapping into the next track
     const haltedBySleep = this.onTrackEnd?.() === true;
     if (haltedBySleep) {
-      this._repeat = this._repeat; // no-op, audio will stop on ended or pause on fade end
       return;
     }
 
@@ -646,7 +755,6 @@ export class AudioEngine {
       const curEffVol = this.getEffectiveVolume();
       try {
         if (isOldWebAudio && incomingDeck && this.gainNode) {
-          // Shared Web Audio bus: crossfade outgoing via element/EQ or keep master gain while crossfading
           this.setGainImmediate(curEffVol);
           oldEl.volume = Math.max(0, 1 - frac);
           incomingDeck.gain.gain.value = frac;
@@ -668,35 +776,12 @@ export class AudioEngine {
           clearInterval(this._crossfadeTimer);
           this._crossfadeTimer = null;
         }
-        const handoffTime = incomingEl.currentTime || 0;
-        try { incomingEl.pause(); } catch (_) {}
-        if (incomingDeck) {
-          try { incomingDeck.gain.gain.value = 1.0; } catch (_) {}
-        }
-        if (oldEl === this.corsAudio && this.webAudioConnected) {
-          try { oldEl.volume = 1.0; } catch (_) {}
-        }
-        if (incomingEl !== this._preloadAudio) {
-          this.clearAudioElement(incomingEl);
-        }
         this._crossfadeOutEl = null;
         this._crossfadeInEl = null;
         this._crossfadeActive = false;
-        this._nextShuffleIndex = null;
 
-        this.queueIndex = nextIdx;
-        this.notifyQueueChange();
-        this.loadTrack(nextTrack, true).then(async () => {
-          if (this.audioEl && handoffTime > 0.1) {
-            await this.waitForSeekable(this.audioEl, 1200);
-            if (this._currentTrack?.id === nextTrack.id && this.audioEl) {
-              try { this.audioEl.currentTime = handoffTime; } catch (_) {}
-            }
-          }
-          if (this.gainNode && this.webAudioConnected) {
-            this.setGainImmediate(this.getEffectiveVolume());
-          }
-        });
+        // Directly promote the already-playing incoming deck — zero pause, reload, or seek hiccup!
+        this.promotePreloadedDeck(incomingEl, nextTrack, nextIdx, !!incomingDeck);
       }
     }, Math.round(fadeMs / steps));
   }
@@ -954,6 +1039,8 @@ export class AudioEngine {
     this.updateMediaSession(track);
     this.onBuffering?.(true);
 
+    const isLiveStream = /live/i.test(track.formatBadge || '') || (track.duration === 0 && !track.ytVideoId && track.source !== 'local');
+
     // Emit onTrackChange IMMEDIATELY only if streamUrl is already present so UI updates instantaneously
     // AND wait until network streamUrl resolves when missing so Party barriers never fire twice or without a URL.
     const alreadyHasStream = !!streamUrl && !streamUrl.startsWith('/api/');
@@ -962,7 +1049,9 @@ export class AudioEngine {
     }
 
     // Resolve exact quality variant (or missing streamUrl) cleanly without double-firing onTrackChange barriers
+    // Never overwrite 24/7 live radio broadcasts with Saavn/YouTube quality variants
     if (
+      !isLiveStream &&
       track.source !== 'local' &&
       (!streamUrl ||
         streamUrl.startsWith('blob:') ||
@@ -991,11 +1080,11 @@ export class AudioEngine {
       track.quality = track.quality || this._quality;
       track.formatBadge =
         track.formatBadge ||
-        (track.isLossless ? 'LOSSLESS' : this._quality === 'low' ? '96k AAC' : this._quality === 'medium' ? '160k AAC' : '320k AAC');
+        (isLiveStream ? 'LIVE' : track.isLossless ? 'LOSSLESS' : this._quality === 'low' ? '96k AAC' : this._quality === 'medium' ? '160k AAC' : '320k AAC');
     }
 
     // Cross-provider fallback cascade right during loadTrack if primary resolver yielded empty URL
-    if (!streamUrl && track.source !== 'local') {
+    if (!isLiveStream && !streamUrl && track.source !== 'local') {
       this.onBuffering?.(true);
       const fallback = await resolveFallbackStreamForTrack(track, this._quality, this._failedUrls).catch(() => null);
       if (this._loadRequestId !== reqId) return;
@@ -1607,6 +1696,34 @@ export class AudioEngine {
         this.emitPlayState(false);
         return;
       }
+      // True gapless deck swap when preloaded deck is buffered and ready
+      if (this._gaplessEnabled && this._crossfadeSec === 0) {
+        const nextIdx = this.peekNextTrackIndex();
+        const nextTrack = nextIdx !== null ? this.queue[nextIdx] : null;
+        if (
+          nextTrack &&
+          this._preloadedTrackId === nextTrack.id &&
+          this._preloadAudio &&
+          this._preloadAudio.src &&
+          this._preloadAudio.readyState >= 2
+        ) {
+          const preloaded = this._preloadAudio;
+          const canWebAudio = this.isCorsFriendlyUrl(preloaded.src) && this.webAudioConnected && !!this.ctx;
+          const deck = canWebAudio ? this.getOrAttachDeckNode(preloaded) : null;
+          if (deck) {
+            preloaded.volume = 1.0;
+            deck.gain.gain.value = 1.0;
+          } else {
+            preloaded.volume = this.getEffectiveVolume();
+          }
+          preloaded.play().then(() => {
+            this.promotePreloadedDeck(preloaded, nextTrack, nextIdx!, !!deck);
+          }).catch(() => {
+            this.next();
+          });
+          return;
+        }
+      }
       this.next();
     }
   }
@@ -1665,6 +1782,14 @@ export class AudioEngine {
 
     if (curSrc && curSrc !== window.location.href) {
       this._failedUrls.add(curSrc);
+    }
+
+    const isLiveStream = /live/i.test(this._currentTrack.formatBadge || '') || (this._currentTrack.duration === 0 && !this._currentTrack.ytVideoId && this._currentTrack.source !== 'local');
+    if (isLiveStream) {
+      this.onBuffering?.(false);
+      this.emitPlayState(false);
+      this.onError?.('Live broadcast stream unavailable right now');
+      return;
     }
 
     this._lastStreamErrorTime = now;
@@ -1763,32 +1888,14 @@ export class AudioEngine {
   setVolume(v: number) {
     this.cancelRampTimer();
     this._volume = Math.max(0, Math.min(1, v));
-    const eff = this._muted ? 0 : this._volume;
-    if (this.corsAudio) {
-      this.corsAudio.muted = this._muted;
-      this.corsAudio.volume = this.webAudioConnected ? 1.0 : eff;
-    }
-    if (this.directAudio) {
-      this.directAudio.muted = this._muted;
-      this.directAudio.volume = eff;
-    }
-    this.setGainImmediate(eff);
+    this.applyActiveOutputVolume();
     this.saveState();
   }
 
   toggleMute() {
     this.cancelRampTimer();
     this._muted = !this._muted;
-    const eff = this._muted ? 0 : this._volume;
-    if (this.corsAudio) {
-      this.corsAudio.muted = this._muted;
-      this.corsAudio.volume = this.webAudioConnected ? 1.0 : eff;
-    }
-    if (this.directAudio) {
-      this.directAudio.muted = this._muted;
-      this.directAudio.volume = eff;
-    }
-    this.setGainImmediate(eff);
+    this.applyActiveOutputVolume();
     this.saveState();
   }
 
@@ -1810,13 +1917,75 @@ export class AudioEngine {
     return Capacitor.isNativePlatform() && (!this.webAudioConnected || this.audioEl === this.directAudio);
   }
 
+  private async ensureHwEqParams() {
+    if (!Capacitor.isNativePlatform() || this._hwEqProbeStarted) return;
+    this._hwEqProbeStarted = true;
+    try {
+      const info = await NativeMediaNotification.getEqualizerParameters();
+      if (info && Array.isArray(info.bands) && info.bands.length > 0) {
+        this._hwEqParams = {
+          bands: info.bands.map((b) => ({
+            index: b.index,
+            centerFreqHz: Math.max(20, b.centerFreqHz || 1000),
+          })),
+          minLevelDb: Number.isFinite(info.minLevelDb) ? info.minLevelDb : -15,
+          maxLevelDb: Number.isFinite(info.maxLevelDb) ? info.maxLevelDb : 15,
+          bassBoostSupported: info.bassBoostSupported !== false,
+        };
+      }
+    } catch (_) {}
+  }
+
+  private mapSixBandToHardwareGains(gains6: number[]): number[] {
+    if (!this._hwEqParams || !this._hwEqParams.bands.length) {
+      return [...gains6];
+    }
+    const { bands, minLevelDb, maxLevelDb, bassBoostSupported } = this._hwEqParams;
+    const effective6 = gains6.map((g, i) => {
+      let val = g;
+      if (!bassBoostSupported && this._bassBoost > 0) {
+        if (i === 0) val += (this._bassBoost / 10) * 10;
+        if (i === 1) val += (this._bassBoost / 10) * 6;
+      }
+      return val;
+    });
+    const logSrc = EQ_FREQUENCIES.map((f) => Math.log10(f));
+    return bands.map((hw) => {
+      const targetLog = Math.log10(Math.max(20, hw.centerFreqHz));
+      let db = effective6[effective6.length - 1];
+      if (targetLog <= logSrc[0]) {
+        db = effective6[0];
+      } else {
+        for (let i = 0; i < logSrc.length - 1; i++) {
+          if (targetLog >= logSrc[i] && targetLog <= logSrc[i + 1]) {
+            const t = (targetLog - logSrc[i]) / Math.max(0.001, logSrc[i + 1] - logSrc[i]);
+            db = effective6[i] + (effective6[i + 1] - effective6[i]) * t;
+            break;
+          }
+        }
+      }
+      return Math.max(minLevelDb, Math.min(maxLevelDb, Number(db.toFixed(2))));
+    });
+  }
+
+  public getHardwareEqSummary(): { bands: number; bassBoostSupported: boolean } | null {
+    if (!this._hwEqParams) return null;
+    return {
+      bands: this._hwEqParams.bands.length,
+      bassBoostSupported: this._hwEqParams.bassBoostSupported,
+    };
+  }
+
   private syncNativeHardwareEq() {
     if (!Capacitor.isNativePlatform()) return;
     const active = this._eqEnabled && this.isUsingNativeHardwareEq();
     NativeMediaNotification.setEqualizerEnabled({ enabled: active }).catch(() => {});
     if (active) {
-      NativeMediaNotification.setEqualizerBands({ gains: [...this._cachedEqGains] }).catch(() => {});
-      NativeMediaNotification.setBassBoost({ strength: this._bassBoost / 10 }).catch(() => {});
+      this.ensureHwEqParams().then(() => {
+        const mapped = this.mapSixBandToHardwareGains(this._cachedEqGains);
+        NativeMediaNotification.setEqualizerBands({ gains: mapped }).catch(() => {});
+        NativeMediaNotification.setBassBoost({ strength: this._bassBoost / 10 }).catch(() => {});
+      });
     }
   }
 
@@ -1845,7 +2014,10 @@ export class AudioEngine {
       this.eqBands[band].gain.value = actualGain;
     }
     if (this.isUsingNativeHardwareEq()) {
-      NativeMediaNotification.setEqualizerBandGain({ band, gainDb: clamped }).catch(() => {});
+      this.ensureHwEqParams().then(() => {
+        const mapped = this.mapSixBandToHardwareGains(this._cachedEqGains);
+        NativeMediaNotification.setEqualizerBands({ gains: mapped }).catch(() => {});
+      });
     }
     this.persistEqState();
     this.saveState();
@@ -1869,7 +2041,7 @@ export class AudioEngine {
 
   applyEqPreset(preset: EqPreset, custom?: number[]) {
     this._eqPreset = preset;
-    const raw = preset === 'custom' && Array.isArray(custom)
+    const raw = (preset === 'custom' || Array.isArray(custom)) && Array.isArray(custom)
       ? custom
       : (EQ_PRESETS[preset] || EQ_PRESETS.flat);
     const normalized = EQ_FREQUENCIES.map((_, i) => {
@@ -1884,7 +2056,10 @@ export class AudioEngine {
       if (this.eqBands[i]) this.eqBands[i].gain.value = actualGain;
     });
     if (this.isUsingNativeHardwareEq()) {
-      NativeMediaNotification.setEqualizerBands({ gains: normalized }).catch(() => {});
+      this.ensureHwEqParams().then(() => {
+        const mapped = this.mapSixBandToHardwareGains(normalized);
+        NativeMediaNotification.setEqualizerBands({ gains: mapped }).catch(() => {});
+      });
     }
     this.persistEqState();
     this.saveState();
@@ -1902,8 +2077,15 @@ export class AudioEngine {
         band.gain.value = 0;
       }
     });
+    if (this.spatialSideGain) {
+      this.spatialSideGain.gain.value = 0.5 * (1.0 + ((enabled ? this._spatialAudio : 0) / 10) * 1.6);
+    }
     if (Capacitor.isNativePlatform()) {
-      NativeMediaNotification.setEqualizerEnabled({ enabled: enabled && this.isUsingNativeHardwareEq() }).catch(() => {});
+      const nativeActive = enabled && this.isUsingNativeHardwareEq();
+      NativeMediaNotification.setEqualizerEnabled({ enabled: nativeActive }).catch(() => {});
+      if (nativeActive) {
+        this.syncNativeHardwareEq();
+      }
     }
     this.persistEqState();
     this.saveState();
@@ -1919,7 +2101,13 @@ export class AudioEngine {
       this.eqBands[1].gain.value = (this._eqEnabled ? (this._cachedEqGains[1] ?? 0) : 0) + (boostDb * 0.67);
     }
     if (this.isUsingNativeHardwareEq()) {
-      NativeMediaNotification.setBassBoost({ strength: this._eqEnabled ? this._bassBoost / 10 : 0 }).catch(() => {});
+      this.ensureHwEqParams().then(() => {
+        NativeMediaNotification.setBassBoost({ strength: this._eqEnabled ? this._bassBoost / 10 : 0 }).catch(() => {});
+        if (this._hwEqParams && !this._hwEqParams.bassBoostSupported && this._eqEnabled) {
+          const mapped = this.mapSixBandToHardwareGains(this._cachedEqGains);
+          NativeMediaNotification.setEqualizerBands({ gains: mapped }).catch(() => {});
+        }
+      });
     }
     try {
       localStorage.setItem('veena_bass_boost', String(this._bassBoost));
@@ -1935,7 +2123,8 @@ export class AudioEngine {
   setSpatialExpansion(level: number) {
     this._spatialAudio = Math.max(0, Math.min(10, Math.round(level)));
     if (this.spatialSideGain) {
-      this.spatialSideGain.gain.value = 0.5 * (1.0 + (this._spatialAudio / 10) * 1.6);
+      const effLevel = this._eqEnabled ? this._spatialAudio : 0;
+      this.spatialSideGain.gain.value = 0.5 * (1.0 + (effLevel / 10) * 1.6);
     }
     try {
       localStorage.setItem('veena_spatial_audio', String(this._spatialAudio));
@@ -2404,13 +2593,9 @@ export class AudioEngine {
     if (!('mediaSession' in navigator)) return;
     navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
     this.syncMediaSessionPosition();
-
-    // Request wake lock while playing (keep screen on for lock-screen controls)
-    if (playing) {
-      this.acquireWakeLock();
-    } else {
-      this.releaseWakeLock();
-    }
+    // Normal/background audio relies on MediaPlaybackService PARTIAL_WAKE_LOCK rather than keeping the screen awake;
+    // Screen WakeLock / FLAG_KEEP_SCREEN_ON is managed exclusively by StandByDock while charging.
+    this.releaseWakeLock();
   }
 
   /** Push current position to MediaSession so the notification scrubber is accurate */
@@ -2655,6 +2840,49 @@ export class AudioEngine {
     this.webAudioConnected = false;
     this.onAnalyserChange?.(null);
   }
+}
+
+export interface SavedCustomEqPreset {
+  id: string;
+  name: string;
+  gains: number[];
+}
+
+const CUSTOM_EQ_PRESETS_KEY = 'veena_eq_custom_presets';
+
+export function getSavedCustomEqPresets(): SavedCustomEqPreset[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_EQ_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p) => p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.gains)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomEqPreset(name: string, gains: number[]): SavedCustomEqPreset[] {
+  const cleanName = name.trim().slice(0, 28) || 'Custom Preset';
+  const existing = getSavedCustomEqPresets();
+  const normalizedGains = EQ_FREQUENCIES.map((_, i) => Math.max(-12, Math.min(12, Number(gains[i] ?? 0) || 0)));
+  const idx = existing.findIndex((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  const nextItem: SavedCustomEqPreset = {
+    id: idx >= 0 ? existing[idx].id : `custom_${Date.now()}`,
+    name: cleanName,
+    gains: normalizedGains,
+  };
+  const next = idx >= 0 ? existing.map((p, i) => (i === idx ? nextItem : p)) : [nextItem, ...existing].slice(0, 12);
+  try { localStorage.setItem(CUSTOM_EQ_PRESETS_KEY, JSON.stringify(next)); } catch {}
+  return next;
+}
+
+export function deleteCustomEqPreset(id: string): SavedCustomEqPreset[] {
+  const next = getSavedCustomEqPresets().filter((p) => p.id !== id);
+  try { localStorage.setItem(CUSTOM_EQ_PRESETS_KEY, JSON.stringify(next)); } catch {}
+  return next;
 }
 
 // Singleton instance

@@ -191,11 +191,15 @@ export function DotMatrixDigits({
 
 interface DotMatrixClockProps {
   time?: Date;
+  use24Hour?: boolean;
 }
 
-export default function DotMatrixClock({ time = new Date() }: DotMatrixClockProps) {
-  const hours = String(time.getHours()).padStart(2, '0');
+export default function DotMatrixClock({ time = new Date(), use24Hour = true }: DotMatrixClockProps) {
+  const rawHour = time.getHours();
+  const displayHour = use24Hour ? rawHour : (rawHour % 12 || 12);
+  const hours = String(displayHour).padStart(2, '0');
   const minutes = String(time.getMinutes()).padStart(2, '0');
+  const ampm = rawHour >= 12 ? 'PM' : 'AM';
   const dayName = time.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase();
   const monthName = time.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
   const dateNum = time.getDate();
@@ -217,6 +221,12 @@ export default function DotMatrixClock({ time = new Date() }: DotMatrixClockProp
         <span className="text-white/80 font-semibold">{dayName}</span>
         <span>•</span>
         <span>{monthName} {dateNum}</span>
+        {!use24Hour && (
+          <>
+            <span>•</span>
+            <span className="text-[#FA2D48] font-bold">{ampm}</span>
+          </>
+        )}
       </div>
     </div>
   );

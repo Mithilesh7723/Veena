@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Play, Pause, ChevronRight, Heart, Volume2,
   Disc3, Radio, MoreHorizontal, Flame, Loader2,
@@ -170,8 +171,11 @@ interface HomeExploreProps {
   onPlayTrack: (track: Track) => void;
   onPlayAlbum: (tracks: Track[], title: string, artworkUrl?: string) => void;
   onAddToQueue?: (track: Track) => void;
-  onAddToLiked?: (track: Track) => void;
-  onNavigateTab: (tab: 'home' | 'browse' | 'library' | 'search') => void;
+  onAddToLiked?: (track: Track, addOnly?: boolean) => void;
+  onNavigateTab: (
+    tab: 'home' | 'browse' | 'library' | 'search',
+    opts?: { searchQuery?: string; browseFilter?: 'all' | 'charts' | 'playlists' | 'new' | 'radio' }
+  ) => void;
   currentTrackId?: string;
   isPlaying?: boolean;
   quality?: AudioQuality;
@@ -839,14 +843,21 @@ export default function HomeExplore({
       {/* ========================================================= */}
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <h3 className="text-xl md:text-2xl short-land:text-base font-bold tracking-tight text-white leading-tight">
+          <button
+            type="button"
+            onClick={() => {
+              hapticSelection();
+              onNavigateTab('browse', { browseFilter: 'all' });
+            }}
+            className="flex items-center gap-1.5 min-w-0 flex-1 text-left group active:opacity-75"
+          >
+            <h3 className="text-xl md:text-2xl short-land:text-base font-bold tracking-tight text-white leading-tight group-hover:text-[#FA2D48] transition-colors">
               {personalizedFeed?.topArtists?.[0]
                 ? `${personalizedFeed.topArtists[0]} Essentials`
                 : 'Heavy Rotation'}
             </h3>
-            <ChevronRight size={18} className="text-white/40 shrink-0" />
-          </div>
+            <ChevronRight size={18} className="text-white/40 group-hover:text-[#FA2D48] group-hover:translate-x-0.5 transition-all shrink-0" />
+          </button>
           <span className="text-xs text-white/40 whitespace-nowrap shrink-0">
             {personalizedFeed?.hasPersonalization ? 'In Rotation' : (launchData?.albums?.length || launchData?.trending?.length) ? 'Live Mix' : 'Updated Daily'}
           </span>
@@ -934,12 +945,19 @@ export default function HomeExplore({
       {launchData?.playlists && launchData.playlists.length > 0 && (
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <h3 className="text-xl md:text-2xl short-land:text-base font-bold tracking-tight text-white leading-tight">
+            <button
+              type="button"
+              onClick={() => {
+                hapticSelection();
+                onNavigateTab('browse', { browseFilter: 'playlists' });
+              }}
+              className="flex items-center gap-1.5 min-w-0 flex-1 text-left group active:opacity-75"
+            >
+              <h3 className="text-xl md:text-2xl short-land:text-base font-bold tracking-tight text-white leading-tight group-hover:text-[#FA2D48] transition-colors">
                 Signature Mixtapes
               </h3>
-              <ChevronRight size={18} className="text-white/40 shrink-0" />
-            </div>
+              <ChevronRight size={18} className="text-white/40 group-hover:text-[#FA2D48] group-hover:translate-x-0.5 transition-all shrink-0" />
+            </button>
             <span className="text-xs text-white/40 whitespace-nowrap shrink-0">Curated Playlists</span>
           </div>
 
@@ -979,12 +997,19 @@ export default function HomeExplore({
       {/* ========================================================= */}
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white leading-tight">
+          <button
+            type="button"
+            onClick={() => {
+              hapticSelection();
+              onNavigateTab('browse', { browseFilter: 'charts' });
+            }}
+            className="flex items-center gap-1.5 min-w-0 flex-1 text-left group active:opacity-75"
+          >
+            <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white leading-tight group-hover:text-[#FA2D48] transition-colors">
               {personalizedFeed?.hasPersonalization ? 'Midnight Selects' : 'Studio Picks'}
             </h3>
-            <ChevronRight size={18} className="text-white/40 shrink-0" />
-          </div>
+            <ChevronRight size={18} className="text-white/40 group-hover:text-[#FA2D48] group-hover:translate-x-0.5 transition-all shrink-0" />
+          </button>
           <button
             onClick={() => {
               onPlayAlbum(topTracks, 'Fresh Picks & Trending');
@@ -1103,18 +1128,32 @@ export default function HomeExplore({
                   )}
                 </div>
 
-                {/* Actions (Locked width columns so Heart & Duration never shift) */}
-                <div className="flex items-center gap-1 text-white/45 shrink-0">
+                {/* Actions */}
+                <div className="flex items-center gap-0.5 text-white/45 shrink-0">
                   <button
                     onClick={(e) => toggleLike(track, e)}
-                    className="w-9 h-9 flex items-center justify-center rounded-full hover:text-[#FA2D48] active:scale-90 transition-all shrink-0"
+                    className="w-8 h-8 flex items-center justify-center rounded-full hover:text-[#FA2D48] active:scale-90 transition-all shrink-0"
                     aria-label={likedIds.has(track.id) ? 'Unlike' : 'Like'}
                   >
                     <Heart size={14} fill={likedIds.has(track.id) ? '#FA2D48' : 'none'} className={likedIds.has(track.id) ? 'text-[#FA2D48]' : ''} />
                   </button>
-                  <span className="w-11 text-right text-[11px] font-mono tabular-nums pr-0.5 shrink-0">
+                  <span className="w-10 text-right text-[11px] font-mono tabular-nums shrink-0">
                     {Math.floor(track.duration / 60)}:{(track.duration % 60).toString().padStart(2, '0')}
                   </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      hapticSelection();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setMenuPos({ x: rect.left - 180, y: rect.bottom + 4 });
+                      setMenuTrack({ ...track, source: 'lossless' as const, quality, isLossless: quality === 'lossless' } as Track);
+                    }}
+                    className="w-8 h-8 flex items-center justify-center rounded-full hover:text-white active:scale-90 transition-all shrink-0"
+                    aria-label="More options"
+                  >
+                    <MoreHorizontal size={15} />
+                  </button>
                 </div>
               </div>
             );
@@ -1142,7 +1181,10 @@ export default function HomeExplore({
           {APPLE_CATEGORIES.map(cat => (
             <div
               key={cat.id}
-              onClick={() => onNavigateTab('browse')}
+              onClick={() => {
+                hapticSelection();
+                onNavigateTab('search', { searchQuery: cat.title });
+              }}
               className="group relative h-24 sm:h-28 short-land:h-16 rounded-2xl p-3 sm:p-4 short-land:p-2.5 flex flex-col justify-between cursor-pointer overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.4)] border border-white/15 hover:border-white/30 active:scale-95 transition-all bg-[#121216]"
             >
               <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none z-10" />
@@ -1171,15 +1213,25 @@ export default function HomeExplore({
         }}
         onClose={() => setOpenCollection(null)}
       />
-      {menuTrack && (
+      {menuTrack && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[300] bg-black/75 backdrop-blur-md veena-fade-in" onClick={() => setMenuTrack(null)}>
-          <div className="absolute veena-liquid-sheet veena-sheet-in rounded-2xl p-2 space-y-0.5 w-56 shadow-2xl" style={{left: Math.max(8, Math.min(menuPos.x, (typeof window!=='undefined'?window.innerWidth-232:menuPos.x))), top: (typeof window!=='undefined' && menuPos.y + 180 > window.innerHeight) ? menuPos.y - 180 : menuPos.y}} onClick={(e) => e.stopPropagation()}>
+          <div
+            className="absolute veena-liquid-sheet veena-sheet-in rounded-2xl p-2 space-y-0.5 w-56 shadow-2xl"
+            style={{
+              left: Math.max(12, Math.min(menuPos.x, window.innerWidth - 236)),
+              top: Math.max(16, Math.min(menuPos.y, window.innerHeight - 210)),
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onPlayTrack(menuTrack); setMenuTrack(null); }}>Play</button>
             <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToQueue?.(menuTrack); setMenuTrack(null); }}>Add to Queue (Last)</button>
-            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToLiked?.(menuTrack); setMenuTrack(null); }}>Add to Liked Songs</button>
+            <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white text-sm" onClick={() => { onAddToLiked?.(menuTrack, true); setMenuTrack(null); }}>
+              {likedIds.has(menuTrack.id) ? 'Already in Liked Songs' : 'Add to Liked Songs'}
+            </button>
             <button className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/10 text-white/50 text-sm" onClick={() => setMenuTrack(null)}>Cancel</button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

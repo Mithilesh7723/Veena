@@ -4,7 +4,7 @@ import {
   Shuffle, Repeat, Repeat1, Volume2, VolumeX, Heart,
   ListMusic, Quote, Radio, SlidersHorizontal, Sparkles, X,
   Disc3, Layers, Download, CheckCircle2, Moon, FolderPlus,
-  Clock, Loader2,
+  Clock, Loader2, Search,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getQualityPillLabel, type PlayerState, type LyricLine } from '@/types/music';
@@ -19,6 +19,12 @@ interface FullscreenPlayerProps {
   state: PlayerState;
   analyser: AnalyserNode | null;
   lyrics: LyricLine[];
+  isLoadingLyrics?: boolean;
+  lyricOffsetSec?: number;
+  onChangeLyricOffset?: (offsetSec: number) => void;
+  onSearchLyrics?: (customQuery: string) => void;
+  canRestoreQueue?: boolean;
+  onRestoreQueue?: () => void;
   isLiked?: boolean;
   occluded?: boolean;
   onClose: () => void;
@@ -55,6 +61,12 @@ function formatTime(s: number) {
 export default function FullscreenPlayer({
   state,
   lyrics,
+  isLoadingLyrics = false,
+  lyricOffsetSec = 0,
+  onChangeLyricOffset,
+  onSearchLyrics,
+  canRestoreQueue = false,
+  onRestoreQueue,
   isLiked = false,
   occluded = false,
   onClose,
@@ -84,6 +96,8 @@ export default function FullscreenPlayer({
   const liveProgress = usePlaybackProgress();
   const progress = liveProgress || stateProgress;
   const [showLyrics, setShowLyrics] = useState(false);
+  const [showLyricSearch, setShowLyricSearch] = useState(false);
+  const [customLyricQuery, setCustomLyricQuery] = useState('');
   const [isFlipped, setIsFlipped] = useState(false);
   const [timelineStyle, setTimelineStyle] = useState<TimelineStyle>(() => {
     try {
@@ -145,14 +159,16 @@ export default function FullscreenPlayer({
   }, []);
 
   const duration = currentTrack?.duration ?? 0;
+  const isLiveStream = !!currentTrack && (/live/i.test(currentTrack.formatBadge || '') || duration <= 0);
   const currentDisplayProgress = previewProgress !== null ? previewProgress : progress;
   const currentTime = currentDisplayProgress * duration;
   const remainingTime = Math.max(0, duration - currentTime);
+  const lyricSyncTime = currentTime + lyricOffsetSec;
 
   // Active lyric index calculation
   let activeLyricIdx = -1;
   for (let i = lyrics.length - 1; i >= 0; i--) {
-    if (lyrics[i].time <= currentTime) {
+    if (lyrics[i].time <= lyricSyncTime) {
       activeLyricIdx = i;
       break;
     }
@@ -588,47 +604,163 @@ export default function FullscreenPlayer({
               </div>
             </div>
           ) : (
-            /* Synced Kinetic Lyrics View */
-            <div
-              ref={lyricsRef}
-              data-lyrics-scroll="true"
-              onScroll={() => { lyricsUserScrollUntilRef.current = Date.now() + 3500; }}
-              onTouchStart={(e) => {
-                lyricsUserScrollUntilRef.current = Date.now() + 3500;
-                e.stopPropagation();
-              }}
-              onTouchEnd={(e) => e.stopPropagation()}
-              className="relative flex-1 overflow-y-auto py-4 sm:py-8 space-y-4 sm:space-y-6 scroll-smooth scrollbar-none text-left w-full max-h-[50vh] landscape:max-h-full"
-            >
-              {lyrics.length > 0 ? (
-                lyrics.map((line, idx) => {
-                  const isActive = idx === activeLyricIdx;
-                  return (
-                    <p
-                      key={idx}
-                      onClick={() => {
-                        if (!duration || duration <= 0) return;
-                        hapticSelection();
-                        onSeek(line.time / duration);
-                      }}
-                      className={cn(
-                        'text-xl sm:text-2xl md:text-3xl font-extrabold cursor-pointer transition-all duration-300 leading-snug',
-                        isActive
-                          ? 'text-white scale-100 drop-shadow-[0_0_28px_rgba(255,255,255,0.75)]'
-                          : 'text-white/25 hover:text-white/60 blur-[0.6px]'
-                      )}
-                    >
-                      {line.text}
-                    </p>
-                  );
-                })
-              ) : (
-                <div className="flex flex-col items-center justify-center h-full text-center space-y-2 py-8">
-                  <Quote size={28} className="text-white/20" />
-                  <p className="text-white/60 font-semibold text-xs sm:text-sm">Lyrics are not available for this track.</p>
-                  <p className="text-white/30 text-[11px] sm:text-xs">Enjoying studio master playback in Lossless audio.</p>
+            /* Synced Kinetic Lyrics View with Offset + Manual Search + Word Highlights */
+            <div className="relative flex flex-col flex-1 w-full max-h-[50vh] landscape:max-h-full min-h-0">
+              <div className="flex items-center justify-between pb-2 border-b border-white/[0.06] shrink-0">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Delay lyrics by 0.5s"
+                    onClick={() => {
+                      hapticLight();
+                      onChangeLyricOffset?.(Math.round((lyricOffsetSec - 0.5) * 10) / 10);
+                    }}
+                    className="w-7 h-7 flex items-center justify-center text-xs font-medium text-white/55 hover:text-white active:scale-90 transition-colors"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Reset lyrics sync"
+                    onClick={() => {
+                      hapticSelection();
+                      onChangeLyricOffset?.(0);
+                    }}
+                    className="px-1.5 py-1 text-[11px] font-mono tabular-nums text-white/45 hover:text-white/80 transition-colors"
+                    title="Reset lyrics timing offset"
+                  >
+                    {lyricOffsetSec === 0
+                      ? '0.0s'
+                      : lyricOffsetSec > 0
+                        ? `+${lyricOffsetSec.toFixed(1)}s`
+                        : `${lyricOffsetSec.toFixed(1)}s`}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Advance lyrics by 0.5s"
+                    onClick={() => {
+                      hapticLight();
+                      onChangeLyricOffset?.(Math.round((lyricOffsetSec + 0.5) * 10) / 10);
+                    }}
+                    className="w-7 h-7 flex items-center justify-center text-xs font-medium text-white/55 hover:text-white active:scale-90 transition-colors"
+                  >
+                    +
+                  </button>
                 </div>
+
+                {onSearchLyrics && (
+                  <button
+                    type="button"
+                    aria-label="Find lyrics"
+                    onClick={() => {
+                      hapticSelection();
+                      setCustomLyricQuery((prev) => prev || currentTrack.title);
+                      setShowLyricSearch((v) => !v);
+                    }}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium transition-colors active:scale-95',
+                      showLyricSearch
+                        ? 'text-[#FA2D48]'
+                        : 'text-white/50 hover:text-white/85'
+                    )}
+                  >
+                    <Search size={12} />
+                    <span>Find</span>
+                  </button>
+                )}
+              </div>
+
+              {showLyricSearch && onSearchLyrics && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (customLyricQuery.trim()) {
+                      hapticSelection();
+                      onSearchLyrics(customLyricQuery.trim());
+                      setShowLyricSearch(false);
+                    }
+                  }}
+                  className="flex items-center gap-2 py-2 shrink-0"
+                >
+                  <input
+                    type="text"
+                    value={customLyricQuery}
+                    onChange={(e) => setCustomLyricQuery(e.target.value)}
+                    placeholder="Search song title for lyrics..."
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-black/50 border border-white/20 text-xs text-white placeholder-white/40 outline-none focus:border-[#FA2D48]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-xl bg-[#FA2D48] text-white text-xs font-bold active:scale-95 shrink-0"
+                  >
+                    Search
+                  </button>
+                </form>
               )}
+
+              <div
+                ref={lyricsRef}
+                data-lyrics-scroll="true"
+                onScroll={() => { lyricsUserScrollUntilRef.current = Date.now() + 3500; }}
+                onTouchStart={(e) => {
+                  lyricsUserScrollUntilRef.current = Date.now() + 3500;
+                  e.stopPropagation();
+                }}
+                onTouchEnd={(e) => e.stopPropagation()}
+                className="relative flex-1 overflow-y-auto py-4 sm:py-6 space-y-4 sm:space-y-6 scroll-smooth scrollbar-none text-left w-full"
+              >
+                {isLoadingLyrics ? (
+                  <div className="flex flex-col items-center justify-center h-full text-center space-y-2.5 py-8">
+                    <Loader2 size={26} className="animate-spin text-[#FA2D48]" />
+                    <p className="text-white/70 font-semibold text-xs sm:text-sm">Fetching synced lyrics...</p>
+                  </div>
+                ) : lyrics.length > 0 ? (
+                  lyrics.map((line, idx) => {
+                    const isActive = idx === activeLyricIdx;
+                    return (
+                      <p
+                        key={idx}
+                        onClick={() => {
+                          if (!duration || duration <= 0) return;
+                          hapticSelection();
+                          const targetSec = Math.max(0, line.time - lyricOffsetSec);
+                          onSeek(Math.min(1, targetSec / duration));
+                        }}
+                        className={cn(
+                          'text-xl sm:text-2xl md:text-3xl font-extrabold cursor-pointer transition-all duration-300 leading-snug',
+                          isActive
+                            ? 'text-white scale-100 drop-shadow-[0_0_28px_rgba(255,255,255,0.75)]'
+                            : 'text-white/25 hover:text-white/60 blur-[0.6px]'
+                        )}
+                      >
+                        {isActive && line.words && line.words.length > 0 ? (
+                          <span className="inline-flex flex-wrap gap-x-1.5">
+                            {line.words.map((w, wi) => (
+                              <span
+                                key={wi}
+                                className={cn(
+                                  'transition-colors duration-150',
+                                  w.time <= lyricSyncTime ? 'text-white' : 'text-white/40'
+                                )}
+                              >
+                                {w.text}
+                              </span>
+                            ))}
+                          </span>
+                        ) : (
+                          line.text
+                        )}
+                      </p>
+                    );
+                  })
+                ) : (
+                  <div className="flex flex-col items-center justify-center h-full text-center space-y-2 py-8">
+                    <Quote size={28} className="text-white/20" />
+                    <p className="text-white/60 font-semibold text-xs sm:text-sm">Lyrics are not available for this track.</p>
+                    <p className="text-white/30 text-[11px] sm:text-xs">Tap Find Lyrics above to try a custom title search.</p>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -684,8 +816,35 @@ export default function FullscreenPlayer({
         </div>
 
         {/* ========================================================= */}
-        {/* SWITCHABLE TIMELINE PROGRESS BAR (GPU 120Hz SEEKER) */}
+        {/* SWITCHABLE TIMELINE PROGRESS BAR OR MINIMAL LIVE RAIL     */}
         {/* ========================================================= */}
+        {isLiveStream ? (
+          <div className="space-y-1.5 py-1">
+            <div className="relative w-full h-[2px] rounded-full bg-white/15 overflow-hidden">
+              <div className="w-full h-full rounded-full bg-[#FA2D48]/85" />
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-mono">
+              <span className="inline-flex items-center gap-1.5 text-white/75 tracking-wider uppercase font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#FA2D48]" />
+                LIVE
+              </span>
+              {canRestoreQueue && onRestoreQueue ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticSelection();
+                    onRestoreQueue();
+                  }}
+                  className="text-white/60 hover:text-white active:scale-95 transition-all font-sans font-semibold"
+                >
+                  Resume Queue
+                </button>
+              ) : (
+                <span className="text-white/40">Radio</span>
+              )}
+            </div>
+          </div>
+        ) : (
         <div className="space-y-1.5">
           {/* Style 1: Classic Pill */}
           {timelineStyle === 'pill' && (
@@ -834,6 +993,7 @@ export default function FullscreenPlayer({
             </button>
           </div>
         </div>
+        )}
 
         {/* Primary Controls (Touch Optimized for Android, No Sticky Hover) */}
         <div className="flex items-center justify-between px-2 pt-1">
@@ -959,6 +1119,7 @@ export default function FullscreenPlayer({
                   ? 'text-amber-300'
                   : 'text-white/50 active:text-white'
               )}
+              aria-label="Sleep Timer"
               title={sleepOption ? `Sleep Timer Active: ${sleepBadgeText}` : 'Sleep Timer'}
             >
               <Moon size={15} className={sleepOption ? 'fill-amber-400 text-amber-400' : ''} />

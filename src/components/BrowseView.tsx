@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Play, Radio, Loader2 } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Play, Radio, Loader2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Track, AudioQuality } from '@/types/music';
 import {
@@ -19,14 +19,15 @@ import { CachedImage } from './ui/CachedImage';
 import MarqueeText from './ui/MarqueeText';
 import CollectionDetailModal from './CollectionDetailModal';
 
+export type BrowseTabId = 'all' | 'charts' | 'playlists' | 'new' | 'radio';
+
 interface BrowseViewProps {
   onPlayTrack: (track: Track) => void;
   onPlayAlbum: (tracks: Track[], title: string, artworkUrl?: string) => void;
   quality?: AudioQuality;
   currentTrackId?: string;
+  initialFilter?: { filter: BrowseTabId; nonce: number } | null;
 }
-
-type BrowseTabId = 'all' | 'charts' | 'playlists' | 'new' | 'radio';
 
 const filterValidCollections = (items?: SaavnCollectionItem[]) =>
   (items || []).filter(
@@ -43,9 +44,10 @@ export default function BrowseView({
   onPlayAlbum,
   quality = 'lossless',
   currentTrackId,
+  initialFilter,
 }: BrowseViewProps) {
   const [loadingSingles, setLoadingSingles] = useState(false);
-  const [selectedFilter, setSelectedFilter] = useState<BrowseTabId>('all');
+  const [selectedFilter, setSelectedFilter] = useState<BrowseTabId>(initialFilter?.filter || 'all');
   const [launchData, setLaunchData] = useState<SaavnLaunchData | null>(() => {
     try {
       const langs = getSelectedMusicLanguages().join(',');
@@ -55,37 +57,59 @@ export default function BrowseView({
       return null;
     }
   });
+  const [loadingFeed, setLoadingFeed] = useState(false);
+  const [feedError, setFeedError] = useState<string | null>(null);
   const [radioStations, setRadioStations] = useState<RadioStation[]>(LIVE_RADIO_STATIONS);
   const [loadingSongId, setLoadingSongId] = useState<string | null>(null);
   const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
+    if (initialFilter?.filter) {
+      setSelectedFilter(initialFilter.filter);
+    }
+  }, [initialFilter?.filter, initialFilter?.nonce]);
+
+  const loadBrowseFeeds = useCallback(async () => {
+    setLoadingFeed(true);
+    setFeedError(null);
+    let anyFailed = false;
+    try {
       const launch = await saavnGetLaunchData('high');
-      if (active && launch) {
+      if (launch) {
         setLaunchData(launch);
         try {
           const langs = getSelectedMusicLanguages().join(',');
           localStorage.setItem(`veena_launch_${langs}`, JSON.stringify(launch));
         } catch {}
+      } else {
+        anyFailed = true;
       }
-    };
-    load();
-    window.addEventListener('veena_languages_changed', load);
+    } catch {
+      anyFailed = true;
+    }
+    try {
+      const stations = await fetchRadioStations();
+      if (stations?.length) {
+        setRadioStations(stations);
+      }
+    } catch {
+      anyFailed = true;
+    } finally {
+      setLoadingFeed(false);
+      if (anyFailed && !launchData) {
+        setFeedError('Unable to refresh live charts right now.');
+      }
+    }
+  }, [launchData]);
 
-    fetchRadioStations()
-      .then((stations) => {
-        if (active && stations?.length) {
-          setRadioStations(stations);
-        }
-      })
-      .catch(() => {});
-
+  useEffect(() => {
+    void loadBrowseFeeds();
+    const onLang = () => { void loadBrowseFeeds(); };
+    window.addEventListener('veena_languages_changed', onLang);
     return () => {
-      active = false;
-      window.removeEventListener('veena_languages_changed', load);
+      window.removeEventListener('veena_languages_changed', onLang);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const FALLBACK_CHARTS = [
@@ -141,14 +165,33 @@ export default function BrowseView({
   return (
     <div className="h-full overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y px-3 sm:px-6 md:px-8 pt-4 short-land:pt-2 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-7 sm:space-y-9 short-land:space-y-4 max-w-[1600px] mx-auto">
       {/* HEADER */}
-      <div className="flex flex-col gap-1 pb-1 short-land:flex-row short-land:items-baseline short-land:gap-3">
-        <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
-          Browse
-        </h1>
-        <p className="text-xs md:text-sm text-white/50 font-medium">
-          Global & regional charts, signature mixtapes, fresh releases, and live radio
-        </p>
+      <div className="flex items-start justify-between gap-3 pb-1">
+        <div className="flex flex-col gap-1 short-land:flex-row short-land:items-baseline short-land:gap-3">
+          <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
+            Browse
+          </h1>
+          <p className="text-xs md:text-sm text-white/50 font-medium">
+            Global & regional charts, signature mixtapes, fresh releases, and live radio
+          </p>
+        </div>
+        {loadingFeed && (
+          <Loader2 size={16} className="text-[#FA2D48] animate-spin shrink-0 mt-1" />
+        )}
       </div>
+
+      {feedError && (
+        <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-rose-500/10 border border-rose-500/25">
+          <p className="text-xs text-rose-200 font-medium">{feedError}</p>
+          <button
+            type="button"
+            onClick={() => { void loadBrowseFeeds(); }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FA2D48] text-white text-xs font-semibold active:scale-95 shrink-0"
+          >
+            <RefreshCw size={12} />
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* FILTER TABS */}
       <div className="relative z-20 flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">

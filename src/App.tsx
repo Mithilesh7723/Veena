@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import {
   PlayCircle, Disc3, Search, FolderHeart, User2, Radio, Cloud,
@@ -10,30 +10,29 @@ import { cn } from '@/lib/utils';
 
 import { App as CapApp } from '@capacitor/app';
 import HomeExplore from '@/components/HomeExplore';
-import BrowseView from '@/components/BrowseView';
-import SearchExplore from '@/components/SearchExplore';
-import PlaylistView from '@/components/PlaylistView';
 import PlayerDock from '@/components/PlayerDock';
-import FullscreenPlayer from '@/components/FullscreenPlayer';
-import QualitySelectorModal from '@/components/QualitySelectorModal';
-import PartyModeModal from '@/components/PartyModeModal';
-import ProfileModal from '@/components/ProfileModal';
-import StandByDock from '@/components/StandByDock';
-import QueueDrawer from '@/components/QueueDrawer';
-import EqualizerModal from '@/components/EqualizerModal';
-import SleepTimerModal from '@/components/SleepTimerModal';
-import AddToPlaylistModal from '@/components/AddToPlaylistModal';
-import UpdateModal from '@/components/UpdateModal';
 import LoadingScreen from '@/components/LoadingScreen';
+import type { BrowseTabId } from '@/components/BrowseView';
 import AvatarIcon, { getUserAvatar } from '@/components/ui/AvatarIcon';
 import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 import { checkForAppUpdate, type AppUpdateInfo } from '@/services/appUpdate';
 
+const BrowseView = lazy(() => import('@/components/BrowseView'));
+const SearchExplore = lazy(() => import('@/components/SearchExplore'));
+const PlaylistView = lazy(() => import('@/components/PlaylistView'));
+const FullscreenPlayer = lazy(() => import('@/components/FullscreenPlayer'));
+const QualitySelectorModal = lazy(() => import('@/components/QualitySelectorModal'));
+const PartyModeModal = lazy(() => import('@/components/PartyModeModal'));
+const ProfileModal = lazy(() => import('@/components/ProfileModal'));
+const StandByDock = lazy(() => import('@/components/StandByDock'));
+const QueueDrawer = lazy(() => import('@/components/QueueDrawer'));
+const EqualizerModal = lazy(() => import('@/components/EqualizerModal'));
+const SleepTimerModal = lazy(() => import('@/components/SleepTimerModal'));
+const AddToPlaylistModal = lazy(() => import('@/components/AddToPlaylistModal'));
+const UpdateModal = lazy(() => import('@/components/UpdateModal'));
+
 // Memoized views to avoid re-rendering entire screen during high-frequency audio playback
 const MemoHomeExplore = React.memo(HomeExplore);
-const MemoBrowseView = React.memo(BrowseView);
-const MemoSearchExplore = React.memo(SearchExplore);
-const MemoPlaylistView = React.memo(PlaylistView);
 
 import { engine } from '@/services/audioEngine';
 import { publishPlaybackProgress } from '@/services/playbackProgress';
@@ -120,7 +119,16 @@ export default function App() {
   const [showSleepTimer, setShowSleepTimer] = useState(false);
   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [browseFilterState, setBrowseFilterState] = useState<{ filter: BrowseTabId; nonce: number } | null>(null);
+  const [searchQueryState, setSearchQueryState] = useState<{ term: string; nonce: number } | null>(null);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+  const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+  const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
+  const [stashedMusicQueue, setStashedMusicQueue] = useState<{
+    queue: Track[];
+    queueIndex: number;
+    positionSec: number;
+  } | null>(null);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [isPartyHost, setIsPartyHost] = useState(false);
@@ -372,11 +380,12 @@ export default function App() {
 
       const w = window.innerWidth;
       const h = window.innerHeight;
-      const isLand = (mql ? mql.matches : w > h) && w > h && (w / Math.max(1, h) >= 1.2);
-      setIsLandscape(isLand);
-      if (isLand) {
+      // Trigger auto-StandBy strictly on compact phones in landscape (keep tablets & desktops on regular UI)
+      const isPhoneLandscape = Math.min(w, h) < 560 && (mql ? mql.matches : w > h) && w > h && (w / Math.max(1, h) >= 1.2);
+      setIsLandscape(isPhoneLandscape);
+      if (isPhoneLandscape) {
         prevLandRef.current = true;
-      } else if (!isLand && prevLandRef.current) {
+      } else if (!isPhoneLandscape && prevLandRef.current) {
         // Only clear manualStandBy when physically returning from landscape -> portrait (prevents launch race)
         prevLandRef.current = false;
         setStandByDismissed(false);
@@ -675,10 +684,14 @@ export default function App() {
     };
   }, [dismissTopOverlay]);
 
-  // Connect sleep timer pause callback
+  // Connect sleep timer fade-out & pause callbacks
   useEffect(() => {
+    sleepTimerService.setFadeCallback((factor) => {
+      engine.setSleepFadeFactor(factor);
+    });
     sleepTimerService.setTriggerCallback(() => {
       engine.pause();
+      engine.setSleepFadeFactor(1);
     });
   }, []);
 
@@ -835,7 +848,7 @@ export default function App() {
 
     engine.onPlayStateChange = (playing, origin = 'local') => {
       updateState({ isPlaying: playing });
-      mediaNotificationService.syncPlayState(playing, engine.currentTime);
+      mediaNotificationService.syncPlayState(playing, engine.currentTime, engine.duration);
       if (partyCodeRef.current && isPartyHostRef.current && origin === 'local') {
         if (playing) {
           if (engine.currentTrack) {
@@ -872,10 +885,11 @@ export default function App() {
     };
     engine.onTrackMetaUpdate = (track) => {
       updateState({ currentTrack: track, queue: [...engine.queue], queueIndex: engine.queueIndex });
+      mediaNotificationService.syncPlayState(engine.isPlaying, engine.currentTime, track.duration);
     };
-    engine.onProgressUpdate = (progress, cur) => {
+    engine.onProgressUpdate = (progress, cur, dur) => {
       publishPlaybackProgress(progress);
-      mediaNotificationService.updatePlaybackPosition(cur, engine.isPlaying);
+      mediaNotificationService.updatePlaybackPosition(cur, engine.isPlaying, dur);
     };
     engine.onBuffering = (isBuffering) => updateState({ isBuffering });
     engine.onQueueChange = (queue, queueIndex) => {
@@ -888,20 +902,29 @@ export default function App() {
     engine.onTrackChange = (track, origin = 'local') => {
       publishPlaybackProgress(0);
       updateState({ currentTrack: track, queue: [...engine.queue], queueIndex: engine.queueIndex });
-      mediaNotificationService.notifyTrackChange(track, engine.isPlaying, engine.currentTime, track.duration);
+      mediaNotificationService.notifyTrackChange(track, engine.isPlaying, engine.currentTime, track.duration, engine.queueIndex, engine.queue.length);
       mediaNotificationService.showTrackNotification(track.title, track.artist, track.artworkUrl);
       setLyrics([]);
-      fetchLyrics(track.title, track.artist, track.duration)
-        .then((lines) => {
-          if (engine.currentTrack?.id === track.id) {
-            setLyrics(lines);
-          }
-        })
-        .catch(() => {
-          if (engine.currentTrack?.id === track.id) {
-            setLyrics([]);
-          }
-        });
+      setLyricOffsetSec(0);
+      const isLive = /live/i.test(track.formatBadge || '') || (track.duration <= 0 && track.source !== 'local' && !track.ytVideoId);
+      if (isLive) {
+        setIsLoadingLyrics(false);
+      } else {
+        setIsLoadingLyrics(true);
+        fetchLyrics(track.title, track.artist, track.duration)
+          .then((lines) => {
+            if (engine.currentTrack?.id === track.id) {
+              setLyrics(lines);
+              setIsLoadingLyrics(false);
+            }
+          })
+          .catch(() => {
+            if (engine.currentTrack?.id === track.id) {
+              setLyrics([]);
+              setIsLoadingLyrics(false);
+            }
+          });
+      }
       if (partyCodeRef.current && isPartyHostRef.current && origin === 'local') {
         if (partyClient.peers.length > 0) {
           // Pause cleanly until two-phase pre-buffered barrier aligns Host + all Guests
@@ -1006,6 +1029,20 @@ export default function App() {
         showPartyToast('Host locked controls', 'warning');
       }
       return;
+    }
+
+    const isLiveTrack = /live/i.test(track.formatBadge || '') || (track.duration === 0 && !track.ytVideoId && track.source !== 'local');
+    if (isLiveTrack) {
+      const curIsLive = /live/i.test(engine.currentTrack?.formatBadge || '') || ((engine.currentTrack?.duration || 0) === 0 && !engine.currentTrack?.ytVideoId && engine.currentTrack?.source !== 'local');
+      if (engine.queue.length > 0 && !curIsLive) {
+        setStashedMusicQueue({
+          queue: [...engine.queue],
+          queueIndex: engine.queueIndex,
+          positionSec: engine.currentTime || 0,
+        });
+      }
+    } else {
+      setStashedMusicQueue(null);
     }
 
     engine.setQueue([track], 0);
@@ -1211,8 +1248,44 @@ export default function App() {
       return;
     }
 
+    setStashedMusicQueue(null);
     engine.setQueue(tracks, 0);
   }, [showPartyToast]);
+
+  const handleRestoreStashedQueue = useCallback(() => {
+    if (!stashedMusicQueue || stashedMusicQueue.queue.length === 0) return;
+    const saved = stashedMusicQueue;
+    setStashedMusicQueue(null);
+    const targetTrack = saved.queue[saved.queueIndex] || saved.queue[0];
+    engine.setQueue(saved.queue, saved.queueIndex);
+    if (targetTrack) {
+      engine.loadTrack(targetTrack, true).then(() => {
+        if (saved.positionSec > 1 && engine.currentTrack?.id === targetTrack.id) {
+          engine.seekToTime(saved.positionSec);
+        }
+      });
+    }
+    showPartyToast('Resumed previous music queue', 'info');
+  }, [stashedMusicQueue, showPartyToast]);
+
+  const handleSearchLyrics = useCallback((customQuery: string) => {
+    const tr = engine.currentTrack;
+    if (!tr || !customQuery.trim()) return;
+    setIsLoadingLyrics(true);
+    fetchLyrics(tr.title, tr.artist, tr.duration, customQuery.trim())
+      .then((lines) => {
+        if (engine.currentTrack?.id === tr.id) {
+          setLyrics(lines);
+          setLyricOffsetSec(0);
+          setIsLoadingLyrics(false);
+        }
+      })
+      .catch(() => {
+        if (engine.currentTrack?.id === tr.id) {
+          setIsLoadingLyrics(false);
+        }
+      });
+  }, []);
 
   const handleSelectSearchResult = useCallback(async (
     result: SearchResult,
@@ -1765,8 +1838,17 @@ export default function App() {
   // PartyServer (0.0.0.0:8765) is started on demand in handleStartHost(); local loopback media uses LocalMediaServer.
 
 
-  const handleNavigateTab = useCallback((tab: string) => {
+  const handleNavigateTab = useCallback((
+    tab: string,
+    opts?: { searchQuery?: string; browseFilter?: BrowseTabId }
+  ) => {
     if (tab === 'home' || tab === 'browse' || tab === 'library' || tab === 'search') {
+      if (tab === 'search' && opts?.searchQuery) {
+        setSearchQueryState({ term: opts.searchQuery, nonce: Date.now() });
+      }
+      if (tab === 'browse' && opts?.browseFilter) {
+        setBrowseFilterState({ filter: opts.browseFilter, nonce: Date.now() });
+      }
       setActiveTab(tab);
     } else {
       setActiveTab('home');
@@ -1785,12 +1867,16 @@ export default function App() {
     } catch (e) { console.error(e); }
   }, [showPartyToast]);
 
-  const handleAddTrackToLiked = useCallback(async (track: Track) => {
+  const handleAddTrackToLiked = useCallback(async (track: Track, addOnly = false) => {
     try {
+      if (addOnly && likedIds.has(track.id)) {
+        showPartyToast('Already in Liked Songs', 'info');
+        return;
+      }
       const liked = await handleToggleLikeTrack(track);
       showPartyToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs', 'info');
     } catch (e) { console.error(e); }
-  }, [handleToggleLikeTrack, showPartyToast]);
+  }, [handleToggleLikeTrack, likedIds, showPartyToast]);
 
   const handleAddResultToQueue = useCallback(async (result: SearchResult) => {
     try {
@@ -2033,33 +2119,41 @@ export default function App() {
           </div>
 
           <div className={activeTab === 'browse' ? 'h-full' : 'hidden'}>
-            <MemoBrowseView
-              onPlayTrack={handlePlaySingleTrack}
-              onPlayAlbum={handlePlayAlbum}
-              quality={playerState.quality}
-              currentTrackId={playerState.currentTrack?.id}
-            />
+            <Suspense fallback={null}>
+              <BrowseView
+                onPlayTrack={handlePlaySingleTrack}
+                onPlayAlbum={handlePlayAlbum}
+                quality={playerState.quality}
+                currentTrackId={playerState.currentTrack?.id}
+                initialFilter={browseFilterState}
+              />
+            </Suspense>
           </div>
 
           <div className={activeTab === 'search' ? 'h-full' : 'hidden'}>
-            <MemoSearchExplore
-              quality={playerState.quality}
-              currentTrackId={playerState.currentTrack?.id}
-              onSelectTrack={handleSelectSearchResult}
-              onPlayAlbum={handlePlayAlbum}
-              onAddToQueue={handleAddResultToQueue}
-              onPlayNext={handlePlayNextResult}
-              onAddToLiked={handleAddResultToLiked}
-              className="h-full"
-            />
+            <Suspense fallback={null}>
+              <SearchExplore
+                quality={playerState.quality}
+                currentTrackId={playerState.currentTrack?.id}
+                initialQuery={searchQueryState}
+                onSelectTrack={handleSelectSearchResult}
+                onPlayAlbum={handlePlayAlbum}
+                onAddToQueue={handleAddResultToQueue}
+                onPlayNext={handlePlayNextResult}
+                onAddToLiked={handleAddResultToLiked}
+                className="h-full"
+              />
+            </Suspense>
           </div>
 
           <div className={activeTab === 'library' ? 'h-full' : 'hidden'}>
-            <MemoPlaylistView
-              onPlayTracks={handlePlayAlbum}
-              currentTrackId={playerState.currentTrack?.id}
-              className="h-full"
-            />
+            <Suspense fallback={null}>
+              <PlaylistView
+                onPlayTracks={handlePlayAlbum}
+                currentTrackId={playerState.currentTrack?.id}
+                className="h-full"
+              />
+            </Suspense>
           </div>
         </main>
 
@@ -2128,265 +2222,273 @@ export default function App() {
       />
 
       {/* ========================================================= */}
-      {/* 5. FULLSCREEN NOW PLAYING SHEET */}
+      {/* 5. FULLSCREEN NOW PLAYING SHEET & LAZY MODALS             */}
       {/* ========================================================= */}
-      {fullscreen && (
-        <FullscreenPlayer
-          state={playerState}
-          analyser={analyser}
-          lyrics={lyrics}
-          isLiked={playerState.currentTrack ? likedIds.has(playerState.currentTrack.id) : false}
-          occluded={showQueue || showParty || showEqualizer || showQuality || showSleepTimer || showAddToPlaylist || showProfile}
-          onClose={() => setFullscreen(false)}
-          onPlay={handlePlay}
-          onPause={handlePause}
-          onNext={handleNextTrack}
-          onPrev={handlePrevTrack}
-          onSeek={handleSeek}
-          onVolumeChange={(v) => { engine.setVolume(v); updateState({ volume: v }); }}
-          onToggleMute={() => { engine.toggleMute(); updateState({ isMuted: !playerState.isMuted }); }}
-          onToggleShuffle={() => { engine.toggleShuffle(); updateState({ shuffle: !playerState.shuffle }); }}
-          onCycleRepeat={() => { engine.cycleRepeat(); updateState({ repeat: engine.repeat }); }}
-          onToggleLike={handleToggleLike}
-          onOpenQueue={() => setShowQueue(true)}
-          onOpenQuality={() => setShowQuality(true)}
-          onOpenEqualizer={() => setShowEqualizer(true)}
-          onOpenParty={() => setShowParty(true)}
-          isPartyActive={isSyncActive}
-          onOpenSleepTimer={() => setShowSleepTimer(true)}
-          onOpenAddToPlaylist={() => setShowAddToPlaylist(true)}
-          onOpenStandBy={() => {
-            if (standByOrientTimerRef.current) {
-              clearTimeout(standByOrientTimerRef.current);
-              standByOrientTimerRef.current = null;
-            }
-            setStandByDismissed(false);
-            setManualStandBy(true);
-            mediaNotificationService.setScreenOrientation('landscape');
-          }}
-          onDownloadTrack={handleDownloadCurrent}
-          isDownloaded={isCurrentDownloaded}
-          downloadProgress={downloadProgress}
-        />
-      )}
+      <Suspense fallback={null}>
+        {fullscreen && (
+          <FullscreenPlayer
+            state={playerState}
+            analyser={analyser}
+            lyrics={lyrics}
+            isLoadingLyrics={isLoadingLyrics}
+            lyricOffsetSec={lyricOffsetSec}
+            onChangeLyricOffset={setLyricOffsetSec}
+            onSearchLyrics={handleSearchLyrics}
+            canRestoreQueue={!!stashedMusicQueue?.queue?.length}
+            onRestoreQueue={handleRestoreStashedQueue}
+            isLiked={playerState.currentTrack ? likedIds.has(playerState.currentTrack.id) : false}
+            occluded={showQueue || showParty || showEqualizer || showQuality || showSleepTimer || showAddToPlaylist || showProfile}
+            onClose={() => setFullscreen(false)}
+            onPlay={handlePlay}
+            onPause={handlePause}
+            onNext={handleNextTrack}
+            onPrev={handlePrevTrack}
+            onSeek={handleSeek}
+            onVolumeChange={(v) => { engine.setVolume(v); updateState({ volume: v }); }}
+            onToggleMute={() => { engine.toggleMute(); updateState({ isMuted: !playerState.isMuted }); }}
+            onToggleShuffle={() => { engine.toggleShuffle(); updateState({ shuffle: !playerState.shuffle }); }}
+            onCycleRepeat={() => { engine.cycleRepeat(); updateState({ repeat: engine.repeat }); }}
+            onToggleLike={handleToggleLike}
+            onOpenQueue={() => setShowQueue(true)}
+            onOpenQuality={() => setShowQuality(true)}
+            onOpenEqualizer={() => setShowEqualizer(true)}
+            onOpenParty={() => setShowParty(true)}
+            isPartyActive={isSyncActive}
+            onOpenSleepTimer={() => setShowSleepTimer(true)}
+            onOpenAddToPlaylist={() => setShowAddToPlaylist(true)}
+            onOpenStandBy={() => {
+              if (standByOrientTimerRef.current) {
+                clearTimeout(standByOrientTimerRef.current);
+                standByOrientTimerRef.current = null;
+              }
+              setStandByDismissed(false);
+              setManualStandBy(true);
+              mediaNotificationService.setScreenOrientation('landscape');
+            }}
+            onDownloadTrack={handleDownloadCurrent}
+            isDownloaded={isCurrentDownloaded}
+            downloadProgress={downloadProgress}
+          />
+        )}
 
-      {/* ========================================================= */}
-      {/* 6. MODALS */}
-      {/* ========================================================= */}
-      {showQuality && (
-        <QualitySelectorModal
-          currentQuality={playerState.quality}
-          currentLosslessHz={playerState.losslessHz}
-          supportedSampleRates={supportedSampleRates}
-          activeTelemetry={engine.getActiveAudioTelemetry()}
-          onSelect={handleQualitySelect}
-          onClose={() => setShowQuality(false)}
-        />
-      )}
+        {showQuality && (
+          <QualitySelectorModal
+            currentQuality={playerState.quality}
+            currentLosslessHz={playerState.losslessHz}
+            supportedSampleRates={supportedSampleRates}
+            activeTelemetry={engine.getActiveAudioTelemetry()}
+            onSelect={handleQualitySelect}
+            onClose={() => setShowQuality(false)}
+          />
+        )}
 
-      {showEqualizer && (
-        <EqualizerModal onClose={() => setShowEqualizer(false)} />
-      )}
+        {showEqualizer && (
+          <EqualizerModal onClose={() => setShowEqualizer(false)} />
+        )}
 
-      {showSleepTimer && (
-        <SleepTimerModal onClose={() => setShowSleepTimer(false)} />
-      )}
+        {showSleepTimer && (
+          <SleepTimerModal onClose={() => setShowSleepTimer(false)} />
+        )}
 
-      {showAddToPlaylist && (
-        <AddToPlaylistModal
-          track={playerState.currentTrack}
-          onClose={() => setShowAddToPlaylist(false)}
-        />
-      )}
+        {showAddToPlaylist && (
+          <AddToPlaylistModal
+            track={playerState.currentTrack}
+            onClose={() => setShowAddToPlaylist(false)}
+          />
+        )}
 
-      {showParty && (
-        <PartyModeModal
-          isHost={isPartyHost}
-          roomCode={partyCode}
-          peers={partyPeers}
-          hostIp={partyClient.currentHostIp}
-          connectionState={partyConnectionState}
-          currentTrack={playerState.currentTrack}
-          isPlaying={playerState.isPlaying}
-          isBuffering={playerState.isBuffering}
-          progress={playerState.progress}
-          onPlay={handlePlay}
-          onPause={handlePause}
-          onNextTrack={handleNextTrack}
-          onPrevTrack={handlePrevTrack}
-          onSeek={handleSeek}
-          onStartHost={handleStartHost}
-          onJoinRoom={handleJoinRoom}
-          onStopParty={() => {
-            const wasGuest = !isPartyHostRef.current || engine.isPartyGuest;
-            partyEventSeqRef.current += 1;
-            guestPersonalPauseRef.current = false;
-            partyClient.disconnect();
-            setPartyCode('');
-            setIsPartyHost(false);
-            engine.isPartyGuest = false;
-            engine.setPartySyncMode(false);
-            setPartyPeers([]);
-            setPartyConnectionState('idle');
-            if (wasGuest) {
-              engine.pause('remote');
-            }
-            mediaNotificationService.stopPartyServer().catch(() => {});
-          }}
-          onClose={() => setShowParty(false)}
-          lagMs={partyClient.lagMs}
-          driftMs={partyClient.driftMs}
-        />
-      )}
+        {showParty && (
+          <PartyModeModal
+            isHost={isPartyHost}
+            roomCode={partyCode}
+            peers={partyPeers}
+            hostIp={partyClient.currentHostIp}
+            connectionState={partyConnectionState}
+            currentTrack={playerState.currentTrack}
+            isPlaying={playerState.isPlaying}
+            isBuffering={playerState.isBuffering}
+            progress={playerState.progress}
+            onPlay={handlePlay}
+            onPause={handlePause}
+            onNextTrack={handleNextTrack}
+            onPrevTrack={handlePrevTrack}
+            onSeek={handleSeek}
+            onStartHost={handleStartHost}
+            onJoinRoom={handleJoinRoom}
+            onStopParty={() => {
+              const wasGuest = !isPartyHostRef.current || engine.isPartyGuest;
+              partyEventSeqRef.current += 1;
+              guestPersonalPauseRef.current = false;
+              partyClient.disconnect();
+              setPartyCode('');
+              setIsPartyHost(false);
+              engine.isPartyGuest = false;
+              engine.setPartySyncMode(false);
+              setPartyPeers([]);
+              setPartyConnectionState('idle');
+              if (wasGuest) {
+                engine.pause('remote');
+              }
+              mediaNotificationService.stopPartyServer().catch(() => {});
+            }}
+            onClose={() => setShowParty(false)}
+            lagMs={partyClient.lagMs}
+            driftMs={partyClient.driftMs}
+          />
+        )}
 
-      {showProfile && (
-        <ProfileModal
-          onClose={() => setShowProfile(false)}
-          onAvatarChange={setUserAvatarState}
-          onOpenUpdate={(info) => {
-            setAvailableUpdate(info);
-            setShowProfile(false);
-            setShowUpdateModal(true);
-          }}
-          onOpenStandBy={() => {
-            if (standByOrientTimerRef.current) {
-              clearTimeout(standByOrientTimerRef.current);
-              standByOrientTimerRef.current = null;
-            }
-            setStandByDismissed(false);
-            setManualStandBy(true);
-            mediaNotificationService.setScreenOrientation('landscape');
-          }}
-          onRestoreComplete={() => {
-            getAllLikedTrackIds().then(setLikedIds);
-            setShowProfile(false);
-          }}
-        />
-      )}
+        {showProfile && (
+          <ProfileModal
+            onClose={() => setShowProfile(false)}
+            onAvatarChange={setUserAvatarState}
+            onOpenUpdate={(info) => {
+              setAvailableUpdate(info);
+              setShowProfile(false);
+              setShowUpdateModal(true);
+            }}
+            onOpenStandBy={() => {
+              if (standByOrientTimerRef.current) {
+                clearTimeout(standByOrientTimerRef.current);
+                standByOrientTimerRef.current = null;
+              }
+              setStandByDismissed(false);
+              setManualStandBy(true);
+              mediaNotificationService.setScreenOrientation('landscape');
+            }}
+            onRestoreComplete={() => {
+              getAllLikedTrackIds().then(setLikedIds);
+              setShowProfile(false);
+            }}
+          />
+        )}
 
-      {showUpdateModal && availableUpdate?.status === 'update_available' && (
-        <UpdateModal
-          updateInfo={availableUpdate}
-          onLater={() => {
-            try {
-              sessionStorage.setItem('veena_update_deferred_ver', availableUpdate.latestVersion);
-            } catch {}
-            setShowUpdateModal(false);
-          }}
-        />
-      )}
+        {showUpdateModal && availableUpdate?.status === 'update_available' && (
+          <UpdateModal
+            updateInfo={availableUpdate}
+            onLater={() => {
+              try {
+                sessionStorage.setItem('veena_update_deferred_ver', availableUpdate.latestVersion);
+              } catch {}
+              setShowUpdateModal(false);
+            }}
+          />
+        )}
 
-      {isStandByActive && (
-        <StandByDock
-          playerState={playerState}
-          isPartyActive={!!partyCode}
-          isPartyHost={isPartyHost}
-          partyCode={partyCode}
-          lagMs={partyClient.lagMs}
-          onPlay={handlePlay}
-          onPause={handlePause}
-          onNext={handleNextTrack}
-          onPrev={handlePrevTrack}
-          onSeek={handleSeek}
-          onToggleLike={handleToggleLike}
-          isLiked={playerState.currentTrack ? likedIds.has(playerState.currentTrack.id) : false}
-          onClose={() => exitStandByMode(manualStandBy)}
-        />
-      )}
+        {isStandByActive && (
+          <StandByDock
+            playerState={playerState}
+            isPartyActive={!!partyCode}
+            isPartyHost={isPartyHost}
+            partyCode={partyCode}
+            lagMs={partyClient.lagMs}
+            onPlay={handlePlay}
+            onPause={handlePause}
+            onNext={handleNextTrack}
+            onPrev={handlePrevTrack}
+            onSeek={handleSeek}
+            onToggleShuffle={() => { engine.toggleShuffle(); updateState({ shuffle: !playerState.shuffle }); }}
+            onCycleRepeat={() => { engine.cycleRepeat(); updateState({ repeat: engine.repeat }); }}
+            onOpenSleepTimer={() => setShowSleepTimer(true)}
+            onToggleLike={handleToggleLike}
+            isLiked={playerState.currentTrack ? likedIds.has(playerState.currentTrack.id) : false}
+            onClose={() => exitStandByMode(manualStandBy)}
+          />
+        )}
 
-      {showQueue && (
-        <QueueDrawer
-          queue={playerState.queue.length ? playerState.queue : engine.queue}
-          queueIndex={playerState.queueIndex ?? engine.queueIndex}
-          isPlaying={playerState.isPlaying}
-          autoplayRadio={autoplayRadio}
-          onToggleAutoplayRadio={() => {
-            setAutoplayRadio((prev) => {
-              const next = !prev;
-              try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
-              return next;
-            });
-          }}
-          onSelectTrack={(i) => {
-            const target = engine.queue[i];
-            if (!target) return;
-            if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-              showPartyToast('Host locked controls', 'warning');
-              return;
-            }
-            engine.queueIndex = i;
-            updateState({ queueIndex: i });
-            if (partyCodeRef.current && !isPartyHostRef.current) {
-              partyClient.syncQueue(engine.queue, i);
-              partyClient.prepareTrack(target, 0, i);
-            } else {
-              engine.loadTrack(target, true);
-            }
-          }}
-          onRemoveTrack={(i) => {
-            if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-              showPartyToast('Host locked controls', 'warning');
-              return;
-            }
-            engine.removeFromQueue(i);
-            if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
-              partyClient.syncQueue(engine.queue, engine.queueIndex);
-            }
-          }}
-          onMoveTrack={(from, to) => {
-            if (from === to) return;
-            if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-              showPartyToast('Host locked controls', 'warning');
-              return;
-            }
-            engine.moveQueueTrack(from, to);
-            if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
-              partyClient.syncQueue(engine.queue, engine.queueIndex);
-            }
-          }}
-          onClearQueue={() => {
-            if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-              showPartyToast('Host locked controls', 'warning');
-              return;
-            }
-            engine.clearUpNext();
-            if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
-              partyClient.syncQueue(engine.queue, engine.queueIndex);
-            }
-          }}
-          onSaveAsPlaylist={async () => {
-            if (engine.queue.length === 0) return false;
-            if (savedQueuePlaylistId) {
-              await deletePlaylist(savedQueuePlaylistId);
-              setSavedQueuePlaylistId(null);
-              hapticLight();
-              return false;
-            } else {
-              const now = new Date();
-              const dateStr = now.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-              const timeStr = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-              const newPlId = 'pl_queue_' + Date.now();
-              const newPl: Playlist = {
-                id: newPlId,
-                title: `Queue (${dateStr} ${timeStr})`,
-                description: `${engine.queue.length} tracks saved from playback queue`,
-                artworkUrl: engine.queue[0]?.artworkUrl || VEENA_DEFAULT_ARTWORK,
-                tracks: [...engine.queue],
-                createdAt: Date.now(),
-                updatedAt: Date.now(),
-              };
-              await savePlaylist(newPl);
-              setSavedQueuePlaylistId(newPlId);
-              hapticSuccess();
-              return true;
-            }
-          }}
-          isSavedPlaylist={!!savedQueuePlaylistId}
-          likedTrackIds={likedIds}
-          onToggleLikeTrack={handleToggleLikeTrack}
-          onClose={() => setShowQueue(false)}
-        />
-      )}
+        {showQueue && (
+          <QueueDrawer
+            queue={playerState.queue.length ? playerState.queue : engine.queue}
+            queueIndex={playerState.queueIndex ?? engine.queueIndex}
+            isPlaying={playerState.isPlaying}
+            autoplayRadio={autoplayRadio}
+            onToggleAutoplayRadio={() => {
+              setAutoplayRadio((prev) => {
+                const next = !prev;
+                try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
+                return next;
+              });
+            }}
+            onSelectTrack={(i) => {
+              const target = engine.queue[i];
+              if (!target) return;
+              if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+                showPartyToast('Host locked controls', 'warning');
+                return;
+              }
+              engine.queueIndex = i;
+              updateState({ queueIndex: i });
+              if (partyCodeRef.current && !isPartyHostRef.current) {
+                partyClient.syncQueue(engine.queue, i);
+                partyClient.prepareTrack(target, 0, i);
+              } else {
+                engine.loadTrack(target, true);
+              }
+            }}
+            onRemoveTrack={(i) => {
+              if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+                showPartyToast('Host locked controls', 'warning');
+                return;
+              }
+              engine.removeFromQueue(i);
+              if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
+                partyClient.syncQueue(engine.queue, engine.queueIndex);
+              }
+            }}
+            onMoveTrack={(from, to) => {
+              if (from === to) return;
+              if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+                showPartyToast('Host locked controls', 'warning');
+                return;
+              }
+              engine.moveQueueTrack(from, to);
+              if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
+                partyClient.syncQueue(engine.queue, engine.queueIndex);
+              }
+            }}
+            onClearQueue={() => {
+              if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+                showPartyToast('Host locked controls', 'warning');
+                return;
+              }
+              engine.clearUpNext();
+              if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
+                partyClient.syncQueue(engine.queue, engine.queueIndex);
+              }
+            }}
+            onSaveAsPlaylist={async () => {
+              if (engine.queue.length === 0) return false;
+              if (savedQueuePlaylistId) {
+                await deletePlaylist(savedQueuePlaylistId);
+                setSavedQueuePlaylistId(null);
+                hapticLight();
+                return false;
+              } else {
+                const now = new Date();
+                const dateStr = now.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+                const timeStr = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+                const newPlId = 'pl_queue_' + Date.now();
+                const newPl: Playlist = {
+                  id: newPlId,
+                  title: `Queue (${dateStr} ${timeStr})`,
+                  description: `${engine.queue.length} tracks saved from playback queue`,
+                  artworkUrl: engine.queue[0]?.artworkUrl || VEENA_DEFAULT_ARTWORK,
+                  tracks: [...engine.queue],
+                  createdAt: Date.now(),
+                  updatedAt: Date.now(),
+                };
+                await savePlaylist(newPl);
+                setSavedQueuePlaylistId(newPlId);
+                hapticSuccess();
+                return true;
+              }
+            }}
+            isSavedPlaylist={!!savedQueuePlaylistId}
+            likedTrackIds={likedIds}
+            onToggleLikeTrack={handleToggleLikeTrack}
+            onClose={() => setShowQueue(false)}
+          />
+        )}
+      </Suspense>
 
       {/* Floating Dynamic Island Toast for Party & System Announcements */}
       {typeof document !== 'undefined' && partyToast && createPortal(

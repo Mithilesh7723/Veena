@@ -913,35 +913,76 @@ export async function resolveFallbackStreamForTrack(
   return null;
 }
 
-// Synced lyrics generator with real LRCLib integration
+function extractLyricLinesFromRecord(record: any, duration?: number): LyricLine[] {
+  if (!record) return [];
+  if (record.syncedLyrics) {
+    const parsed = parseLrc(record.syncedLyrics);
+    if (parsed.length > 0) return parsed;
+  }
+  if (record.plainLyrics) {
+    const lines = String(record.plainLyrics)
+      .split('\n')
+      .map((t: string) => t.trim())
+      .filter(Boolean);
+    if (lines.length > 0) {
+      const span = Math.max(lines.length * 4, duration || 180);
+      const step = span / lines.length;
+      return lines.map((text: string, idx: number) => ({
+        time: Math.round(idx * step * 10) / 10,
+        text,
+      }));
+    }
+  }
+  return [];
+}
+
+// Synced lyrics generator with LRCLib exact lookup + fuzzy /api/search fallback
 export async function fetchLyrics(
   title: string,
   artist: string,
-  duration?: number
+  duration?: number,
+  customQuery?: string
 ): Promise<LyricLine[]> {
-  try {
-    const cleanTitle = title.replace(/\(.*?\)/g, '').trim();
-    const cleanArtist = artist.split(',')[0].replace(/feat\..*/i, '').trim();
-    const params = new URLSearchParams({ track_name: cleanTitle, artist_name: cleanArtist });
-    const res = await fetch(`https://lrclib.net/api/get?${params}`, { signal: getTimeoutSignal(3500) });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.syncedLyrics) {
-        const parsed = parseLrc(json.syncedLyrics);
-        if (parsed.length > 0) return parsed;
+  const cleanTitle = (customQuery || title).replace(/\(.*?\)|\[.*?\]/g, '').trim();
+  const cleanArtist = artist.split(',')[0].replace(/feat\..*/i, '').trim();
+
+  if (!customQuery) {
+    try {
+      const params = new URLSearchParams({ track_name: cleanTitle, artist_name: cleanArtist });
+      if (duration && Number.isFinite(duration) && duration > 0) {
+        params.set('duration', String(Math.round(duration)));
       }
-      if (json.plainLyrics) {
-        const lines = String(json.plainLyrics)
-          .split('\n')
-          .map((t: string) => t.trim())
-          .filter(Boolean);
-        if (lines.length > 0) {
-          const span = Math.max(lines.length * 4, duration || 180);
-          const step = span / lines.length;
-          return lines.map((text: string, idx: number) => ({
-            time: Math.round(idx * step * 10) / 10,
-            text,
-          }));
+      const res = await fetch(`https://lrclib.net/api/get?${params}`, { signal: getTimeoutSignal(3500) });
+      if (res.ok) {
+        const json = await res.json();
+        const extracted = extractLyricLinesFromRecord(json, duration);
+        if (extracted.length > 0) return extracted;
+      }
+    } catch (_) {}
+  }
+
+  // Fuzzy search fallback
+  try {
+    const q = customQuery ? cleanTitle : `${cleanTitle} ${cleanArtist}`.trim();
+    if (!q) return [];
+    const searchRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {
+      signal: getTimeoutSignal(4000),
+    });
+    if (searchRes.ok) {
+      const items = await searchRes.json();
+      if (Array.isArray(items) && items.length > 0) {
+        const ranked = [...items].sort((a: any, b: any) => {
+          const aSynced = a?.syncedLyrics ? 1 : 0;
+          const bSynced = b?.syncedLyrics ? 1 : 0;
+          if (aSynced !== bSynced) return bSynced - aSynced;
+          if (duration && a?.duration && b?.duration) {
+            return Math.abs(Number(a.duration) - duration) - Math.abs(Number(b.duration) - duration);
+          }
+          return 0;
+        });
+        for (const candidate of ranked) {
+          const extracted = extractLyricLinesFromRecord(candidate, duration);
+          if (extracted.length > 0) return extracted;
         }
       }
     }
@@ -950,17 +991,44 @@ export async function fetchLyrics(
   return [];
 }
 
+function parseLrcTimeToSec(minStr: string, secStr: string, fracStr?: string): number {
+  const frac = fracStr ? Number(`0.${fracStr}`) : 0;
+  return parseInt(minStr, 10) * 60 + parseInt(secStr, 10) + frac;
+}
+
 function parseLrc(lrc: string): LyricLine[] {
   const lines: LyricLine[] = [];
   for (const rawLine of lrc.split('\n')) {
-    const tagRegex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
-    const text = rawLine.replace(tagRegex, '').trim();
-    if (!text) continue;
+    const lineTagRegex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+    const wordTagRegex = /<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>/g;
+    const contentAfterLineTags = rawLine.replace(lineTagRegex, '').trim();
+    const cleanText = contentAfterLineTags.replace(wordTagRegex, '').replace(/\s+/g, ' ').trim();
+    if (!cleanText) continue;
+
+    // Parse optional enhanced word-level timestamps (<mm:ss.xx>word)
+    let words: Array<{ time: number; text: string }> | undefined;
+    if (/<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>/.test(contentAfterLineTags)) {
+      const parsedWords: Array<{ time: number; text: string }> = [];
+      const tokenRe = /<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>([^<]*)/g;
+      let wm: RegExpExecArray | null;
+      while ((wm = tokenRe.exec(contentAfterLineTags)) !== null) {
+        const wordText = wm[4].replace(/\s+/g, ' ').trim();
+        if (wordText) {
+          parsedWords.push({
+            time: parseLrcTimeToSec(wm[1], wm[2], wm[3]),
+            text: wordText,
+          });
+        }
+      }
+      if (parsedWords.length > 0) {
+        words = parsedWords;
+      }
+    }
+
     let m: RegExpExecArray | null;
-    while ((m = tagRegex.exec(rawLine)) !== null) {
-      const frac = m[3] ? Number(`0.${m[3]}`) : 0;
-      const time = parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + frac;
-      lines.push({ time, text });
+    while ((m = lineTagRegex.exec(rawLine)) !== null) {
+      const time = parseLrcTimeToSec(m[1], m[2], m[3]);
+      lines.push(words ? { time, text: cleanText, words } : { time, text: cleanText });
     }
   }
   return lines.sort((a, b) => a.time - b.time);

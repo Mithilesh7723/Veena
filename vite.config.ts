@@ -64,4 +64,15 @@ export default defineConfig({
     port: 5173,
     host: '0.0.0.0', // Expose to LAN / Hotspot for other laptops & phones
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          vendor: ['react', 'react-dom'],
+          icons: ['lucide-react'],
+          qr: ['qrcode'],
+        },
+      },
+    },
+  },
 });

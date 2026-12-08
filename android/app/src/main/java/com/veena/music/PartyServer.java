@@ -1626,29 +1626,72 @@ public class PartyServer {
     }
 
     private HttpURLConnection openInnerTubeStreamConn(String targetUrl, String ua, String rangeHeader) throws IOException {
+        java.util.Set<String> triedHosts = new java.util.HashSet<>();
         String current = targetUrl;
-        for (int hops = 0; hops < 4; hops++) {
-            URL u = new URL(current);
-            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent", ua);
-            if (rangeHeader != null && !rangeHeader.isEmpty()) {
-                conn.setRequestProperty("Range", rangeHeader);
+        IOException lastIoError = null;
+        int mnTries = 4;
+
+        for (int attempt = 0; attempt < mnTries; attempt++) {
+            String urlToTry = current;
+            try {
+                for (int hops = 0; hops < 4; hops++) {
+                    URL u = new URL(urlToTry);
+                    triedHosts.add(u.getHost());
+                    HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(12000);
+                    conn.setRequestProperty("User-Agent", ua);
+                    if (rangeHeader != null && !rangeHeader.isEmpty()) {
+                        conn.setRequestProperty("Range", rangeHeader);
+                    }
+                    int code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect");
+                        urlToTry = new URL(u, loc).toString();
+                        continue;
+                    }
+                    return conn;
+                }
+                throw new IOException("Too many redirects");
+            } catch (IOException ioEx) {
+                lastIoError = ioEx;
+                String altUrl = swapNextMnHost(urlToTry, triedHosts);
+                if (altUrl != null) {
+                    current = altUrl;
+                    continue;
+                }
+                throw ioEx;
             }
-            int code = conn.getResponseCode();
-            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                String loc = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect");
-                current = new URL(u, loc).toString();
-                continue;
-            }
-            return conn;
         }
-        throw new IOException("Too many redirects");
+        throw (lastIoError != null ? lastIoError : new IOException("InnerTube stream unreachable"));
+    }
+
+    private String swapNextMnHost(String rawUrl, java.util.Set<String> triedHosts) {
+        try {
+            URL u = new URL(rawUrl);
+            String host = u.getHost();
+            String query = u.getQuery();
+            if (host == null || query == null) return null;
+            for (String param : query.split("&")) {
+                if (param.startsWith("mn=")) {
+                    String val = java.net.URLDecoder.decode(param.substring(3), "UTF-8");
+                    for (String mn : val.split(",")) {
+                        String clean = mn.trim();
+                        if (clean.isEmpty()) continue;
+                        String swappedHost = host.replaceFirst("sn-[^.]+", clean);
+                        if (!swappedHost.equals(host) && !triedHosts.contains(swappedHost)) {
+                            return rawUrl.replace("://" + host, "://" + swappedHost);
+                        }
+                    }
+                    break;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     private void handleInnerTubeStreamProxy(String videoId, boolean playMode, String quality, Map<String, String> headers, OutputStream out) {
@@ -1656,9 +1699,10 @@ public class PartyServer {
             sendJsonResponse(out, 400, "{\"error\":\"Missing video id\"}");
             return;
         }
+        // Prefer IOS first (131k AAC MP4) over ANDROID WebM/Opus, matching native WebView preference
         String[][] clients = new String[][] {
-            { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" },
-            { "IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" }
+            { "IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" },
+            { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" }
         };
         String rangeHeader = headers.get("range");
         int lastErrorStatus = 404;
@@ -1730,21 +1774,28 @@ public class PartyServer {
                             }
                         }
                         audioFmts.sort((a, b) -> Integer.compare(a.optInt("bitrate", 0), b.optInt("bitrate", 0)));
-                        if (!audioFmts.isEmpty()) {
+                        List<JSONObject> mp4Pool = new ArrayList<>();
+                        for (JSONObject f : audioFmts) {
+                            if (f.optString("mimeType", "").toLowerCase().contains("mp4")) {
+                                mp4Pool.add(f);
+                            }
+                        }
+                        List<JSONObject> pool = !mp4Pool.isEmpty() ? mp4Pool : audioFmts;
+                        if (!pool.isEmpty()) {
                             String q = quality != null ? quality.toLowerCase() : "lossless";
                             JSONObject chosen;
                             if ("low".equals(q)) {
-                                chosen = audioFmts.get(0);
+                                chosen = pool.get(0);
                             } else if ("medium".equals(q)) {
-                                chosen = audioFmts.get(audioFmts.size() / 2);
-                                for (JSONObject f : audioFmts) {
+                                chosen = pool.get(pool.size() / 2);
+                                for (JSONObject f : pool) {
                                     if (f.optInt("bitrate", 0) >= 96000) {
                                         chosen = f;
                                         break;
                                     }
                                 }
                             } else {
-                                chosen = audioFmts.get(audioFmts.size() - 1);
+                                chosen = pool.get(pool.size() - 1);
                             }
                             resolvedUrl = chosen.optString("url", null);
                             resolvedMime = chosen.optString("mimeType", "audio/mp4");

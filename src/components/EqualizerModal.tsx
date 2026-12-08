@@ -1,8 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, SlidersHorizontal, RotateCcw, Volume2, Check } from 'lucide-react';
+import { X, SlidersHorizontal, RotateCcw, Volume2, Check, BookmarkPlus, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { engine, EQ_PRESETS } from '@/services/audioEngine';
-import { hapticSelection, hapticImpact, hapticLight, hapticMilestone, hapticEQTtick } from '@/services/haptics';
+import {
+  engine,
+  getSavedCustomEqPresets,
+  saveCustomEqPreset,
+  deleteCustomEqPreset,
+  type SavedCustomEqPreset,
+} from '@/services/audioEngine';
+import { hapticSelection, hapticImpact, hapticLight, hapticMilestone, hapticEQTtick, hapticSuccess } from '@/services/haptics';
 import type { EqPreset } from '@/types/music';
 
 interface EqualizerModalProps {
@@ -172,6 +178,7 @@ interface RotaryProps {
   min?: number;
   max?: number;
   accentColor: string;
+  enabled?: boolean;
   onChange: (val: number) => void;
   icon?: React.ReactNode;
 }
@@ -183,6 +190,7 @@ function TactileRotaryDial({
   min = 0,
   max = 10,
   accentColor,
+  enabled = true,
   onChange,
   icon,
 }: RotaryProps) {
@@ -193,6 +201,7 @@ function TactileRotaryDial({
   const lastValRef = useRef(value);
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    if (!enabled) return;
     isDraggingRef.current = true;
     startYRef.current = e.clientY;
     startValRef.current = value;
@@ -200,7 +209,7 @@ function TactileRotaryDial({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (!isDraggingRef.current) return;
+    if (!isDraggingRef.current || !enabled) return;
     const deltaY = startYRef.current - e.clientY;
     const stepDelta = Math.round(deltaY / 14);
     const nextVal = Math.max(min, Math.min(max, startValRef.current + stepDelta));
@@ -220,6 +229,7 @@ function TactileRotaryDial({
   };
 
   const step = (delta: number) => {
+    if (!enabled) return;
     const next = Math.max(min, Math.min(max, value + delta));
     if (next !== value) {
       hapticMilestone(next, min, max, 1, `rotary_${label}`);
@@ -230,7 +240,10 @@ function TactileRotaryDial({
   const angle = -135 + (value / max) * 270;
 
   return (
-    <div className="flex-1 bg-black/40 backdrop-blur-2xl rounded-2xl p-2 sm:p-3 short-land:p-1.5 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex flex-col items-center">
+    <div className={cn(
+      'flex-1 bg-black/40 backdrop-blur-2xl rounded-2xl p-2 sm:p-3 short-land:p-1.5 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex flex-col items-center transition-opacity',
+      !enabled && 'opacity-40 pointer-events-none'
+    )}>
       <div className="flex items-center justify-between w-full mb-1 short-land:mb-0.5">
         <div className="flex items-center gap-1 sm:gap-1.5 truncate">
           {icon}
@@ -322,6 +335,12 @@ function TactileRotaryDial({
 export default function EqualizerModal({ onClose }: EqualizerModalProps) {
   const [enabled, setEnabled] = useState(() => engine.getEqEnabled());
   const [activePreset, setActivePreset] = useState<EqPreset>(() => (engine.getEqPreset() as EqPreset) || 'flat');
+  const [activeCustomId, setActiveCustomId] = useState<string | null>(() => {
+    try { return localStorage.getItem('veena_eq_active_custom_id'); } catch { return null; }
+  });
+  const [customPresets, setCustomPresets] = useState<SavedCustomEqPreset[]>(() => getSavedCustomEqPresets());
+  const [showSaveInput, setShowSaveInput] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
   const [gains, setGains] = useState<number[]>([0, 0, 0, 0, 0, 0]);
   const [bassBoost, setBassBoostState] = useState(engine.bassBoost);
   const [spatialAudio, setSpatialAudioState] = useState(engine.spatialAudio);
@@ -424,6 +443,8 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
     next[bandIndex] = newGain;
     setGains(next);
     setActivePreset('custom');
+    setActiveCustomId(null);
+    try { localStorage.removeItem('veena_eq_active_custom_id'); } catch {}
     if (enabled) {
       engine.setEqBand(bandIndex, newGain);
     }
@@ -435,8 +456,47 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
   const handleApplyPreset = (preset: typeof PRESET_OPTIONS[0]) => {
     hapticSelection();
     setActivePreset(preset.id);
+    setActiveCustomId(null);
+    try { localStorage.removeItem('veena_eq_active_custom_id'); } catch {}
     setGains(preset.gains);
     engine.applyEqPreset(preset.id, preset.gains);
+  };
+
+  const handleApplyCustomPreset = (preset: SavedCustomEqPreset) => {
+    hapticSelection();
+    setActivePreset('custom');
+    setActiveCustomId(preset.id);
+    try { localStorage.setItem('veena_eq_active_custom_id', preset.id); } catch {}
+    setGains([...preset.gains]);
+    engine.applyEqPreset('custom', preset.gains);
+  };
+
+  const handleSaveCustomPreset = () => {
+    const name = newPresetName.trim();
+    if (!name) return;
+    hapticSuccess();
+    const updated = saveCustomEqPreset(name, gains);
+    setCustomPresets(updated);
+    const saved = updated.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    if (saved) {
+      setActivePreset('custom');
+      setActiveCustomId(saved.id);
+      try { localStorage.setItem('veena_eq_active_custom_id', saved.id); } catch {}
+      engine.applyEqPreset('custom', saved.gains);
+    }
+    setNewPresetName('');
+    setShowSaveInput(false);
+  };
+
+  const handleDeleteCustomPreset = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    hapticLight();
+    const updated = deleteCustomEqPreset(id);
+    setCustomPresets(updated);
+    if (activeCustomId === id) {
+      setActiveCustomId(null);
+      try { localStorage.removeItem('veena_eq_active_custom_id'); } catch {}
+    }
   };
 
   const handleBassBoostChange = (val: number) => {
@@ -452,6 +512,8 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
   const handleReset = () => {
     hapticSelection();
     setActivePreset('flat');
+    setActiveCustomId(null);
+    try { localStorage.removeItem('veena_eq_active_custom_id'); } catch {}
     const flat = [0, 0, 0, 0, 0, 0];
     setGains(flat);
     engine.applyEqPreset('flat', flat);
@@ -467,7 +529,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
     setEnabled(next);
     engine.setEqualizerEnabled(next);
     if (next) {
-      gains.forEach((g, i) => engine.setEqBand(i, g));
+      engine.applyEqPreset(activePreset, gains);
     }
   };
 
@@ -564,14 +626,75 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
               </div>
             </div>
 
-            {/* Preset Buttons Carousel */}
-            <div className="space-y-1.5 short-land:space-y-0">
-              <span className="text-[10px] font-bold text-white/40 tracking-wider uppercase short-land:hidden">
-                Acoustic Presets
-              </span>
+            {/* Preset Buttons Carousel + Custom Saved Presets */}
+            <div className={cn('space-y-1.5 short-land:space-y-1 transition-opacity', !enabled && 'opacity-40 pointer-events-none')}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-white/40 tracking-wider uppercase short-land:hidden">
+                  Acoustic Presets
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticSelection();
+                    setShowSaveInput((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-semibold text-white/80 active:scale-95 transition-all"
+                >
+                  <BookmarkPlus size={11} className="text-[#FA2D48]" />
+                  Save Custom
+                </button>
+              </div>
+              {showSaveInput && (
+                <div className="flex items-center gap-2 pt-0.5">
+                  <input
+                    type="text"
+                    value={newPresetName}
+                    maxLength={28}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSaveCustomPreset();
+                    }}
+                    placeholder="Name preset (e.g. Night Bass)"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-black/50 border border-white/20 text-xs text-white placeholder-white/35 outline-none focus:border-[#FA2D48]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveCustomPreset}
+                    className="px-3 py-1.5 rounded-xl bg-[#FA2D48] text-white text-xs font-bold active:scale-95 shrink-0"
+                  >
+                    Save
+                  </button>
+                </div>
+              )}
               <div className="flex items-center gap-2 overflow-x-auto pb-1 short-land:pb-0 scrollbar-none">
+                {customPresets.map((cp) => {
+                  const isSelected = activePreset === 'custom' && activeCustomId === cp.id;
+                  return (
+                    <div
+                      key={cp.id}
+                      onClick={() => handleApplyCustomPreset(cp)}
+                      className={cn(
+                        'px-3 py-1.5 short-land:px-2.5 short-land:py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer active:scale-95',
+                        isSelected
+                          ? 'bg-[#FA2D48] text-white shadow-[0_2px_10px_rgba(250,45,72,0.4)] font-bold'
+                          : 'bg-[#FA2D48]/10 text-white/85 border border-[#FA2D48]/30 hover:bg-[#FA2D48]/20'
+                      )}
+                    >
+                      {isSelected && <Check size={12} strokeWidth={3} />}
+                      <span>{cp.name}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteCustomPreset(cp.id, e)}
+                        className="ml-0.5 text-white/60 hover:text-white"
+                        aria-label={`Delete ${cp.name}`}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  );
+                })}
                 {PRESET_OPTIONS.map((p) => {
-                  const isSelected = activePreset === p.id;
+                  const isSelected = activePreset === p.id && !activeCustomId;
                   return (
                     <button
                       key={p.id}
@@ -600,6 +723,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
                 min={0}
                 max={10}
                 accentColor="#FA2D48"
+                enabled={enabled}
                 onChange={handleBassBoostChange}
                 icon={<Volume2 size={13} className="text-[#FA2D48]" />}
               />
@@ -610,6 +734,7 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
                 min={0}
                 max={10}
                 accentColor="#38BDF8"
+                enabled={enabled}
                 onChange={handleSpatialChange}
                 icon={<SlidersHorizontal size={13} className="text-sky-400" />}
               />

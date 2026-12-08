@@ -17,11 +17,18 @@ interface MediaNotificationPluginType {
     isPlaying: boolean;
     positionMs?: number;
     durationMs?: number;
+    queueIndex?: number;
+    queueSize?: number;
   }): Promise<void>;
   updatePlaybackState(options: {
     isPlaying: boolean;
     positionMs: number;
+    durationMs?: number;
+    queueIndex?: number;
+    queueSize?: number;
   }): Promise<void>;
+  setKeepScreenOn(options: { enable: boolean }): Promise<{ enabled: boolean }>;
+  getChargingStatus(): Promise<{ charging: boolean }>;
   openWifiSettings(): Promise<void>;
   openHotspotSettings(): Promise<void>;
   openAppSettings(): Promise<void>;
@@ -84,7 +91,11 @@ interface MediaNotificationPluginType {
   }>;
   addListener(
     eventName: 'onMediaAction',
-    listenerFunc: (data: { action: 'play' | 'pause' | 'next' | 'prev' | 'seek'; positionMs?: number }) => void
+    listenerFunc: (data: { action: 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'duck' | 'unduck'; positionMs?: number }) => void
+  ): Promise<any>;
+  addListener(
+    eventName: 'onChargingChanged',
+    listenerFunc: (data: { charging: boolean }) => void
   ): Promise<any>;
   addListener(
     eventName: 'onUpdateDownloadProgress',
@@ -126,7 +137,19 @@ class MediaNotificationService {
     seek?: (seconds: number) => void;
   } = {};
 
-  private dispatchNativeAction(action: 'play' | 'pause' | 'next' | 'prev' | 'seek', positionMs?: number) {
+  private chargingListenerHandle: { remove?: () => Promise<void> } | null = null;
+  private chargingListeners = new Set<(charging: boolean) => void>();
+  private lastDurationSyncMs = 0;
+
+  private dispatchNativeAction(action: 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'duck' | 'unduck', positionMs?: number) {
+    if (action === 'duck') {
+      engine.setAudioFocusDucking(true);
+      return;
+    }
+    if (action === 'unduck') {
+      engine.setAudioFocusDucking(false);
+      return;
+    }
     const now = Date.now();
     if (action !== 'seek' && this.lastNativeAction.action === action && now - this.lastNativeAction.ts < 140) {
       return;
@@ -200,6 +223,19 @@ class MediaNotificationService {
       }
       try { this.nativeListenerHandle?.remove?.(); } catch {}
       this.nativeListenerHandle = handle;
+
+      const chargingHandle = await NativeMediaNotification.addListener('onChargingChanged', (data) => {
+        const charging = !!data?.charging;
+        this.chargingListeners.forEach((cb) => {
+          try { cb(charging); } catch {}
+        });
+      });
+      if (!this.isInitialized || epoch !== this.initEpoch) {
+        try { chargingHandle?.remove?.(); } catch {}
+      } else {
+        try { this.chargingListenerHandle?.remove?.(); } catch {}
+        this.chargingListenerHandle = chargingHandle;
+      }
 
       if (this.mediaActionWindowHandler) {
         window.removeEventListener('veena:media_action', this.mediaActionWindowHandler);
@@ -345,7 +381,7 @@ class MediaNotificationService {
     album: string;
     artworkUrl: string;
     duration: number;
-  }, isPlaying = true, positionSec = 0, durationSec = 0) {
+  }, isPlaying = true, positionSec = 0, durationSec = 0, queueIndex = engine.queueIndex, queueSize = engine.queue.length) {
     const safeDurSec = Number.isFinite(durationSec) && durationSec > 0
       ? durationSec
       : (Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0);
@@ -362,6 +398,7 @@ class MediaNotificationService {
       durationMs: dur,
     };
     this.lastPosSyncTs = Date.now();
+    this.lastDurationSyncMs = dur;
 
     if (!this.isNotificationsEnabled()) return;
 
@@ -375,6 +412,8 @@ class MediaNotificationService {
         isPlaying,
         positionMs: pos,
         durationMs: dur,
+        queueIndex,
+        queueSize,
       }).catch((err) => console.warn('[VEENA Notifications] Native show error:', err));
     }
 
@@ -387,8 +426,8 @@ class MediaNotificationService {
     }
   }
 
-  /** Update playback state (play/pause toggle or live position) on the active notification */
-  syncPlayState(isPlaying: boolean, positionSec = 0) {
+  /** Update playback state (play/pause toggle, live position, or resolved duration) on the active notification */
+  syncPlayState(isPlaying: boolean, positionSec = 0, durationSec = 0) {
     if (!Capacitor.isNativePlatform()) {
       if (!isPlaying || document.visibilityState === 'visible') {
         this.stopAudioKeepAlive();
@@ -400,31 +439,101 @@ class MediaNotificationService {
     this.currentTrackInfo.isPlaying = isPlaying;
     this.lastPosSyncTs = Date.now();
     const posMs = Number.isFinite(positionSec) && positionSec > 0 ? Math.round(positionSec * 1000) : 0;
+    const durMs = Number.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec * 1000) : this.currentTrackInfo.durationMs;
+    if (durMs > 0) {
+      this.currentTrackInfo.durationMs = durMs;
+      this.lastDurationSyncMs = durMs;
+    }
 
     if (Capacitor.isNativePlatform()) {
       NativeMediaNotification.updatePlaybackState({
         isPlaying,
         positionMs: posMs,
+        durationMs: durMs > 0 ? durMs : undefined,
+        queueIndex: engine.queueIndex,
+        queueSize: engine.queue.length,
       }).catch(() => {});
     }
   }
 
-  /** Throttled sync of current playback position to native lock screen */
-  updatePlaybackPosition(positionSec: number, isPlaying: boolean) {
+  /** Throttled sync of current playback position and resolved duration to native lock screen */
+  updatePlaybackPosition(positionSec: number, isPlaying: boolean, durationSec = 0) {
     if (!this.currentTrackInfo || !this.isNotificationsEnabled()) return;
     const flipped = this.currentTrackInfo.isPlaying !== isPlaying;
-    if (!isPlaying && !flipped) return;
+    const durMs = Number.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec * 1000) : 0;
+    const durChanged = durMs > 0 && Math.abs(durMs - this.lastDurationSyncMs) >= 1000;
+    if (!isPlaying && !flipped && !durChanged) return;
     const now = Date.now();
-    if (!flipped && now - this.lastPosSyncTs < 3000) return;
+    if (!flipped && !durChanged && now - this.lastPosSyncTs < 3000) return;
     this.lastPosSyncTs = now;
     this.currentTrackInfo.isPlaying = isPlaying;
+    if (durChanged) {
+      this.lastDurationSyncMs = durMs;
+      this.currentTrackInfo.durationMs = durMs;
+    }
     const posMs = Number.isFinite(positionSec) && positionSec > 0 ? Math.round(positionSec * 1000) : 0;
     if (Capacitor.isNativePlatform()) {
       NativeMediaNotification.updatePlaybackState({
         isPlaying,
         positionMs: posMs,
+        durationMs: durChanged ? durMs : undefined,
+        queueIndex: engine.queueIndex,
+        queueSize: engine.queue.length,
       }).catch(() => {});
     }
+  }
+
+  async setKeepScreenOn(enable: boolean): Promise<void> {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await NativeMediaNotification.setKeepScreenOn({ enable });
+      } catch {}
+    }
+  }
+
+  async getChargingStatus(): Promise<boolean> {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const res = await NativeMediaNotification.getChargingStatus();
+        return !!res?.charging;
+      } catch {}
+    }
+    try {
+      const nav: any = typeof navigator !== 'undefined' ? navigator : null;
+      if (nav && typeof nav.getBattery === 'function') {
+        const battery = await nav.getBattery();
+        return !!battery?.charging;
+      }
+    } catch {}
+    return false;
+  }
+
+  subscribeCharging(cb: (charging: boolean) => void): () => void {
+    this.chargingListeners.add(cb);
+    let batteryObj: any = null;
+    const onWebCharging = () => {
+      try { cb(!!batteryObj?.charging); } catch {}
+    };
+    if (Capacitor.isNativePlatform()) {
+      this.getChargingStatus().then((c) => {
+        if (this.chargingListeners.has(cb)) cb(c);
+      }).catch(() => {});
+    } else {
+      try {
+        const nav: any = typeof navigator !== 'undefined' ? navigator : null;
+        if (nav && typeof nav.getBattery === 'function') {
+          nav.getBattery().then((bat: any) => {
+            batteryObj = bat;
+            if (this.chargingListeners.has(cb)) cb(!!bat?.charging);
+            bat?.addEventListener?.('chargingchange', onWebCharging);
+          }).catch(() => {});
+        }
+      } catch {}
+    }
+    return () => {
+      this.chargingListeners.delete(cb);
+      try { batteryObj?.removeEventListener?.('chargingchange', onWebCharging); } catch {}
+    };
   }
 
   /** Open device Wi-Fi settings */
@@ -820,6 +929,9 @@ class MediaNotificationService {
     this.lastNativeAction = { action: '', ts: 0 };
     try { this.nativeListenerHandle?.remove?.(); } catch {}
     this.nativeListenerHandle = null;
+    try { this.chargingListenerHandle?.remove?.(); } catch {}
+    this.chargingListenerHandle = null;
+    this.chargingListeners.clear();
     if (this.mediaActionWindowHandler) {
       window.removeEventListener('veena:media_action', this.mediaActionWindowHandler);
       this.mediaActionWindowHandler = null;

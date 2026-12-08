@@ -86,6 +86,33 @@ public class VeenaWidgetProvider {
     private static long sLastPositionMs = 0;
     private static long sPlayStartTime = 0;
 
+    private static android.content.BroadcastReceiver sScreenOnReceiver = null;
+
+    private static void ensureScreenOnReceiver(Context appContext) {
+        if (sScreenOnReceiver != null || appContext == null) return;
+        try {
+            sScreenOnReceiver = new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(Context ctx, Intent intent) {
+                    if (intent != null && Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                        synchronized (TICKER_LOCK) {
+                            if (sIsPlaying && sTickerAppContext != null && !sTickerScheduled) {
+                                sTickerScheduled = true;
+                                sTickerHandler.post(sTickerRunnable);
+                            }
+                        }
+                    }
+                }
+            };
+            android.content.IntentFilter filter = new android.content.IntentFilter(Intent.ACTION_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(sScreenOnReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                appContext.registerReceiver(sScreenOnReceiver, filter);
+            }
+        } catch (Exception ignored) {}
+    }
+
     private static final Runnable sTickerRunnable = new Runnable() {
         @Override
         public void run() {
@@ -100,17 +127,24 @@ public class VeenaWidgetProvider {
                 long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - sPlayStartTime);
                 livePos = sLastPositionMs + elapsed;
             }
+            boolean screenOn = true;
             try {
                 PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
-                boolean screenOn = pm == null || pm.isInteractive();
-                if (screenOn) {
-                    SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-                    long durMs = prefs.getLong(PREF_DURATION_MS, 0);
-                    updateProgressOnly(appCtx, livePos, durMs);
+                screenOn = pm == null || pm.isInteractive();
+                if (!screenOn) {
+                    // Screen off: halt widget ticker completely so CPU looper stays asleep until screen wakes
+                    ensureScreenOnReceiver(appCtx);
+                    synchronized (TICKER_LOCK) {
+                        sTickerScheduled = false;
+                    }
+                    return;
                 }
+                SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                long durMs = prefs.getLong(PREF_DURATION_MS, 0);
+                updateProgressOnly(appCtx, livePos, durMs);
             } catch (Exception ignored) {}
             synchronized (TICKER_LOCK) {
-                if (sIsPlaying && sTickerAppContext != null) {
+                if (sIsPlaying && sTickerAppContext != null && screenOn) {
                     sTickerHandler.postDelayed(this, 1000L);
                 } else {
                     sTickerScheduled = false;
@@ -316,6 +350,13 @@ public class VeenaWidgetProvider {
     public static void startTicker(Context context) {
         if (context == null) return;
         Context appContext = context.getApplicationContext();
+        try {
+            PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) {
+                ensureScreenOnReceiver(appContext);
+                return;
+            }
+        } catch (Exception ignored) {}
         synchronized (TICKER_LOCK) {
             sIsPlaying = true;
             sTickerAppContext = appContext;

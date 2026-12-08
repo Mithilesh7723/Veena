@@ -18,10 +18,13 @@ import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
 
 import android.Manifest;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.audiofx.Equalizer;
 import android.media.audiofx.BassBoost;
+import android.os.BatteryManager;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.util.Log;
@@ -99,6 +102,11 @@ public class MediaNotificationPlugin extends Plugin {
         return sSessionActive;
     }
 
+    public static boolean isActivelyPlaying() {
+        MediaNotificationPlugin inst = sInstance;
+        return inst != null && inst.cachedIsPlaying;
+    }
+
     public static void dispatchMediaAction(String action) {
         if (sInstance != null) {
             sInstance.sendActionToJs(action);
@@ -114,10 +122,14 @@ public class MediaNotificationPlugin extends Plugin {
         MediaPlaybackService.setNotification(null);
         MediaNotificationPlugin inst = sInstance;
         if (inst != null) {
+            boolean wasPlaying = inst.cachedIsPlaying;
             inst.cachedIsPlaying = false;
+            inst.pausedByAudioFocus = false;
+            inst.wasDuckedByAudioFocus = false;
+            inst.abandonNativeAudioFocus();
             inst.releaseTransientWakeLock();
             try {
-                if (inst.cachedIsPlaying) {
+                if (wasPlaying) {
                     inst.sendActionToJs("pause");
                 }
             } catch (Exception ignored) {}
@@ -150,6 +162,15 @@ public class MediaNotificationPlugin extends Plugin {
     private NotificationManager notificationManager;
     private BroadcastReceiver actionReceiver;
     private BroadcastReceiver noisyReceiver;
+    private BroadcastReceiver batteryReceiver;
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
+    private AudioManager.OnAudioFocusChangeListener audioFocusListener;
+    private volatile boolean hasNativeAudioFocus = false;
+    private volatile boolean pausedByAudioFocus = false;
+    private volatile boolean wasDuckedByAudioFocus = false;
+    private volatile boolean lastChargingState = false;
+    private volatile boolean keepScreenOnEnabled = false;
     private android.os.PowerManager.WakeLock transientWakeLock;
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
@@ -159,10 +180,12 @@ public class MediaNotificationPlugin extends Plugin {
     private volatile String cachedArtist = "VEENA Artist";
     private volatile String cachedAlbum = "VEENA Studio";
     private volatile String cachedArtworkUrl = "";
-    private volatile long cachedDurationMs = 180000;
+    private volatile long cachedDurationMs = 0L;
     private volatile long cachedPositionMs = 0L;
     private volatile long cachedPositionTs = 0L;
     private volatile boolean cachedIsPlaying = false;
+    private volatile int cachedQueueIndex = -1;
+    private volatile int cachedQueueSize = 0;
     private volatile Bitmap cachedArtBitmap = null;
     private volatile Bitmap defaultArtBitmap = null;
     private static volatile boolean sEqEnabled = true;
@@ -231,11 +254,22 @@ public class MediaNotificationPlugin extends Plugin {
         mediaSession.setCallback(new MediaSessionCompat.Callback() {
             @Override
             public void onPlay() {
+                pausedByAudioFocus = false;
+                wasDuckedByAudioFocus = false;
+                requestNativeAudioFocus();
                 sendActionToJs("play");
             }
 
             @Override
             public void onPause() {
+                pausedByAudioFocus = false;
+                sendActionToJs("pause");
+            }
+
+            @Override
+            public void onStop() {
+                pausedByAudioFocus = false;
+                abandonNativeAudioFocus();
                 sendActionToJs("pause");
             }
 
@@ -247,6 +281,21 @@ public class MediaNotificationPlugin extends Plugin {
             @Override
             public void onSkipToPrevious() {
                 sendActionToJs("prev");
+            }
+
+            @Override
+            public void onFastForward() {
+                long nextPos = estimateCurrentPositionMs() + 10000L;
+                if (cachedDurationMs > 0L) {
+                    nextPos = Math.min(cachedDurationMs, nextPos);
+                }
+                onSeekTo(nextPos);
+            }
+
+            @Override
+            public void onRewind() {
+                long prevPos = Math.max(0L, estimateCurrentPositionMs() - 10000L);
+                onSeekTo(prevPos);
             }
 
             @Override
@@ -268,6 +317,8 @@ public class MediaNotificationPlugin extends Plugin {
             }
         });
         mediaSession.setActive(true);
+        initAudioFocus(context);
+        initBatteryReceiver(context);
 
         // Register broadcast receiver for notification button clicks
         actionReceiver = new BroadcastReceiver() {
@@ -357,7 +408,143 @@ public class MediaNotificationPlugin extends Plugin {
         } catch (Exception ignored) {}
     }
 
-    // Chromium WebView AudioFocusDelegate natively handles AudioManager focus for <audio> playback.
+    private static final long MEDIA_SESSION_ACTIONS =
+            PlaybackStateCompat.ACTION_PLAY |
+            PlaybackStateCompat.ACTION_PAUSE |
+            PlaybackStateCompat.ACTION_PLAY_PAUSE |
+            PlaybackStateCompat.ACTION_STOP |
+            PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
+            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
+            PlaybackStateCompat.ACTION_FAST_FORWARD |
+            PlaybackStateCompat.ACTION_REWIND |
+            PlaybackStateCompat.ACTION_SEEK_TO;
+
+    private void initAudioFocus(Context context) {
+        try {
+            audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            audioFocusListener = focusChange -> {
+                switch (focusChange) {
+                    case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                        if (cachedIsPlaying) {
+                            wasDuckedByAudioFocus = true;
+                            emitFocusSignalToJs("duck");
+                        }
+                        break;
+                    case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                        wasDuckedByAudioFocus = false;
+                        if (cachedIsPlaying) {
+                            pausedByAudioFocus = true;
+                            sendActionToJs("pause");
+                        }
+                        break;
+                    case AudioManager.AUDIOFOCUS_LOSS:
+                        hasNativeAudioFocus = false;
+                        pausedByAudioFocus = false;
+                        wasDuckedByAudioFocus = false;
+                        if (cachedIsPlaying) {
+                            sendActionToJs("pause");
+                        }
+                        break;
+                    case AudioManager.AUDIOFOCUS_GAIN:
+                        hasNativeAudioFocus = true;
+                        if (wasDuckedByAudioFocus) {
+                            wasDuckedByAudioFocus = false;
+                            emitFocusSignalToJs("unduck");
+                        }
+                        if (pausedByAudioFocus) {
+                            pausedByAudioFocus = false;
+                            sendActionToJs("play");
+                        }
+                        break;
+                }
+            };
+        } catch (Exception ignored) {}
+    }
+
+    private void requestNativeAudioFocus() {
+        if (audioManager == null || audioFocusListener == null || hasNativeAudioFocus) return;
+        try {
+            int result;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (audioFocusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build();
+                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(true)
+                            .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
+                            .build();
+                }
+                result = audioManager.requestAudioFocus(audioFocusRequest);
+            } else {
+                result = audioManager.requestAudioFocus(
+                        audioFocusListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN
+                );
+            }
+            hasNativeAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+        } catch (Exception ignored) {}
+    }
+
+    private void abandonNativeAudioFocus() {
+        hasNativeAudioFocus = false;
+        wasDuckedByAudioFocus = false;
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest);
+            } else if (audioFocusListener != null) {
+                audioManager.abandonAudioFocus(audioFocusListener);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void emitFocusSignalToJs(String action) {
+        mainHandler.post(() -> {
+            try {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().resumeTimers();
+                }
+                JSObject ret = new JSObject();
+                ret.put("action", action);
+                notifyListeners("onMediaAction", ret);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private boolean isBatteryIntentCharging(Intent intent) {
+        if (intent == null) return false;
+        int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+        return plugged != 0;
+    }
+
+    private void initBatteryReceiver(Context context) {
+        try {
+            IntentFilter batteryFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+            Intent sticky = context.registerReceiver(null, batteryFilter);
+            lastChargingState = isBatteryIntentCharging(sticky);
+            batteryReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context ctx, Intent intent) {
+                    boolean charging = isBatteryIntentCharging(intent);
+                    if (charging != lastChargingState) {
+                        lastChargingState = charging;
+                        JSObject ev = new JSObject();
+                        ev.put("charging", charging);
+                        notifyListeners("onChargingChanged", ev);
+                    }
+                }
+            };
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(batteryReceiver, batteryFilter, Context.RECEIVER_EXPORTED);
+            } else {
+                context.registerReceiver(batteryReceiver, batteryFilter);
+            }
+        } catch (Exception ignored) {}
+    }
 
     private long estimateCurrentPositionMs() {
         long base = cachedPositionMs;
@@ -405,6 +592,9 @@ public class MediaNotificationPlugin extends Plugin {
     private void handleNotificationDismissed(Context ctx) {
         sSessionActive = false;
         cachedIsPlaying = false;
+        pausedByAudioFocus = false;
+        wasDuckedByAudioFocus = false;
+        abandonNativeAudioFocus();
         releaseTransientWakeLock();
         MediaPlaybackService.setNotification(null);
         if (mediaSession != null) {
@@ -477,8 +667,12 @@ public class MediaNotificationPlugin extends Plugin {
                     .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
                     .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album)
                     .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ARTIST, artist)
-                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs > 0 ? durationMs : 180000);
+                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs > 0 ? durationMs : 0L);
 
+            if (cachedQueueSize > 0 && cachedQueueIndex >= 0) {
+                metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_TRACK_NUMBER, (long) (cachedQueueIndex + 1));
+                metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_NUM_TRACKS, (long) cachedQueueSize);
+            }
             if (artBitmap != null) {
                 metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artBitmap);
                 metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artBitmap);
@@ -488,10 +682,7 @@ public class MediaNotificationPlugin extends Plugin {
 
         int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
         PlaybackStateCompat.Builder stateBuilder = new PlaybackStateCompat.Builder()
-                .setActions(PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE |
-                        PlaybackStateCompat.ACTION_PLAY_PAUSE |
-                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
-                        PlaybackStateCompat.ACTION_SEEK_TO)
+                .setActions(MEDIA_SESSION_ACTIONS)
                 .setState(state, Math.max(0L, positionMs), isPlaying ? 1.0f : 0.0f, SystemClock.elapsedRealtime());
         mediaSession.setActive(true);
         mediaSession.setPlaybackState(stateBuilder.build());
@@ -553,14 +744,24 @@ public class MediaNotificationPlugin extends Plugin {
         boolean isPlaying = call.getBoolean("isPlaying", true);
         long positionMs = call.getInt("positionMs", 0);
         long durationMs = call.getInt("durationMs", 0);
+        int queueIndex = call.getInt("queueIndex", -1);
+        int queueSize = call.getInt("queueSize", 0);
 
         cachedTitle = title;
         cachedArtist = artist;
         cachedAlbum = album;
-        cachedDurationMs = durationMs > 0 ? durationMs : 180000;
+        cachedDurationMs = durationMs > 0 ? durationMs : 0L;
         cachedPositionMs = Math.max(0L, positionMs);
         cachedPositionTs = SystemClock.elapsedRealtime();
         cachedIsPlaying = isPlaying;
+        if (queueSize > 0) {
+            cachedQueueSize = queueSize;
+            cachedQueueIndex = Math.max(0, queueIndex);
+        }
+        if (isPlaying) {
+            pausedByAudioFocus = false;
+            requestNativeAudioFocus();
+        }
         if (!artworkUrl.equals(cachedArtworkUrl)) {
             cachedArtworkUrl = artworkUrl;
             cachedArtBitmap = artworkUrl.isEmpty() ? getDefaultArtBitmap() : null;
@@ -656,24 +857,42 @@ public class MediaNotificationPlugin extends Plugin {
         }
         boolean isPlaying = call.getBoolean("isPlaying", true);
         long positionMs = call.getInt("positionMs", 0);
+        long durationMs = call.getInt("durationMs", -1);
+        int queueIndex = call.getInt("queueIndex", -1);
+        int queueSize = call.getInt("queueSize", -1);
         boolean wasPlaying = cachedIsPlaying;
         cachedPositionMs = Math.max(0L, positionMs);
         cachedPositionTs = SystemClock.elapsedRealtime();
         cachedIsPlaying = isPlaying;
 
-        if (wasPlaying != isPlaying && cachedTitle != null && !cachedTitle.isEmpty()) {
-            // Rebuild notification action button (Play <-> Pause) & service state only when play state flips
-            postNotificationInternal(cachedTitle, cachedArtist, cachedAlbum, cachedArtBitmap, isPlaying, positionMs, cachedDurationMs, false);
+        boolean metaChanged = false;
+        if (durationMs > 0L && durationMs != cachedDurationMs) {
+            cachedDurationMs = durationMs;
+            metaChanged = true;
+        }
+        if (queueSize > 0 && (queueSize != cachedQueueSize || queueIndex != cachedQueueIndex)) {
+            cachedQueueSize = queueSize;
+            cachedQueueIndex = Math.max(0, queueIndex);
+            metaChanged = true;
+        }
+
+        if (isPlaying) {
+            pausedByAudioFocus = false;
+            requestNativeAudioFocus();
+        } else if (wasPlaying && !pausedByAudioFocus) {
+            abandonNativeAudioFocus();
+        }
+
+        if ((wasPlaying != isPlaying || metaChanged) && cachedTitle != null && !cachedTitle.isEmpty()) {
+            // Rebuild notification action button / metadata when play state flips or real duration resolves
+            postNotificationInternal(cachedTitle, cachedArtist, cachedAlbum, cachedArtBitmap, isPlaying, positionMs, cachedDurationMs, metaChanged);
             VeenaWidgetProvider.notifyPlaybackUpdate(
                     getContext(), null, null, null, null, isPlaying, positionMs, cachedDurationMs
             );
         } else {
             int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
             mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
-                    .setActions(PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE |
-                            PlaybackStateCompat.ACTION_PLAY_PAUSE |
-                            PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
-                            PlaybackStateCompat.ACTION_SEEK_TO)
+                    .setActions(MEDIA_SESSION_ACTIONS)
                     .setState(state, positionMs, isPlaying ? 1.0f : 0.0f, SystemClock.elapsedRealtime())
                     .build());
             VeenaWidgetProvider.syncProgress(getContext(), positionMs, cachedDurationMs, isPlaying);
@@ -954,6 +1173,9 @@ public class MediaNotificationPlugin extends Plugin {
     @PluginMethod
     public void hide(PluginCall call) {
         sSessionActive = false;
+        pausedByAudioFocus = false;
+        wasDuckedByAudioFocus = false;
+        abandonNativeAudioFocus();
         releaseTransientWakeLock();
         try {
             getContext().stopService(new Intent(getContext(), MediaPlaybackService.class));
@@ -1078,6 +1300,47 @@ public class MediaNotificationPlugin extends Plugin {
         call.resolve();
     }
 
+
+    @PluginMethod
+    public void setKeepScreenOn(PluginCall call) {
+        final boolean enable = call.getBoolean("enable", false);
+        keepScreenOnEnabled = enable;
+        Log.i(TAG, "setKeepScreenOn(" + enable + ")");
+        if (getActivity() != null) {
+            getActivity().runOnUiThread(() -> {
+                try {
+                    android.view.Window window = getActivity().getWindow();
+                    if (window == null) return;
+                    if (enable) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+        JSObject ret = new JSObject();
+        ret.put("enabled", keepScreenOnEnabled);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getChargingStatus(PluginCall call) {
+        boolean charging = lastChargingState;
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                Intent sticky = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (sticky != null) {
+                    charging = isBatteryIntentCharging(sticky);
+                    lastChargingState = charging;
+                }
+            }
+        } catch (Exception ignored) {}
+        JSObject ret = new JSObject();
+        ret.put("charging", charging);
+        call.resolve(ret);
+    }
 
     @PluginMethod
     public void setScreenOrientation(PluginCall call) {
@@ -1967,6 +2230,9 @@ public class MediaNotificationPlugin extends Plugin {
         super.handleOnDestroy();
         sSessionActive = false;
         sInstance = null;
+        pausedByAudioFocus = false;
+        wasDuckedByAudioFocus = false;
+        abandonNativeAudioFocus();
         MediaPlaybackService.setNotification(null);
         releaseTransientWakeLock();
         artworkExecutor.shutdownNow();
@@ -2001,6 +2267,12 @@ public class MediaNotificationPlugin extends Plugin {
                 getContext().unregisterReceiver(noisyReceiver);
             } catch (Exception ignored) {}
             noisyReceiver = null;
+        }
+        if (batteryReceiver != null) {
+            try {
+                getContext().unregisterReceiver(batteryReceiver);
+            } catch (Exception ignored) {}
+            batteryReceiver = null;
         }
         if (mediaSession != null) {
             try { mediaSession.setActive(false); mediaSession.release(); } catch (Exception ignored) {}

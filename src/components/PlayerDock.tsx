@@ -209,13 +209,14 @@ export default function PlayerDock({
 
   if (!currentTrack) return null;
 
+  const isLiveStream = /live/i.test(currentTrack.formatBadge || '') || (currentTrack.duration || 0) <= 0;
   const currentDisplayProgress = previewProgress !== null ? previewProgress : progress;
 
   return (
     <footer
       className={cn(
         'fixed z-40 transition-all duration-300',
-        'bottom-[calc(4.05rem+env(safe-area-inset-bottom,0px))] short-land:bottom-[calc(3.35rem+env(safe-area-inset-bottom,0px))] left-2 right-2 sm:left-4 sm:right-4 max-w-lg mx-auto short-land:left-auto short-land:right-3 short-land:w-[330px] short-land:mx-0',
+        'bottom-[calc(4.05rem+env(safe-area-inset-bottom,0px))] short-land:bottom-[calc(3.35rem+env(safe-area-inset-bottom,0px))] left-2 right-2 sm:left-4 sm:right-4 max-w-lg md:max-w-2xl mx-auto short-land:left-auto short-land:right-3 short-land:w-[330px] short-land:mx-0',
         'lg:bottom-4 lg:left-[280px] lg:right-8 lg:max-w-none lg:mx-0',
         className
       )}
@@ -245,7 +246,8 @@ export default function PlayerDock({
         {/* Specular top rim light highlight */}
         <div className="absolute top-0 left-8 right-8 h-[1px] bg-gradient-to-r from-transparent via-white/40 to-transparent pointer-events-none" />
 
-        {/* Scrubber line: moved down to bottom edge with GPU 120Hz transform tracking */}
+        {/* Scrubber line: hidden cleanly for 24/7 live radio broadcasts */}
+        {!isLiveStream && (
         <div
           ref={scrubberRef}
           data-no-global-haptic="true"
@@ -275,6 +277,7 @@ export default function PlayerDock({
             )}
           </div>
         </div>
+        )}
 
         {/* Dock Controls Body (Elevated margin above bottom seeker) */}
         <div className="flex items-center justify-between px-3.5 pt-2.5 pb-4 sm:px-4 sm:pt-3 sm:pb-[18px] md:px-5">
@@ -322,11 +325,28 @@ export default function PlayerDock({
             </div>
           </button>
 
-          {/* Right on Mobile / Compact screens (< lg): Clean Apple iOS controls (Play/Pause & Next) */}
+          {/* Right on Mobile / Tablet screens (< lg): Clean Apple iOS controls (Prev on tablet md+, Play/Pause & Next) */}
           <div
-            className="flex lg:hidden items-center gap-1 sm:gap-1.5"
+            className="flex lg:hidden items-center gap-1 sm:gap-1.5 md:gap-2"
             onPointerDown={(e) => e.stopPropagation()}
           >
+            {isLiveStream && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FA2D48]/20 border border-[#FA2D48]/35 text-[9px] font-black text-[#FA2D48] mr-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#FA2D48] animate-pulse" />
+                LIVE
+              </span>
+            )}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                hapticLight();
+                onPrev();
+              }}
+              className="hidden md:flex p-2 text-white/80 active:scale-90 transition-transform"
+              aria-label="Previous"
+            >
+              <SkipBack size={20} fill="currentColor" />
+            </button>
             <button
               onClick={(e) => {
                 e.stopPropagation();
