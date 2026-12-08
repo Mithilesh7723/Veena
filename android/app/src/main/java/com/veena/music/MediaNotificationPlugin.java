@@ -18,9 +18,7 @@ import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
 
 import android.Manifest;
-import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.audiofx.Equalizer;
 import android.media.audiofx.BassBoost;
@@ -124,9 +122,6 @@ public class MediaNotificationPlugin extends Plugin {
         if (inst != null) {
             boolean wasPlaying = inst.cachedIsPlaying;
             inst.cachedIsPlaying = false;
-            inst.pausedByAudioFocus = false;
-            inst.wasDuckedByAudioFocus = false;
-            inst.abandonNativeAudioFocus();
             inst.releaseTransientWakeLock();
             try {
                 if (wasPlaying) {
@@ -163,12 +158,6 @@ public class MediaNotificationPlugin extends Plugin {
     private BroadcastReceiver actionReceiver;
     private BroadcastReceiver noisyReceiver;
     private BroadcastReceiver batteryReceiver;
-    private AudioManager audioManager;
-    private AudioFocusRequest audioFocusRequest;
-    private AudioManager.OnAudioFocusChangeListener audioFocusListener;
-    private volatile boolean hasNativeAudioFocus = false;
-    private volatile boolean pausedByAudioFocus = false;
-    private volatile boolean wasDuckedByAudioFocus = false;
     private volatile boolean lastChargingState = false;
     private volatile boolean keepScreenOnEnabled = false;
     private android.os.PowerManager.WakeLock transientWakeLock;
@@ -254,22 +243,16 @@ public class MediaNotificationPlugin extends Plugin {
         mediaSession.setCallback(new MediaSessionCompat.Callback() {
             @Override
             public void onPlay() {
-                pausedByAudioFocus = false;
-                wasDuckedByAudioFocus = false;
-                requestNativeAudioFocus();
                 sendActionToJs("play");
             }
 
             @Override
             public void onPause() {
-                pausedByAudioFocus = false;
                 sendActionToJs("pause");
             }
 
             @Override
             public void onStop() {
-                pausedByAudioFocus = false;
-                abandonNativeAudioFocus();
                 sendActionToJs("pause");
             }
 
@@ -317,7 +300,6 @@ public class MediaNotificationPlugin extends Plugin {
             }
         });
         mediaSession.setActive(true);
-        initAudioFocus(context);
         initBatteryReceiver(context);
 
         // Register broadcast receiver for notification button clicks
@@ -419,101 +401,8 @@ public class MediaNotificationPlugin extends Plugin {
             PlaybackStateCompat.ACTION_REWIND |
             PlaybackStateCompat.ACTION_SEEK_TO;
 
-    private void initAudioFocus(Context context) {
-        try {
-            audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-            audioFocusListener = focusChange -> {
-                switch (focusChange) {
-                    case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                        if (cachedIsPlaying) {
-                            wasDuckedByAudioFocus = true;
-                            emitFocusSignalToJs("duck");
-                        }
-                        break;
-                    case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-                        wasDuckedByAudioFocus = false;
-                        if (cachedIsPlaying) {
-                            pausedByAudioFocus = true;
-                            sendActionToJs("pause");
-                        }
-                        break;
-                    case AudioManager.AUDIOFOCUS_LOSS:
-                        hasNativeAudioFocus = false;
-                        pausedByAudioFocus = false;
-                        wasDuckedByAudioFocus = false;
-                        if (cachedIsPlaying) {
-                            sendActionToJs("pause");
-                        }
-                        break;
-                    case AudioManager.AUDIOFOCUS_GAIN:
-                        hasNativeAudioFocus = true;
-                        if (wasDuckedByAudioFocus) {
-                            wasDuckedByAudioFocus = false;
-                            emitFocusSignalToJs("unduck");
-                        }
-                        if (pausedByAudioFocus) {
-                            pausedByAudioFocus = false;
-                            sendActionToJs("play");
-                        }
-                        break;
-                }
-            };
-        } catch (Exception ignored) {}
-    }
-
-    private void requestNativeAudioFocus() {
-        if (audioManager == null || audioFocusListener == null || hasNativeAudioFocus) return;
-        try {
-            int result;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (audioFocusRequest == null) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build();
-                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(attrs)
-                            .setAcceptsDelayedFocusGain(true)
-                            .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
-                            .build();
-                }
-                result = audioManager.requestAudioFocus(audioFocusRequest);
-            } else {
-                result = audioManager.requestAudioFocus(
-                        audioFocusListener,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN
-                );
-            }
-            hasNativeAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-        } catch (Exception ignored) {}
-    }
-
-    private void abandonNativeAudioFocus() {
-        hasNativeAudioFocus = false;
-        wasDuckedByAudioFocus = false;
-        if (audioManager == null) return;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest);
-            } else if (audioFocusListener != null) {
-                audioManager.abandonAudioFocus(audioFocusListener);
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private void emitFocusSignalToJs(String action) {
-        mainHandler.post(() -> {
-            try {
-                if (getBridge() != null && getBridge().getWebView() != null) {
-                    getBridge().getWebView().resumeTimers();
-                }
-                JSObject ret = new JSObject();
-                ret.put("action", action);
-                notifyListeners("onMediaAction", ret);
-            } catch (Exception ignored) {}
-        });
-    }
+    // Chromium WebView AudioFocusDelegate natively manages AudioManager focus for <audio> playback.
+    // Requesting a duplicate native AudioFocusRequest in the same UID causes Android MediaFocusControl to revoke Chromium's focus with AUDIOFOCUS_LOSS.
 
     private boolean isBatteryIntentCharging(Intent intent) {
         if (intent == null) return false;
@@ -592,9 +481,6 @@ public class MediaNotificationPlugin extends Plugin {
     private void handleNotificationDismissed(Context ctx) {
         sSessionActive = false;
         cachedIsPlaying = false;
-        pausedByAudioFocus = false;
-        wasDuckedByAudioFocus = false;
-        abandonNativeAudioFocus();
         releaseTransientWakeLock();
         MediaPlaybackService.setNotification(null);
         if (mediaSession != null) {
@@ -758,10 +644,6 @@ public class MediaNotificationPlugin extends Plugin {
             cachedQueueSize = queueSize;
             cachedQueueIndex = Math.max(0, queueIndex);
         }
-        if (isPlaying) {
-            pausedByAudioFocus = false;
-            requestNativeAudioFocus();
-        }
         if (!artworkUrl.equals(cachedArtworkUrl)) {
             cachedArtworkUrl = artworkUrl;
             cachedArtBitmap = artworkUrl.isEmpty() ? getDefaultArtBitmap() : null;
@@ -874,13 +756,6 @@ public class MediaNotificationPlugin extends Plugin {
             cachedQueueSize = queueSize;
             cachedQueueIndex = Math.max(0, queueIndex);
             metaChanged = true;
-        }
-
-        if (isPlaying) {
-            pausedByAudioFocus = false;
-            requestNativeAudioFocus();
-        } else if (wasPlaying && !pausedByAudioFocus) {
-            abandonNativeAudioFocus();
         }
 
         if ((wasPlaying != isPlaying || metaChanged) && cachedTitle != null && !cachedTitle.isEmpty()) {
@@ -1173,9 +1048,6 @@ public class MediaNotificationPlugin extends Plugin {
     @PluginMethod
     public void hide(PluginCall call) {
         sSessionActive = false;
-        pausedByAudioFocus = false;
-        wasDuckedByAudioFocus = false;
-        abandonNativeAudioFocus();
         releaseTransientWakeLock();
         try {
             getContext().stopService(new Intent(getContext(), MediaPlaybackService.class));
@@ -2230,9 +2102,6 @@ public class MediaNotificationPlugin extends Plugin {
         super.handleOnDestroy();
         sSessionActive = false;
         sInstance = null;
-        pausedByAudioFocus = false;
-        wasDuckedByAudioFocus = false;
-        abandonNativeAudioFocus();
         MediaPlaybackService.setNotification(null);
         releaseTransientWakeLock();
         artworkExecutor.shutdownNow();
