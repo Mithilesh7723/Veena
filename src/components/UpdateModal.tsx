@@ -15,6 +15,17 @@ interface UpdateModalProps {
   onLater: () => void;
 }
 
+/** Split "Feature Name: summary details" cleanly for crisp two-tier typography. */
+function splitChangelogEntry(raw: string): { title?: string; body: string } {
+  const colonIdx = raw.indexOf(':');
+  if (colonIdx > 2 && colonIdx <= 44) {
+    const title = raw.slice(0, colonIdx).trim();
+    const body = raw.slice(colonIdx + 1).trim();
+    if (title && body) return { title, body };
+  }
+  return { body: raw };
+}
+
 export default function UpdateModal({ updateInfo, onLater }: UpdateModalProps) {
   const [phase, setPhase] = useState<'idle' | 'downloading' | 'needs_permission' | 'launched' | 'error'>('idle');
   const [progress, setProgress] = useState<UpdateDownloadProgress>({ percent: 0, downloadedBytes: 0, totalBytes: 0 });
@@ -116,12 +127,12 @@ export default function UpdateModal({ updateInfo, onLater }: UpdateModalProps) {
         <div className="h-[1px] w-full bg-gradient-to-r from-transparent via-[#D4AF37]/45 to-transparent" />
 
         {/* Luxury VEENA Header */}
-        <div className="px-5 pt-4 pb-3.5 border-b border-white/[0.06] flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="px-5 pt-4 pb-3.5 border-b border-white/[0.06] flex items-start justify-between">
+          <div className="flex items-center min-w-0 pr-2">
             <img
               src="/veena-v-icon.png"
               alt="VEENA"
-              className="w-11 h-11 rounded-[12px] object-cover border border-[#D4AF37]/30 flex-shrink-0 shadow-[0_6px_18px_rgba(0,0,0,0.65)]"
+              className="w-11 h-11 rounded-[12px] object-cover border border-[#D4AF37]/30 flex-shrink-0 mr-3.5 shadow-[0_6px_18px_rgba(0,0,0,0.65)]"
             />
             <div className="min-w-0">
               <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#D4AF37]/85">
@@ -156,27 +167,45 @@ export default function UpdateModal({ updateInfo, onLater }: UpdateModalProps) {
           )}
         </div>
 
-        {/* Scrollable Editorial Changelog */}
+        {/* Scrollable Editorial Highlights */}
         <div className="px-5 py-4 overflow-y-auto space-y-4 flex-1">
           {sections.map((sec, sIdx) => (
-            <div key={sIdx} className="space-y-2">
-              <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">
+            <div key={sIdx} className="space-y-2.5">
+              <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#D4AF37]/70">
                 {sec.heading}
               </h3>
-              <ul className="space-y-2.5">
-                {sec.items.map((item, iIdx) => (
-                  <li key={iIdx} className="flex items-start gap-2.5 text-[12.5px] text-white/82 leading-[1.5]">
-                    <span className="w-2.5 h-[1px] bg-[#D4AF37]/70 mt-[9px] flex-shrink-0" aria-hidden="true" />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
+              <div className="space-y-2.5">
+                {sec.items.map((item, iIdx) => {
+                  const parsed = splitChangelogEntry(item);
+                  return (
+                    <div
+                      key={iIdx}
+                      className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-3.5 py-2.5"
+                    >
+                      {parsed.title ? (
+                        <>
+                          <p className="text-[12.5px] font-semibold text-white/95 tracking-tight leading-snug">
+                            {parsed.title}
+                          </p>
+                          <p className="text-[11.5px] text-white/60 leading-[1.45] mt-0.5">
+                            {parsed.body}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-[12px] text-white/80 leading-[1.5]">
+                          {parsed.body}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ))}
 
           {/* Live Download Progress */}
           {phase === 'downloading' && (
-            <div className="pt-2 space-y-2">
+            <div className="pt-1 space-y-2">
               <div className="flex items-center justify-between text-[11px] tabular-nums">
                 <span className="text-white/75 font-medium">Downloading v{updateInfo.latestVersion}</span>
                 <span className="text-[#E6C76A] font-mono">
@@ -224,7 +253,7 @@ export default function UpdateModal({ updateInfo, onLater }: UpdateModalProps) {
         </div>
 
         {/* Floating Footer Actions */}
-        <div className="px-5 pb-4 pt-3 border-t border-white/[0.06] flex items-center gap-2.5 bg-white/[0.015]">
+        <div className="px-5 pb-4 pt-3 border-t border-white/[0.06] flex items-center space-x-2.5 bg-white/[0.015]">
           <button
             type="button"
             onClick={() => {
