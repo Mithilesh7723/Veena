@@ -182,7 +182,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     const tid = window.setTimeout(() => {
-      checkForAppUpdate({ force: false })
+      checkForAppUpdate({ force: true })
         .then((info) => {
           if (cancelled || info.status !== 'update_available') return;
           setAvailableUpdate(info);

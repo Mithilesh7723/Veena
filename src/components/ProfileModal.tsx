@@ -332,7 +332,7 @@ export default function ProfileModal({
 
   useEffect(() => {
     let active = true;
-    checkForAppUpdate({ force: false })
+    checkForAppUpdate({ force: true })
       .then((info) => {
         if (!active) return;
         setUpdateInfo(info);
@@ -879,8 +879,8 @@ export default function ProfileModal({
                     <div className="flex items-center gap-1.5">
                       <p className="text-white font-semibold text-xs">Version {APP_VERSION}</p>
                       {updateInfo?.status === 'update_available' && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-[#FA2D48]/20 border border-[#FA2D48]/40 text-[#FA2D48] text-[9px] font-bold uppercase tracking-wide">
-                          Update v{updateInfo.latestVersion}
+                        <span className="text-[10px] font-medium text-[#D4AF37]">
+                          · v{updateInfo.latestVersion} available
                         </span>
                       )}
                     </div>
@@ -899,15 +899,15 @@ export default function ProfileModal({
               </div>
 
               {updateInfo?.status === 'update_available' && (
-                <div className="rounded-xl bg-[#FA2D48]/10 border border-[#FA2D48]/30 p-2.5 space-y-2 veena-fade-in">
+                <div className="rounded-xl bg-white/[0.03] border border-white/[0.09] p-3 space-y-2.5 veena-fade-in">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-white font-semibold text-[11px]">
-                      VEENA v{updateInfo.latestVersion} available
+                    <p className="text-white font-medium text-[11.5px]">
+                      VEENA v{updateInfo.latestVersion}
                       {updateInfo.sizeBytes ? ` · ${formatBytesCompact(updateInfo.sizeBytes)}` : ''}
                     </p>
                   </div>
                   {updateInfo.notes && (
-                    <p className="text-white/65 text-[10px] leading-relaxed line-clamp-2">
+                    <p className="text-white/55 text-[10.5px] leading-relaxed line-clamp-2">
                       {updateInfo.notes}
                     </p>
                   )}
@@ -920,10 +920,9 @@ export default function ProfileModal({
                             hapticMedium();
                             onOpenUpdate(updateInfo);
                           }}
-                          className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-bold text-[11px] shadow-md active:scale-95 transition-all"
+                          className="flex-1 flex items-center justify-center py-1.5 px-3 rounded-lg bg-[#F5F2EB] hover:bg-white text-[#0A0A0C] font-semibold text-[11px] active:scale-95 transition-all"
                         >
-                          <Download size={12} />
-                          <span>Update Now</span>
+                          Update Now
                         </button>
                         <button
                           type="button"
@@ -931,9 +930,9 @@ export default function ProfileModal({
                             hapticLight();
                             onOpenUpdate(updateInfo);
                           }}
-                          className="py-1.5 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white/80 font-semibold text-[11px] whitespace-nowrap active:scale-95 transition-all"
+                          className="py-1.5 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-white/75 font-medium text-[11px] whitespace-nowrap active:scale-95 transition-all"
                         >
-                          Patch Notes
+                          Release Notes
                         </button>
                       </>
                     ) : (
@@ -942,10 +941,9 @@ export default function ProfileModal({
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => hapticMedium()}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-bold text-[11px] shadow-md active:scale-95 transition-all"
+                        className="flex-1 flex items-center justify-center py-1.5 px-3 rounded-lg bg-[#F5F2EB] hover:bg-white text-[#0A0A0C] font-semibold text-[11px] active:scale-95 transition-all"
                       >
-                        <Download size={12} />
-                        <span>Update Now</span>
+                        Update Now
                       </a>
                     )}
                   </div>

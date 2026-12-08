@@ -8,19 +8,20 @@ import { Capacitor } from '@capacitor/core';
 import { NativeMediaNotification } from '@/services/mediaNotification';
 
 export const GITHUB_REPO_SLUG = 'Mithilesh7723/Veena';
+export const RELEASES_LIST_API_URL = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases?per_page=15`;
 export const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases/latest`;
 export const RELEASES_LATEST_URL = `https://github.com/${GITHUB_REPO_SLUG}/releases/latest`;
 export const RELEASE_SIGNING_FINGERPRINT_SHA256 =
   '1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe';
 
 export const APP_VERSION_RAW =
-  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0').replace(/^v/i, '');
+  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.1').replace(/^v/i, '');
 export const APP_VERSION = `v${APP_VERSION_RAW}`;
 export const APP_BUILD =
   typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 'Build 2026.12.08';
 
-const UPDATE_CACHE_KEY = 'veena_update_cache_v1';
-const DEFAULT_PASSIVE_TTL_MS = 30 * 60 * 1000; // 30 minutes so new releases prompt promptly
+const UPDATE_CACHE_KEY = 'veena_update_cache_v2';
+const DEFAULT_PASSIVE_TTL_MS = 60 * 1000; // 1 minute so version jumps surface promptly
 
 export interface ReleaseNoteSection {
   heading: string;
@@ -200,7 +201,62 @@ export async function checkForAppUpdate(options: {
 
   const now = Date.now();
 
-  // 1. Primary lookup: GitHub Releases REST API
+  const buildInfoFromRelease = (data: any): AppUpdateInfo | null => {
+    const rawTag = String(data?.tag_name || '').trim();
+    const remoteVersion = rawTag.replace(/^v/i, '');
+    if (!remoteVersion || !parseSemver(remoteVersion)) return null;
+    const asset = pickApkAsset(data?.assets, rawTag);
+    const sections = parseReleaseSections(data?.body);
+    const cmp = compareSemver(remoteVersion, APP_VERSION_RAW);
+    return {
+      status: cmp > 0 ? 'update_available' : 'up_to_date',
+      currentVersion: APP_VERSION_RAW,
+      latestVersion: remoteVersion,
+      releaseUrl: data?.html_url || RELEASES_LATEST_URL,
+      downloadUrl: asset.url,
+      assetName: asset.name,
+      sizeBytes: asset.sizeBytes,
+      sha256: asset.sha256,
+      notes: summarizeReleaseNotes(sections),
+      releaseSections: sections,
+      publishedAt: data?.published_at,
+      checkedAt: now,
+    };
+  };
+
+  // 1. Primary lookup: list published releases & always select highest semver (handles multi-version jumps like v1.0.1 -> v1.1.0 cleanly)
+  const listTimeout = withTimeout(5000);
+  try {
+    const res = await fetch(RELEASES_LIST_API_URL, {
+      signal: listTimeout.signal,
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (res.ok) {
+      const releases = await res.json();
+      if (Array.isArray(releases)) {
+        const validReleases = releases
+          .filter((r) => r && !r.draft && !r.prerelease && parseSemver(String(r.tag_name || '').replace(/^v/i, '')))
+          .sort((a, b) =>
+            compareSemver(
+              String(b.tag_name || '').replace(/^v/i, ''),
+              String(a.tag_name || '').replace(/^v/i, '')
+            )
+          );
+        const topRelease = validReleases[0];
+        const info = topRelease ? buildInfoFromRelease(topRelease) : null;
+        if (info) {
+          saveCachedUpdate(info);
+          return info;
+        }
+      }
+    }
+  } catch {
+    // Fallback below handles rate limits or restricted endpoints
+  } finally {
+    listTimeout.cleanup();
+  }
+
+  // 2. Secondary lookup: GitHub /releases/latest API
   const apiTimeout = withTimeout(5000);
   try {
     const res = await fetch(RELEASES_API_URL, {
@@ -209,26 +265,8 @@ export async function checkForAppUpdate(options: {
     });
     if (res.ok) {
       const data = await res.json();
-      const rawTag = String(data?.tag_name || '').trim();
-      const remoteVersion = rawTag.replace(/^v/i, '');
-      if (remoteVersion && parseSemver(remoteVersion)) {
-        const asset = pickApkAsset(data?.assets, rawTag);
-        const sections = parseReleaseSections(data?.body);
-        const cmp = compareSemver(remoteVersion, APP_VERSION_RAW);
-        const info: AppUpdateInfo = {
-          status: cmp > 0 ? 'update_available' : 'up_to_date',
-          currentVersion: APP_VERSION_RAW,
-          latestVersion: remoteVersion,
-          releaseUrl: data?.html_url || RELEASES_LATEST_URL,
-          downloadUrl: asset.url,
-          assetName: asset.name,
-          sizeBytes: asset.sizeBytes,
-          sha256: asset.sha256,
-          notes: summarizeReleaseNotes(sections),
-          releaseSections: sections,
-          publishedAt: data?.published_at,
-          checkedAt: now,
-        };
+      const info = buildInfoFromRelease(data);
+      if (info) {
         saveCachedUpdate(info);
         return info;
       }
