@@ -42,6 +42,7 @@ interface ProfileModalProps {
   onAvatarChange?: (avatarId: string) => void;
   onRestoreComplete?: () => void;
   onOpenStandBy?: () => void;
+  onOpenUpdate?: (info: AppUpdateInfo) => void;
 }
 
 export default function ProfileModal({
@@ -50,6 +51,7 @@ export default function ProfileModal({
   onAvatarChange,
   onRestoreComplete,
   onOpenStandBy,
+  onOpenUpdate,
 }: ProfileModalProps) {
   // Listener ID
   const [listenerId, setListenerId] = useState('');
@@ -910,25 +912,42 @@ export default function ProfileModal({
                     </p>
                   )}
                   <div className="flex items-center gap-2 pt-0.5">
-                    <a
-                      href={updateInfo.downloadUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => hapticMedium()}
-                      className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-bold text-[11px] shadow-md active:scale-95 transition-all"
-                    >
-                      <Download size={12} />
-                      <span>Download APK</span>
-                    </a>
-                    <a
-                      href={updateInfo.releaseUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => hapticLight()}
-                      className="py-1.5 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white/80 font-semibold text-[11px] active:scale-95 transition-all"
-                    >
-                      Notes
-                    </a>
+                    {onOpenUpdate ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            hapticMedium();
+                            onOpenUpdate(updateInfo);
+                          }}
+                          className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-bold text-[11px] shadow-md active:scale-95 transition-all"
+                        >
+                          <Download size={12} />
+                          <span>Update Now</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            hapticLight();
+                            onOpenUpdate(updateInfo);
+                          }}
+                          className="py-1.5 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white/80 font-semibold text-[11px] whitespace-nowrap active:scale-95 transition-all"
+                        >
+                          Patch Notes
+                        </button>
+                      </>
+                    ) : (
+                      <a
+                        href={updateInfo.downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => hapticMedium()}
+                        className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#FA2D48] hover:bg-[#ff3b53] text-white font-bold text-[11px] shadow-md active:scale-95 transition-all"
+                      >
+                        <Download size={12} />
+                        <span>Update Now</span>
+                      </a>
+                    )}
                   </div>
                 </div>
               )}

@@ -28,7 +28,13 @@ import android.util.Log;
 import android.view.WindowManager;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.app.NotificationCompat;
+
+import android.net.Uri;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.security.MessageDigest;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -1717,6 +1723,233 @@ public class MediaNotificationPlugin extends Plugin {
 
         JSObject res = new JSObject();
         res.put("deviceName", name);
+        call.resolve(res);
+    }
+
+    private boolean launchApkInstallerIntent(File apkFile) {
+        try {
+            Context ctx = getContext();
+            if (ctx == null || apkFile == null || !apkFile.exists()) return false;
+            Uri contentUri = FileProvider.getUriForFile(
+                ctx,
+                ctx.getPackageName() + ".fileprovider",
+                apkFile
+            );
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "launchApkInstallerIntent error", e);
+            return false;
+        }
+    }
+
+    private File resolveUpdateApkFile(String rawName) {
+        Context ctx = getContext();
+        File dir = new File(ctx.getCacheDir(), "updates");
+        if (!dir.exists()) dir.mkdirs();
+        String safe = (rawName == null ? "Veena-update.apk" : rawName).replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!safe.toLowerCase().endsWith(".apk")) safe = safe + ".apk";
+        return new File(dir, safe);
+    }
+
+    private boolean canInstallUnknownApps() {
+        Context ctx = getContext();
+        if (ctx == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                return ctx.getPackageManager().canRequestPackageInstalls();
+            } catch (Exception ignored) {
+                return true;
+            }
+        }
+        return true;
+    }
+
+    private void openUnknownAppsPermissionSettings() {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent intent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + ctx.getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "openUnknownAppsPermissionSettings failed", e);
+        }
+    }
+
+    @PluginMethod
+    public void downloadAppUpdate(PluginCall call) {
+        String downloadUrl = call.getString("url", "");
+        String expectedSha256 = call.getString("expectedSha256", "");
+        String fileName = call.getString("fileName", "Veena-update.apk");
+
+        if (downloadUrl == null || !downloadUrl.startsWith("https://")) {
+            call.reject("Invalid release download URL");
+            return;
+        }
+
+        artworkExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            InputStream in = null;
+            FileOutputStream out = null;
+            File targetFile = resolveUpdateApkFile(fileName);
+            File tempFile = new File(targetFile.getParentFile(), targetFile.getName() + ".part");
+            try {
+                String currentUrl = downloadUrl;
+                int redirects = 0;
+                while (redirects < 6) {
+                    URL url = new URL(currentUrl);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(30000);
+                    conn.setRequestProperty("User-Agent", "VEENA-Android-Updater");
+                    int code = conn.getResponseCode();
+                    if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307
+                        || code == 308) {
+                        String next = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (next == null || next.isEmpty()) {
+                            call.reject("Redirect missing location");
+                            return;
+                        }
+                        currentUrl = new URL(url, next).toString();
+                        redirects++;
+                        continue;
+                    }
+                    break;
+                }
+
+                if (conn == null) {
+                    call.reject("Could not open release connection");
+                    return;
+                }
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    call.reject("Download failed with HTTP " + status);
+                    return;
+                }
+
+                long totalBytes = conn.getContentLengthLong();
+                in = conn.getInputStream();
+                out = new FileOutputStream(tempFile);
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+
+                byte[] buf = new byte[16384];
+                long downloaded = 0;
+                int lastPercent = -1;
+                long lastEmitTs = 0;
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    out.write(buf, 0, read);
+                    digest.update(buf, 0, read);
+                    downloaded += read;
+                    int percent = totalBytes > 0 ? (int) Math.min(100L, (downloaded * 100L) / totalBytes) : -1;
+                    long now = SystemClock.elapsedRealtime();
+                    if (percent != lastPercent && (now - lastEmitTs >= 120 || percent == 100)) {
+                        lastPercent = percent;
+                        lastEmitTs = now;
+                        JSObject prog = new JSObject();
+                        prog.put("percent", Math.max(0, percent));
+                        prog.put("downloadedBytes", downloaded);
+                        prog.put("totalBytes", totalBytes);
+                        notifyListeners("onUpdateDownloadProgress", prog);
+                    }
+                }
+                out.flush();
+                out.close();
+                out = null;
+                in.close();
+                in = null;
+
+                byte[] hashBytes = digest.digest();
+                StringBuilder hex = new StringBuilder();
+                for (byte b : hashBytes) {
+                    hex.append(String.format("%02x", b));
+                }
+                String actualSha256 = hex.toString();
+
+                if (expectedSha256 != null && !expectedSha256.trim().isEmpty()) {
+                    String cleanExpected = expectedSha256.trim().toLowerCase();
+                    if (!actualSha256.equals(cleanExpected)) {
+                        if (tempFile.exists()) tempFile.delete();
+                        call.reject("Downloaded package integrity check failed");
+                        return;
+                    }
+                }
+
+                if (targetFile.exists()) targetFile.delete();
+                if (!tempFile.renameTo(targetFile)) {
+                    call.reject("Unable to finalize downloaded package");
+                    return;
+                }
+
+                JSObject endProg = new JSObject();
+                endProg.put("percent", 100);
+                endProg.put("downloadedBytes", downloaded);
+                endProg.put("totalBytes", totalBytes > 0 ? totalBytes : downloaded);
+                notifyListeners("onUpdateDownloadProgress", endProg);
+
+                boolean allowed = canInstallUnknownApps();
+                boolean launched = false;
+                if (allowed) {
+                    launched = launchApkInstallerIntent(targetFile);
+                } else {
+                    openUnknownAppsPermissionSettings();
+                }
+
+                JSObject res = new JSObject();
+                res.put("downloaded", true);
+                res.put("fileName", targetFile.getName());
+                res.put("sha256", actualSha256);
+                res.put("needsInstallPermission", !allowed);
+                res.put("launchedInstaller", launched);
+                call.resolve(res);
+            } catch (Exception e) {
+                if (tempFile.exists()) tempFile.delete();
+                call.reject("Update download failed: " + (e.getMessage() != null ? e.getMessage() : "network error"));
+            } finally {
+                try { if (out != null) out.close(); } catch (Exception ignored) {}
+                try { if (in != null) in.close(); } catch (Exception ignored) {}
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void installDownloadedUpdate(PluginCall call) {
+        String fileName = call.getString("fileName", "Veena-update.apk");
+        File targetFile = resolveUpdateApkFile(fileName);
+        if (!targetFile.exists()) {
+            JSObject res = new JSObject();
+            res.put("exists", false);
+            res.put("needsInstallPermission", false);
+            res.put("launchedInstaller", false);
+            call.resolve(res);
+            return;
+        }
+        boolean allowed = canInstallUnknownApps();
+        boolean launched = false;
+        if (allowed) {
+            launched = launchApkInstallerIntent(targetFile);
+        } else {
+            openUnknownAppsPermissionSettings();
+        }
+        JSObject res = new JSObject();
+        res.put("exists", true);
+        res.put("needsInstallPermission", !allowed);
+        res.put("launchedInstaller", launched);
         call.resolve(res);
     }
 

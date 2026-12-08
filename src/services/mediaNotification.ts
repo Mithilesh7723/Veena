@@ -66,9 +66,29 @@ interface MediaNotificationPluginType {
     bassBoostStrength?: number;
   }>;
   hide(): Promise<void>;
+  downloadAppUpdate(options: {
+    url: string;
+    expectedSha256?: string;
+    fileName?: string;
+  }): Promise<{
+    downloaded: boolean;
+    fileName: string;
+    sha256: string;
+    needsInstallPermission: boolean;
+    launchedInstaller: boolean;
+  }>;
+  installDownloadedUpdate(options: { fileName: string }): Promise<{
+    exists: boolean;
+    needsInstallPermission: boolean;
+    launchedInstaller: boolean;
+  }>;
   addListener(
     eventName: 'onMediaAction',
     listenerFunc: (data: { action: 'play' | 'pause' | 'next' | 'prev' | 'seek'; positionMs?: number }) => void
+  ): Promise<any>;
+  addListener(
+    eventName: 'onUpdateDownloadProgress',
+    listenerFunc: (data: { percent: number; downloadedBytes: number; totalBytes: number }) => void
   ): Promise<any>;
 }
 

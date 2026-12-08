@@ -23,9 +23,11 @@ import QueueDrawer from '@/components/QueueDrawer';
 import EqualizerModal from '@/components/EqualizerModal';
 import SleepTimerModal from '@/components/SleepTimerModal';
 import AddToPlaylistModal from '@/components/AddToPlaylistModal';
+import UpdateModal from '@/components/UpdateModal';
 import LoadingScreen from '@/components/LoadingScreen';
 import AvatarIcon, { getUserAvatar } from '@/components/ui/AvatarIcon';
 import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
+import { checkForAppUpdate, type AppUpdateInfo } from '@/services/appUpdate';
 
 // Memoized views to avoid re-rendering entire screen during high-frequency audio playback
 const MemoHomeExplore = React.memo(HomeExplore);
@@ -110,6 +112,8 @@ export default function App() {
   const [showQuality, setShowQuality] = useState(false);
   const [showParty, setShowParty] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [userAvatar, setUserAvatarState] = useState(() => getUserAvatar());
   const [showQueue, setShowQueue] = useState(false);
   const [showEqualizer, setShowEqualizer] = useState(false);
@@ -164,6 +168,28 @@ export default function App() {
 
   useEffect(() => {
     deduplicateQueuePlaylists().catch(() => {});
+  }, []);
+
+  // Automatic background release check — prompts cleanly with UpdateModal once per session when newer version exists
+  useEffect(() => {
+    let cancelled = false;
+    const tid = window.setTimeout(() => {
+      checkForAppUpdate({ force: false })
+        .then((info) => {
+          if (cancelled || info.status !== 'update_available') return;
+          setAvailableUpdate(info);
+          try {
+            const deferred = sessionStorage.getItem('veena_update_deferred_ver');
+            if (deferred === info.latestVersion) return;
+          } catch {}
+          setShowUpdateModal(true);
+        })
+        .catch(() => {});
+    }, 2200);
+    return () => {
+      cancelled = true;
+      clearTimeout(tid);
+    };
   }, []);
 
   // Landscape and StandBy Clock mode
@@ -1872,9 +1898,14 @@ export default function App() {
               <AvatarIcon id={userAvatar} size={16} />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-white text-xs font-bold truncate">
-                {sidebarDisplayName}
-              </p>
+              <div className="flex items-center gap-1.5">
+                <p className="text-white text-xs font-bold truncate">
+                  {sidebarDisplayName}
+                </p>
+                {availableUpdate?.status === 'update_available' && (
+                  <span className="w-2 h-2 rounded-full bg-[#FA2D48] flex-shrink-0" title={`Update v${availableUpdate.latestVersion} available`} />
+                )}
+              </div>
               <p className="text-white/40 text-[10px] font-mono truncate">Profile & Settings</p>
             </div>
           </button>
@@ -1973,11 +2004,14 @@ export default function App() {
                 hapticSelection();
                 setShowProfile(true);
               }}
-              className="w-9 h-9 rounded-full bg-white/[0.1] border border-white/25 flex items-center justify-center text-white/90 hover:text-white shadow-[0_6px_20px_rgba(0,0,0,0.45),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-transform flex-shrink-0"
+              className="relative w-9 h-9 rounded-full bg-white/[0.1] border border-white/25 flex items-center justify-center text-white/90 hover:text-white shadow-[0_6px_20px_rgba(0,0,0,0.45),inset_0_1px_1.5px_rgba(255,255,255,0.45),inset_0_-1px_1px_rgba(255,255,255,0.1)] active:scale-95 transition-transform flex-shrink-0"
               aria-label="Settings & Profile"
               title="Settings"
             >
               <Settings size={15} />
+              {availableUpdate?.status === 'update_available' && (
+                <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#FA2D48] ring-2 ring-black" />
+              )}
             </button>
           </div>
         </header>
@@ -2209,6 +2243,11 @@ export default function App() {
         <ProfileModal
           onClose={() => setShowProfile(false)}
           onAvatarChange={setUserAvatarState}
+          onOpenUpdate={(info) => {
+            setAvailableUpdate(info);
+            setShowProfile(false);
+            setShowUpdateModal(true);
+          }}
           onOpenStandBy={() => {
             if (standByOrientTimerRef.current) {
               clearTimeout(standByOrientTimerRef.current);
@@ -2221,6 +2260,18 @@ export default function App() {
           onRestoreComplete={() => {
             getAllLikedTrackIds().then(setLikedIds);
             setShowProfile(false);
+          }}
+        />
+      )}
+
+      {showUpdateModal && availableUpdate?.status === 'update_available' && (
+        <UpdateModal
+          updateInfo={availableUpdate}
+          onLater={() => {
+            try {
+              sessionStorage.setItem('veena_update_deferred_ver', availableUpdate.latestVersion);
+            } catch {}
+            setShowUpdateModal(false);
           }}
         />
       )}
