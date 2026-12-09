@@ -79,6 +79,7 @@ export class AudioEngine {
   private _eqEnabled = true;
   private _eqPreset = 'flat';
   private _switchingTracks = false;
+  private _expectedStreamSrc = '';
   private _syncPlayId = 0;
   private _shuffleHistory: number[] = [];
   private _loadRequestId = 0;
@@ -192,10 +193,20 @@ export class AudioEngine {
   private armStreamLoadWatchdog(reqId: number, el: HTMLAudioElement | null, timeoutMs = 8500) {
     this.clearStreamLoadWatchdog();
     if (!el || this._currentTrack?.source === 'local') return;
-    const effectiveTimeout = el.src?.includes('googlevideo.com') ? Math.min(timeoutMs, 5500) : timeoutMs;
+    const isProxy = !!el.src?.includes('/innertube-stream');
+    const effectiveTimeout = el.src?.includes('googlevideo.com')
+      ? Math.min(timeoutMs, 5500)
+      : isProxy
+        ? Math.max(timeoutMs, 15000)
+        : timeoutMs;
     this._streamLoadWatchdog = window.setTimeout(() => {
       this._streamLoadWatchdog = null;
       if (this._loadRequestId !== reqId || this.audioEl !== el) return;
+      // Do not kill slow mobile streams while bytes are actively arriving in buffer
+      if (el.readyState < 2 && el.buffered.length > 0 && el.networkState === HTMLMediaElement.NETWORK_LOADING) {
+        this.armStreamLoadWatchdog(reqId, el, 6000);
+        return;
+      }
       if (el.readyState < 2 && !el.paused) {
         console.warn('[VEENA Engine] Stream load watchdog triggered recovery for:', this._currentTrack?.title);
         this.handleStreamError(true);
@@ -241,7 +252,9 @@ export class AudioEngine {
     });
     el.addEventListener('pause', () => {
       if (el !== this.audioEl) return;
-      if (this._switchingTracks) return;
+      if (this._switchingTracks || this._playInFlight) return;
+      if (!el.paused || !el.src || el.src === window.location.href) return;
+      if (this._expectedStreamSrc && el.src !== this._expectedStreamSrc) return;
       this.clearStreamLoadWatchdog();
       this.onBuffering?.(false);
       this.emitPlayState(false);
@@ -682,6 +695,7 @@ export class AudioEngine {
     }
 
     this.audioEl = el;
+    this._expectedStreamSrc = el.src || '';
     this._currentTrack = nextTrack;
     this.queueIndex = nextIdx;
     this._loadRequestId++;
@@ -1289,8 +1303,13 @@ export class AudioEngine {
 
     if (this._loadRequestId !== reqId) return;
 
-    this.clearAudioElement(this.corsAudio);
-    this.clearAudioElement(this.directAudio);
+    this._switchingTracks = true;
+    try {
+      this.clearAudioElement(this.corsAudio);
+      this.clearAudioElement(this.directAudio);
+    } finally {
+      this._switchingTracks = false;
+    }
 
     const targetEl = this.shouldUseWebAudio(streamUrl) ? this.corsAudio : this.directAudio;
     this.audioEl = targetEl;
@@ -1306,6 +1325,7 @@ export class AudioEngine {
     }
 
     targetEl.src = streamUrl;
+    this._expectedStreamSrc = targetEl.src;
     targetEl.load();
 
     // Never auto-play if a Party sync barrier paused this load request to synchronize all peers!
@@ -1439,6 +1459,7 @@ export class AudioEngine {
 
       const activeEl = this.audioEl;
       const attemptSrc = activeEl.src;
+      this._expectedStreamSrc = attemptSrc;
       const wasPaused = activeEl.paused;
       const baseTime = activeEl.currentTime || 0;
       const shouldFadeIn = origin === 'local' && !this._partySyncMode && !this._muted && this.getEffectiveVolume() > 0;
@@ -2021,6 +2042,7 @@ export class AudioEngine {
         const targetEl = this.audioEl;
         if (targetEl) {
           targetEl.src = retryUrl;
+          this._expectedStreamSrc = targetEl.src;
           targetEl.load();
           this.armStreamLoadWatchdog(reqId, targetEl, 7000);
           if (savedPos > 0.8) {
@@ -2085,6 +2107,7 @@ export class AudioEngine {
               this.syncNativeHardwareEq();
               this.updatePartyDelayNode(false);
               targetEl.src = fallback.streamUrl;
+              this._expectedStreamSrc = targetEl.src;
               targetEl.load();
               this.armStreamLoadWatchdog(reqId, targetEl, 8500);
               if (savedPos > 0.8) {
@@ -2152,6 +2175,15 @@ export class AudioEngine {
     this._muted = !this._muted;
     this.applyActiveOutputVolume();
     this.saveState();
+  }
+
+  hasValidLoadedStream(): boolean {
+    return !!(
+      this.audioEl &&
+      this.audioEl.src &&
+      this.audioEl.src !== window.location.href &&
+      !this.audioEl.error
+    );
   }
 
   get quality() { return this._quality; }

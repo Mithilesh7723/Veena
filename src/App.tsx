@@ -1019,7 +1019,11 @@ export default function App() {
     lastTrackClickTime.current = now;
     lastClickedTrackId.current = track.id;
 
-    if (playerState.currentTrack?.id === track.id && playerState.isPlaying) {
+    if (engine.currentTrack?.id === track.id && engine.hasValidLoadedStream()) {
+      engine.seekToTime(0);
+      if (!engine.isPlaying) {
+        void engine.play('local');
+      }
       return;
     }
 
@@ -1049,8 +1053,7 @@ export default function App() {
     }
 
     engine.setQueue([track], 0);
-    engine.loadTrack(track, true);
-  }, [playerState.currentTrack?.id, playerState.isPlaying, showPartyToast]);
+  }, [showPartyToast]);
 
   const handleNextTrack = useCallback(() => {
     if (partyCodeRef.current) {
@@ -1321,10 +1324,19 @@ export default function App() {
         return;
       }
 
+      // Same track already loaded -> restart cleanly from 0:00 and ensure active playback
+      if (engine.currentTrack?.id === chosen.id && engine.hasValidLoadedStream()) {
+        engine.seekToTime(0);
+        if (!engine.isPlaying) {
+          void engine.play('local');
+        }
+        updateState({ isBuffering: false });
+        return;
+      }
+
       // YouTube Music Insert: insert right after previous song & focus it, preserving earlier History above and remaining Up Next below
       if (mode === 'smart_insert' && engine.queue.length > 0) {
         engine.playNowInQueue(chosen);
-        updateState({ isBuffering: false });
         return;
       }
 

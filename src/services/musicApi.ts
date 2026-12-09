@@ -870,7 +870,8 @@ export async function resolveFallbackStreamForTrack(
     }
   }
 
-  // Step 3: Search alternative JioSaavn upload or mirror (clean pipe/SEO suffixes from YouTube titles)
+  // Step 3: Search alternative JioSaavn upload or mirror (skip slow JioSaavn searches first if this is already a YouTube-origin track)
+  const isYtOrigin = !!(track.ytVideoId && (track.id.startsWith('yt_') || track.source === 'youtube'));
   const cleanTitle = track.title.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
   const titleSegments = cleanTitle.split(/\s*[|–—]\s*/).map((s) => s.trim()).filter(Boolean);
   const primaryTitle = titleSegments[0] || cleanTitle;
@@ -878,26 +879,28 @@ export async function resolveFallbackStreamForTrack(
   const cleanArtist = track.artist.split(',')[0].replace(/feat\..*/i, '').trim();
   const skipArtistInQuery = /official|vevo|records|music|t-series|tips|sony|zee|saregama|speed|yrf/i.test(cleanArtist);
 
-  const searchQueries: string[] = [];
-  if (!cleanTitle.includes('|') && cleanTitle.length <= 48) {
-    searchQueries.push(skipArtistInQuery ? cleanTitle : `${cleanTitle} ${cleanArtist}`.trim());
-  }
-  if (secondaryTitle) {
-    searchQueries.push(`${primaryTitle} ${secondaryTitle}`.trim());
-  }
-  searchQueries.push(primaryTitle);
-  if (!skipArtistInQuery && cleanArtist && primaryTitle !== cleanTitle) {
-    searchQueries.push(`${primaryTitle} ${cleanArtist}`.trim());
-  }
+  if (!isYtOrigin) {
+    const searchQueries: string[] = [];
+    if (!cleanTitle.includes('|') && cleanTitle.length <= 48) {
+      searchQueries.push(skipArtistInQuery ? cleanTitle : `${cleanTitle} ${cleanArtist}`.trim());
+    }
+    if (secondaryTitle) {
+      searchQueries.push(`${primaryTitle} ${secondaryTitle}`.trim());
+    }
+    searchQueries.push(primaryTitle);
+    if (!skipArtistInQuery && cleanArtist && primaryTitle !== cleanTitle) {
+      searchQueries.push(`${primaryTitle} ${cleanArtist}`.trim());
+    }
 
-  const targetMatchTitle = primaryTitle.length >= 3 ? primaryTitle : track.title;
-  const saavnQ = preferredQuality === 'low' ? 'low' : 'medium';
-  for (const q of Array.from(new Set(searchQueries)).filter(Boolean)) {
-    const altSongs = await saavnSearchSongs(q, saavnQ, 6);
-    for (const cand of altSongs) {
-      if (cand.duration && cand.duration <= 45) continue;
-      if ((matchesTitle(targetMatchTitle, cand.title) || matchesTitle(track.title, cand.title)) && isFresh(cand.streamUrl)) {
-        return { streamUrl: cand.streamUrl, isTrueLossless: false, formatBadge: saavnQ === 'low' ? '96k AAC' : '160k AAC' };
+    const targetMatchTitle = primaryTitle.length >= 3 ? primaryTitle : track.title;
+    const saavnQ = preferredQuality === 'low' ? 'low' : 'medium';
+    for (const q of Array.from(new Set(searchQueries)).filter(Boolean)) {
+      const altSongs = await saavnSearchSongs(q, saavnQ, 6);
+      for (const cand of altSongs) {
+        if (cand.duration && cand.duration <= 45) continue;
+        if ((matchesTitle(targetMatchTitle, cand.title) || matchesTitle(track.title, cand.title)) && isFresh(cand.streamUrl)) {
+          return { streamUrl: cand.streamUrl, isTrueLossless: false, formatBadge: saavnQ === 'low' ? '96k AAC' : '160k AAC' };
+        }
       }
     }
   }
@@ -914,6 +917,7 @@ export async function resolveFallbackStreamForTrack(
     return null;
   }
 
+  const targetMatchTitle = primaryTitle.length >= 3 ? primaryTitle : track.title;
   const ytQuery = (skipArtistInQuery ? primaryTitle : `${primaryTitle} ${cleanArtist}`).trim() || track.title;
   const ytHits = await searchInnerTube(ytQuery);
   for (const yt of ytHits.slice(0, 2)) {
@@ -922,6 +926,17 @@ export async function resolveFallbackStreamForTrack(
     const ytVar = await resolveBestInnerTubeStream(yt.ytVideoId, preferredQuality, failedUrls);
     if (ytVar && isFresh(ytVar.streamUrl)) {
       return ytVar;
+    }
+  }
+
+  if (isYtOrigin) {
+    const saavnQ = preferredQuality === 'low' ? 'low' : 'medium';
+    const altSongs = await saavnSearchSongs(primaryTitle, saavnQ, 5);
+    for (const cand of altSongs) {
+      if (cand.duration && cand.duration <= 45) continue;
+      if ((matchesTitle(targetMatchTitle, cand.title) || matchesTitle(track.title, cand.title)) && isFresh(cand.streamUrl)) {
+        return { streamUrl: cand.streamUrl, isTrueLossless: false, formatBadge: saavnQ === 'low' ? '96k AAC' : '160k AAC' };
+      }
     }
   }
 

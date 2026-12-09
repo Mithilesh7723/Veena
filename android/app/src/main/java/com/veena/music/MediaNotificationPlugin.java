@@ -577,7 +577,9 @@ public class MediaNotificationPlugin extends Plugin {
             mediaSession.setMetadata(metaBuilder.build());
         }
 
-        int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+        int state = isPlaying
+                ? PlaybackStateCompat.STATE_PLAYING
+                : (isLoadingKeepAliveActive() ? PlaybackStateCompat.STATE_BUFFERING : PlaybackStateCompat.STATE_PAUSED);
         PlaybackStateCompat.Builder stateBuilder = new PlaybackStateCompat.Builder()
                 .setActions(MEDIA_SESSION_ACTIONS)
                 .setState(state, Math.max(0L, positionMs), isPlaying ? 1.0f : 0.0f, SystemClock.elapsedRealtime());
@@ -594,7 +596,7 @@ public class MediaNotificationPlugin extends Plugin {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOnlyAlertOnce(true)
-                .setOngoing(isPlaying)
+                .setOngoing(isPlaying || isLoadingKeepAliveActive())
                 .setAutoCancel(false)
                 .setSilent(true)
                 .addAction(android.R.drawable.ic_media_previous, "Previous", prevPendingIntent)
@@ -1088,33 +1090,34 @@ public class MediaNotificationPlugin extends Plugin {
             cachedArtist = nextArtist.trim();
         }
 
+        boolean wasLoading = cachedIsLoading;
         cachedIsLoading = loading;
-        loadingHoldUntilMs = loading ? (SystemClock.elapsedRealtime() + 20_000L) : 0L;
+        loadingHoldUntilMs = loading ? (SystemClock.elapsedRealtime() + 25_000L) : 0L;
 
         Context context = getContext();
         if (context != null) {
             if (loading) {
                 sSessionActive = true;
                 ensureLocalMediaServer(context);
-                try {
-                    Notification notif = new NotificationCompat.Builder(context, CHANNEL_ID)
-                            .setSmallIcon(android.R.drawable.ic_media_play)
-                            .setContentTitle(cachedTitle)
-                            .setContentText(cachedArtist)
-                            .setSubText("Loading audio…")
-                            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                            .setPriority(NotificationCompat.PRIORITY_LOW)
-                            .setOnlyAlertOnce(true)
-                            .setOngoing(true)
-                            .setSilent(true)
-                            .build();
-                    MediaPlaybackService.setNotification(notif);
-                    Intent serviceIntent = new Intent(context, MediaPlaybackService.class);
-                    serviceIntent.setAction(MediaPlaybackService.ACTION_START_OR_UPDATE);
-                    ContextCompat.startForegroundService(context, serviceIntent);
-                } catch (Exception ignored) {}
-            } else if (!cachedIsPlaying) {
-                MediaPlaybackService.detachOnPause();
+                mainHandler.post(() -> {
+                    if (cachedIsLoading || cachedIsPlaying) {
+                        Bitmap art = cachedArtBitmap != null ? cachedArtBitmap : getDefaultArtBitmap();
+                        postNotificationInternal(cachedTitle, cachedArtist, cachedAlbum, art, cachedIsPlaying, estimateCurrentPositionMs(), cachedDurationMs, false);
+                    }
+                });
+            } else {
+                if (!cachedIsPlaying) {
+                    MediaPlaybackService.detachOnPause();
+                } else if (wasLoading && cachedTitle != null && !cachedTitle.isEmpty()) {
+                    mainHandler.post(() -> {
+                        if (cachedIsPlaying && mediaSession != null) {
+                            mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
+                                    .setActions(MEDIA_SESSION_ACTIONS)
+                                    .setState(PlaybackStateCompat.STATE_PLAYING, estimateCurrentPositionMs(), 1.0f, SystemClock.elapsedRealtime())
+                                    .build());
+                        }
+                    });
+                }
             }
         }
         call.resolve();
