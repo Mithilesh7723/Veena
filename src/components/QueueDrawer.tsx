@@ -64,6 +64,7 @@ export default function QueueDrawer({
   const touchStartYRef = React.useRef<number>(0);
   const lastClientYRef = React.useRef<number>(0);
   const scrollStartTopRef = React.useRef<number>(0);
+  const initialMaxScrollRef = React.useRef<number>(0);
   const autoScrollRafRef = React.useRef<number | null>(null);
   const activeDragIndexRef = React.useRef<number | null>(null);
   const hoverTargetIndexRef = React.useRef<number | null>(null);
@@ -282,7 +283,9 @@ export default function QueueDrawer({
   const startGripDrag = React.useCallback((idx: number, clientY: number) => {
     touchStartYRef.current = clientY;
     lastClientYRef.current = clientY;
-    scrollStartTopRef.current = scrollContainerRef.current?.scrollTop || 0;
+    const container = scrollContainerRef.current;
+    scrollStartTopRef.current = container?.scrollTop || 0;
+    initialMaxScrollRef.current = container ? Math.max(0, container.scrollHeight - container.clientHeight) : 0;
     isDraggingRef.current = true;
     activeDragIndexRef.current = idx;
     hoverTargetIndexRef.current = idx;
@@ -358,19 +361,24 @@ export default function QueueDrawer({
       const container = scrollContainerRef.current;
       if (container) {
         const rect = container.getBoundingClientRect();
-        const edgeZone = 72;
+        const edgeZone = 56;
         const y = lastClientYRef.current;
+        const from = activeDragIndexRef.current;
+        const hover = hoverTargetIndexRef.current;
+        const minBound = from !== null && from > queueIndex ? queueIndex + 1 : 0;
+        const maxBound = from !== null && from < queueIndex ? Math.max(0, queueIndex - 1) : Math.max(0, queue.length - 1);
+
         let speed = 0;
-        if (y < rect.top + edgeZone) {
+        if (y < rect.top + edgeZone && (hover === null || hover > minBound)) {
           const factor = Math.min(1, (rect.top + edgeZone - y) / edgeZone);
-          speed = -Math.max(3, Math.round(factor * 14));
-        } else if (y > rect.bottom - edgeZone) {
+          speed = -Math.max(2, Math.round(factor * 10));
+        } else if (y > rect.bottom - edgeZone && (hover === null || hover < maxBound)) {
           const factor = Math.min(1, (y - (rect.bottom - edgeZone)) / edgeZone);
-          speed = Math.max(3, Math.round(factor * 14));
+          speed = Math.max(2, Math.round(factor * 10));
         }
         if (speed !== 0) {
           const prevScroll = container.scrollTop;
-          const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+          const maxScroll = initialMaxScrollRef.current;
           const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + speed));
           if (nextScroll !== prevScroll) {
             container.scrollTop = nextScroll;

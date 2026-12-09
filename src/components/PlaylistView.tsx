@@ -505,15 +505,15 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
                   <button
                     onClick={(e) => handleRemoveTrack(tr.id, e)}
                     className={cn(
-                      'px-2.5 py-1 rounded-xl text-xs font-semibold transition-all flex items-center gap-1 active:scale-95 shadow-sm',
+                      'px-2.5 py-1 rounded-xl text-xs font-medium transition-colors flex items-center gap-1 active:scale-95',
                       confirmRemoveTrackId === tr.id
-                        ? 'bg-[#FA2D48] text-white shadow-[0_0_12px_rgba(250,45,72,0.5)] animate-pulse'
-                        : 'text-white/40 hover:text-red-400 hover:bg-red-500/10 border border-transparent hover:border-white/10'
+                        ? 'bg-[#FA2D48]/15 border border-[#FA2D48]/40 text-[#FA2D48]'
+                        : 'text-white/40 hover:text-red-400 hover:bg-white/[0.06] border border-transparent'
                     )}
-                    title={confirmRemoveTrackId === tr.id ? 'Tap again to remove from playlist' : 'Remove from playlist'}
+                    title={confirmRemoveTrackId === tr.id ? 'Tap again to remove' : 'Remove from playlist'}
                   >
-                    <Trash2 size={14} />
-                    {confirmRemoveTrackId === tr.id && <span className="text-[10px] font-bold">Remove?</span>}
+                    <Trash2 size={13} />
+                    {confirmRemoveTrackId === tr.id && <span className="text-[11px] font-semibold">Confirm</span>}
                   </button>
                 </div>
               </div>
@@ -814,16 +814,16 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
                     <button
                       onClick={(e) => handleDeletePlaylist(pl.id, e)}
                       className={cn(
-                        'px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1 active:scale-95 shadow-sm',
+                        'px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors flex items-center gap-1.5 active:scale-95',
                         confirmDeletePlId === pl.id
-                          ? 'bg-[#FA2D48] text-white shadow-[0_0_12px_rgba(250,45,72,0.5)] animate-pulse'
-                          : 'bg-white/[0.08] hover:bg-red-500/20 text-white/60 hover:text-red-400 border border-white/10'
+                          ? 'bg-[#FA2D48]/15 border border-[#FA2D48]/40 text-[#FA2D48]'
+                          : 'bg-white/[0.08] hover:bg-white/[0.14] text-white/60 hover:text-red-400 border border-white/10'
                       )}
                       aria-label="Delete playlist"
                       title={confirmDeletePlId === pl.id ? 'Tap again to delete playlist' : 'Delete playlist'}
                     >
-                      <Trash2 size={14} />
-                      {confirmDeletePlId === pl.id && <span className="text-[11px] font-bold">Delete?</span>}
+                      <Trash2 size={13} />
+                      {confirmDeletePlId === pl.id && <span className="text-[11px] font-semibold">Confirm</span>}
                     </button>
                   </div>
                 </div>
@@ -881,17 +881,17 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
                 <button
                   onClick={(e) => handleDeleteOfflineTrack(tr.id, e)}
                   className={cn(
-                    'px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 active:scale-95 shadow-sm',
+                    'px-3 py-1.5 rounded-xl text-xs font-medium transition-colors flex items-center gap-1.5 active:scale-95',
                     confirmDeleteId === tr.id
-                      ? 'bg-[#FA2D48] text-white shadow-[0_0_16px_rgba(250,45,72,0.6)] animate-pulse border border-[#FA2D48]'
-                      : 'bg-white/[0.08] hover:bg-red-500/20 text-white/80 hover:text-red-400 border border-white/20'
+                      ? 'bg-[#FA2D48]/15 border border-[#FA2D48]/40 text-[#FA2D48]'
+                      : 'bg-white/[0.08] hover:bg-white/[0.14] text-white/75 hover:text-red-400 border border-white/15'
                   )}
                   aria-label="Delete from offline storage"
-                  title={confirmDeleteId === tr.id ? 'Tap again to delete' : 'Delete song from downloads'}
+                  title={confirmDeleteId === tr.id ? 'Tap again to remove' : 'Remove song from downloads'}
                 >
-                  <Trash2 size={13} className={confirmDeleteId === tr.id ? 'text-white' : 'text-red-400'} />
-                  <span className="text-[11px] font-bold">
-                    {confirmDeleteId === tr.id ? 'Confirm?' : 'Remove'}
+                  <Trash2 size={13} />
+                  <span className="text-[11px] font-semibold">
+                    {confirmDeleteId === tr.id ? 'Confirm' : 'Remove'}
                   </span>
                 </button>
               </div>

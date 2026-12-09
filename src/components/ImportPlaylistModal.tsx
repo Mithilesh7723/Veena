@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Link2, Loader2, CheckCircle2, Music, ArrowRight } from 'lucide-react';
 import type { AudioQuality } from '@/types/music';
 import {
@@ -30,6 +30,10 @@ export default function ImportPlaylistModal({
   const [customTitle, setCustomTitle] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ImportProgress>({ processed: 0, matched: 0, total: 0, currentTitle: '' });
+  const onCloseRef = useRef(onClose);
+  const stepRef = useRef(step);
+  onCloseRef.current = onClose;
+  stepRef.current = step;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -39,11 +43,11 @@ export default function ImportPlaylistModal({
     setCustomTitle('');
     setError(null);
     return registerBackHandler(() => {
-      if (step === 'importing') return true;
-      onClose();
+      if (stepRef.current === 'importing') return true;
+      onCloseRef.current();
       return true;
     }, 260);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -73,11 +77,16 @@ export default function ImportPlaylistModal({
     setStep('importing');
     setProgress({ processed: 0, matched: 0, total: Math.min(meta.tracks.length, 60), currentTitle: meta.tracks[0]?.title || '' });
     try {
-      await importExternalPlaylist(meta, customTitle, quality, setProgress);
+      const saved = await importExternalPlaylist(meta, customTitle, quality, setProgress);
       hapticSuccess();
+      setProgress((prev) => ({
+        ...prev,
+        processed: prev.total || prev.processed,
+        matched: saved.tracks.length,
+      }));
+      await new Promise((r) => setTimeout(r, 340));
       setStep('done');
       onImported();
-      setTimeout(() => onClose(), 800);
     } catch (err: any) {
       setError(err?.message || 'Import failed');
       setStep('review');
@@ -234,10 +243,23 @@ export default function ImportPlaylistModal({
         )}
 
         {step === 'done' && (
-          <div className="py-4 flex flex-col items-center justify-center space-y-2 text-center">
-            <CheckCircle2 size={28} className="text-emerald-400" />
-            <p className="text-white font-semibold text-sm">Playlist Imported</p>
-            <p className="text-white/50 text-xs">{progress.matched} songs saved to Library</p>
+          <div className="pt-2 pb-1 flex flex-col items-center justify-center space-y-3 text-center veena-fade-in">
+            <div className="w-11 h-11 rounded-full bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center">
+              <CheckCircle2 size={22} className="text-emerald-400" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-white font-semibold text-sm">Playlist Imported</p>
+              <p className="text-white/55 text-xs">
+                {customTitle.trim() || meta?.title} · {progress.matched} songs saved to Library
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-2.5 rounded-full bg-white text-black hover:bg-white/90 text-xs font-bold transition-all active:scale-[0.98]"
+            >
+              Done
+            </button>
           </div>
         )}
       </div>
