@@ -40,7 +40,7 @@
     <section class="hero">
       <div class="container hero-layout">
         <div>
-          <p id="release-eyebrow" class="hero-kicker">Horizon Flare India · v1.1.13</p>
+          <p id="release-eyebrow" class="hero-kicker">Horizon Flare India · v1.1.14</p>
           <h1 id="main-content" tabindex="-1">Lossless playback, tuned for Android.</h1>
           <p class="hero-lead">
             A dedicated music player built around a 6-band acoustic equalizer, low-latency local playback,
@@ -48,10 +48,10 @@
           </p>
 
           <div class="cta-row">
-            <a id="download-apk-btn" class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.1.13/Veena-v1.1.13.apk">
-              Download APK (v1.1.13)
+            <a id="download-apk-btn" class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.1.14/Veena-v1.1.14.apk">
+              Download APK (v1.1.14)
             </a>
-            <a id="release-notes-btn" class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.1.13">
+            <a id="release-notes-btn" class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.1.14">
               GitHub Release
             </a>
           </div>
@@ -59,7 +59,7 @@
           <div class="spec-strip" aria-label="Release specifications">
             <div class="spec-cell">
               <span class="spec-label">Current Build</span>
-              <span id="spec-version" class="spec-value">v1.1.13</span>
+              <span id="spec-version" class="spec-value">v1.1.14</span>
             </div>
             <div class="spec-cell">
               <span class="spec-label">Package Size</span>
@@ -118,20 +118,20 @@
         <div class="section-header">
           <div>
             <p class="section-kicker">Changelog</p>
-            <h2 id="notes-heading">Latest Release · v1.1.13</h2>
+            <h2 id="notes-heading">Latest Release · v1.1.14</h2>
           </div>
           <p class="section-note">Signed releases distribute directly via GitHub and in-app updates.</p>
         </div>
 
         <div class="release-card">
           <div class="release-top">
-            <span id="release-badge" class="release-tag">Veena v1.1.13</span>
+            <span id="release-badge" class="release-tag">Veena v1.1.14</span>
             <span id="release-date" class="release-date">Published Dec 9, 2026</span>
           </div>
           <ul id="release-notes-list" class="release-notes-list">
-            <li><strong>Faster Stream Startup &amp; Stability:</strong> Stream loading and buffering have been overhauled for faster mobile playback initiation and fewer stalls on unstable connections.</li>
-            <li><strong>Seamless Media Notification:</strong> Preserves the full media notification card with artwork, scrubber, and transport controls smoothly during buffering transitions.</li>
-            <li><strong>Tap-to-Play &amp; Restart:</strong> Fixes track selection races in Home and Search lists so tapping any song plays immediately and tapping the active track restarts it cleanly from 0:00.</li>
+            <li><strong>Veena Sync Join Crash Fix:</strong> Resolved the native crash triggered when tapping Join Session to launch the QR scanner and camera permission flow.</li>
+            <li><strong>Hardened Permission &amp; Scanner Flow:</strong> Improved WebView camera grant safety, guarded permission-resume race conditions, and ensured reliable fallback to 6-digit PIN entry.</li>
+            <li><strong>Includes v1.1.13 Audio &amp; Playback Updates:</strong> Retains fast stream startup, seamless media notification persistence, and instant tap-to-play track selection.</li>
           </ul>
         </div>
       </div>
@@ -366,7 +366,7 @@
 
           <code id="sha-digest" class="sha-code">1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe</code>
           <p class="verify-hint">
-            Run <code>apksigner verify --print-certs Veena-v1.1.13.apk</code> locally to confirm the signer SHA-256 digest matches exactly.
+            Run <code>apksigner verify --print-certs Veena-v1.1.14.apk</code> locally to confirm the signer SHA-256 digest matches exactly.
           </p>
         </div>
       </div>
@@ -554,7 +554,7 @@
           }
         }
       } catch (_err) {
-        // Retain static v1.1.13 fallback cleanly on offline or rate-limited loads.
+        // Retain static v1.1.14 fallback cleanly on offline or rate-limited loads.
       }
     })();
   </script>

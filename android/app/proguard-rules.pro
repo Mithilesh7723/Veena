@@ -1,13 +1,16 @@
 # Preserve Capacitor plugin annotations and reflection entrypoints
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
+-keepattributes *Annotation*,RuntimeVisibleAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# Keep all Capacitor plugins and methods invoked via bridge reflection
+# Keep all Capacitor annotations, plugin metadata, and methods invoked via bridge reflection
+-keep class com.getcapacitor.annotation.** { *; }
+-keep class com.getcapacitor.PluginHandle { *; }
 -keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
 -keep class * extends com.getcapacitor.Plugin {
     <init>();
     @com.getcapacitor.PluginMethod <methods>;
     @com.getcapacitor.annotation.PermissionCallback <methods>;
+    @com.getcapacitor.annotation.ActivityCallback <methods>;
 }
 
 # Keep Veena app components, widgets, and JS bridge hooks cleanly

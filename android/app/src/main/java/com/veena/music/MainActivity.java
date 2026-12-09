@@ -90,8 +90,35 @@ public class MainActivity extends BridgeActivity {
             getBridge().getWebView().setWebChromeClient(new com.getcapacitor.BridgeWebChromeClient(getBridge()) {
                 @Override
                 public void onPermissionRequest(final PermissionRequest request) {
+                    if (request == null) return;
                     runOnUiThread(() -> {
-                        request.grant(request.getResources());
+                        if (isFinishing() || isDestroyed()) return;
+                        try {
+                            String[] requested = request.getResources();
+                            if (requested == null || requested.length == 0) {
+                                request.deny();
+                                return;
+                            }
+                            java.util.List<String> grantedResources = new java.util.ArrayList<>();
+                            for (String res : requested) {
+                                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                                    if (androidx.core.content.ContextCompat.checkSelfPermission(
+                                            MainActivity.this,
+                                            android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                        grantedResources.add(res);
+                                    }
+                                } else {
+                                    grantedResources.add(res);
+                                }
+                            }
+                            if (!grantedResources.isEmpty()) {
+                                request.grant(grantedResources.toArray(new String[0]));
+                            } else {
+                                request.deny();
+                            }
+                        } catch (Exception ignored) {
+                            try { request.deny(); } catch (Exception ignored2) {}
+                        }
                     });
                 }
             });

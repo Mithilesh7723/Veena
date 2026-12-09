@@ -499,6 +499,7 @@ export default function PartyModeModal({
   const animFrameRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cameraSessionIdRef = useRef(0);
+  const cameraStartingRef = useRef(false);
   const uiTimersRef = useRef<{ copyCode?: number; copyUrl?: number; shake?: number }>({});
 
   const lastScanTime = useRef(0);
@@ -527,6 +528,7 @@ export default function PartyModeModal({
   // Stop camera stream on cleanup
   const stopCamera = useCallback(() => {
     cameraSessionIdRef.current++;
+    cameraStartingRef.current = false;
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
@@ -601,8 +603,10 @@ export default function PartyModeModal({
   const startCamera = useCallback(async (promptIfDenied = true) => {
     stopCamera();
     const sessionId = ++cameraSessionIdRef.current;
+    cameraStartingRef.current = true;
     setCameraError(null);
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      cameraStartingRef.current = false;
       setCameraError('Live video stream is restricted by browser security. Please enter the 6-digit code.');
       return;
     }
@@ -666,6 +670,10 @@ export default function PartyModeModal({
       stopCamera();
       const isDenied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
       setCameraError(isDenied ? 'permission_denied' : 'Camera access unavailable. Please check permissions or enter the 6-digit code.');
+    } finally {
+      if (sessionId === cameraSessionIdRef.current) {
+        cameraStartingRef.current = false;
+      }
     }
   }, [stopCamera, scanLoop]);
 
@@ -685,7 +693,7 @@ export default function PartyModeModal({
     let listenerSub: { remove: () => Promise<void> } | null = null;
 
     const retryIfPermitted = async () => {
-      if (cancelled || streamRef.current) return;
+      if (cancelled || streamRef.current || cameraStartingRef.current) return;
       try {
         if (Capacitor.isNativePlatform()) {
           const granted = await mediaNotificationService.hasCameraPermission();

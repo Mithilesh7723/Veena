@@ -1009,20 +1009,40 @@ public class MediaNotificationPlugin extends Plugin {
 
     @PluginMethod
     public void requestCameraPermission(PluginCall call) {
-        if (getPermissionState("camera") == PermissionState.GRANTED ||
-                ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+        Context ctx = getContext();
+        if (ctx != null && ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             JSObject ret = new JSObject();
             ret.put("granted", true);
             call.resolve(ret);
             return;
         }
-        requestPermissionForAlias("camera", call, "cameraPermissionCallback");
+        try {
+            if (getPermissionState("camera") == PermissionState.GRANTED) {
+                JSObject ret = new JSObject();
+                ret.put("granted", true);
+                call.resolve(ret);
+                return;
+            }
+            requestPermissionForAlias("camera", call, "cameraPermissionCallback");
+        } catch (Exception e) {
+            Log.e(TAG, "requestCameraPermission failed", e);
+            JSObject ret = new JSObject();
+            ret.put("granted", false);
+            call.resolve(ret);
+        }
     }
 
     @PermissionCallback
     private void cameraPermissionCallback(PluginCall call) {
-        boolean granted = getPermissionState("camera") == PermissionState.GRANTED ||
-                ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        if (call == null) return;
+        Context ctx = getContext();
+        boolean granted = ctx != null &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        if (!granted) {
+            try {
+                granted = getPermissionState("camera") == PermissionState.GRANTED;
+            } catch (Exception ignored) {}
+        }
         JSObject ret = new JSObject();
         ret.put("granted", granted);
         call.resolve(ret);
@@ -1030,7 +1050,9 @@ public class MediaNotificationPlugin extends Plugin {
 
     @PluginMethod
     public void hasCameraPermission(PluginCall call) {
-        boolean granted = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        Context ctx = getContext();
+        boolean granted = ctx != null &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
         JSObject ret = new JSObject();
         ret.put("granted", granted);
         call.resolve(ret);
@@ -1992,9 +2014,9 @@ public class MediaNotificationPlugin extends Plugin {
         if (name == null || name.trim().isEmpty()) {
             String manufacturer = Build.MANUFACTURER;
             String model = Build.MODEL;
-            if (model != null && manufacturer != null && model.toLowerCase().startsWith(manufacturer.toLowerCase())) {
+            if (model != null && manufacturer != null && !manufacturer.isEmpty() && model.toLowerCase().startsWith(manufacturer.toLowerCase())) {
                 name = model;
-            } else if (manufacturer != null && model != null) {
+            } else if (manufacturer != null && !manufacturer.isEmpty() && model != null) {
                 name = manufacturer.substring(0, 1).toUpperCase() + manufacturer.substring(1) + " " + model;
             } else {
                 name = model != null ? model : "Veena Listener";
