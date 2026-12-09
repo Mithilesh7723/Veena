@@ -1046,6 +1046,17 @@ public class MediaNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getLocalMediaPort(PluginCall call) {
+        int port = 0;
+        try {
+            port = ensureLocalMediaServer(getContext()).getPort();
+        } catch (Exception ignored) {}
+        JSObject ret = new JSObject();
+        ret.put("port", port);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void hide(PluginCall call) {
         sSessionActive = false;
         releaseTransientWakeLock();

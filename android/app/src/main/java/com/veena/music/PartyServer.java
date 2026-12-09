@@ -1625,7 +1625,7 @@ public class PartyServer {
         }
     }
 
-    private HttpURLConnection openInnerTubeStreamConn(String targetUrl, String ua, String rangeHeader) throws IOException {
+    private static HttpURLConnection openInnerTubeStreamConn(String targetUrl, String ua, String rangeHeader) throws IOException {
         java.util.Set<String> triedHosts = new java.util.HashSet<>();
         String current = targetUrl;
         IOException lastIoError = null;
@@ -1670,7 +1670,7 @@ public class PartyServer {
         throw (lastIoError != null ? lastIoError : new IOException("InnerTube stream unreachable"));
     }
 
-    private String swapNextMnHost(String rawUrl, java.util.Set<String> triedHosts) {
+    private static String swapNextMnHost(String rawUrl, java.util.Set<String> triedHosts) {
         try {
             URL u = new URL(rawUrl);
             String host = u.getHost();
@@ -1694,7 +1694,15 @@ public class PartyServer {
         return null;
     }
 
-    private void handleInnerTubeStreamProxy(String videoId, boolean playMode, String quality, Map<String, String> headers, OutputStream out) {
+    public static void serveInnerTubeStream(String url, Map<String, String> headers, OutputStream out) {
+        String videoId = getQueryParam(url, "id");
+        String playParam = getQueryParam(url, "play");
+        boolean playMode = !"0".equals(playParam) && !"false".equalsIgnoreCase(playParam);
+        String quality = getQueryParam(url, "quality");
+        handleInnerTubeStreamProxy(videoId, playMode, quality != null ? quality : "high", headers, out);
+    }
+
+    private static void handleInnerTubeStreamProxy(String videoId, boolean playMode, String quality, Map<String, String> headers, OutputStream out) {
         if (videoId == null || videoId.trim().isEmpty()) {
             sendJsonResponse(out, 400, "{\"error\":\"Missing video id\"}");
             return;
@@ -1874,7 +1882,7 @@ public class PartyServer {
         sendJsonResponse(out, lastErrorStatus, "{\"error\":\"Audio stream unavailable\"}");
     }
 
-    private String readStreamUtf8(InputStream is, int maxBytes) throws IOException {
+    private static String readStreamUtf8(InputStream is, int maxBytes) throws IOException {
         if (is == null) return "";
         try (InputStream in = is) {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -1890,7 +1898,7 @@ public class PartyServer {
         }
     }
 
-    private void sendJsonResponse(OutputStream out, int status, String json) {
+    private static void sendJsonResponse(OutputStream out, int status, String json) {
         try {
             byte[] body = json.getBytes(StandardCharsets.UTF_8);
             String statusText = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 404 ? "Not Found" : "Error";

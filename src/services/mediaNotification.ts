@@ -38,6 +38,7 @@ interface MediaNotificationPluginType {
   startPartyServer(options?: { port?: number }): Promise<{ started: boolean; port: number }>;
   stopPartyServer(): Promise<{ stopped: boolean }>;
   isPartyServerRunning(): Promise<{ running: boolean }>;
+  getLocalMediaPort(): Promise<{ port: number }>;
   requestCameraPermission(): Promise<{ granted: boolean }>;
   hasCameraPermission(): Promise<{ granted: boolean }>;
   setScreenOrientation(options: { orientation: 'landscape' | 'portrait' | 'unspecified' }): Promise<void>;
@@ -773,6 +774,21 @@ class MediaNotificationService {
       }
     }
     return false;
+  }
+
+  private cachedLocalMediaPort = 0;
+
+  async getLocalMediaPort(): Promise<number> {
+    if (!Capacitor.isNativePlatform()) return 0;
+    if (this.cachedLocalMediaPort > 0) return this.cachedLocalMediaPort;
+    try {
+      const res = await NativeMediaNotification.getLocalMediaPort();
+      if (res?.port > 0) {
+        this.cachedLocalMediaPort = res.port;
+        return res.port;
+      }
+    } catch {}
+    return 0;
   }
 
   async requestCameraPermission(): Promise<boolean> {

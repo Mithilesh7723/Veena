@@ -42,44 +42,60 @@ interface OgVinylCrate {
 
 const OG_INDIAN_VINYL_CRATES: OgVinylCrate[] = [
   {
-    id: 'og-barber-shop-90s',
-    title: 'Ustad Barber Shop 90s',
-    curator: 'Kumar Sanu · Udit Narayan · Alka Yagnik',
-    sideA: '90s Cut & Shave Classics',
-    src: 'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?w=1000&h=1000&fit=crop&q=90',
-    queries: ['Kumar Sanu 90s hits', 'Udit Narayan Alka Yagnik 90s hits'],
+    id: 'og-70s-golden-era',
+    title: '70s Golden Era',
+    curator: 'Kishore Kumar · Lata Mangeshkar · Mukesh',
+    sideA: 'Analog 70s Evergreen',
+    src: 'https://images.unsplash.com/photo-1461784121038-f088ca1e7714?w=1000&h=1000&fit=crop&q=90',
+    queries: ['70s Bollywood evergreen hits', 'Kishore Kumar Lata Mangeshkar 70s hits'],
   },
   {
-    id: 'og-night-bus-driver',
-    title: 'Night Bus Driver FM',
-    curator: 'Kishore · Rafi · 90s Sadabahar',
-    sideA: 'Highway Night Shift',
-    src: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=1000&h=1000&fit=crop&q=90',
-    queries: ['Kishore Kumar Rafi sadabahar hits', '90s Bollywood sadabahar night drive'],
-  },
-  {
-    id: 'og-chai-tapri-80s',
-    title: 'Chai Tapri 80s',
+    id: 'og-80s-chai-tapri',
+    title: '80s Chai Tapri',
     curator: 'RD Burman · Bappi Lahiri · Asha Bhosle',
     sideA: 'Cutting Chai Retro',
     src: 'https://images.unsplash.com/photo-1561336313-0bd5e0b27ec8?w=1000&h=1000&fit=crop&q=90',
     queries: ['RD Burman 80s hits', 'Bappi Lahiri Asha Bhosle 80s retro'],
   },
   {
-    id: 'og-golden-70s-vinyl',
-    title: 'Golden 70s Vinyl',
-    curator: 'Lata Mangeshkar · Mukesh · Kishore',
-    sideA: 'Analog 70s Master',
-    src: 'https://images.unsplash.com/photo-1461784121038-f088ca1e7714?w=1000&h=1000&fit=crop&q=90',
-    queries: ['70s Bollywood evergreen hits', 'Lata Mangeshkar Mukesh Kishore Kumar 70s'],
+    id: 'og-90s-barber-shop',
+    title: '90s Barber Shop',
+    curator: 'Kumar Sanu · Udit Narayan · Alka Yagnik',
+    sideA: '90s Cut & Shave Classics',
+    src: 'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?w=1000&h=1000&fit=crop&q=90',
+    queries: ['Kumar Sanu 90s hits', 'Udit Narayan Alka Yagnik 90s hits'],
   },
   {
-    id: 'og-highway-dhaba-dhol',
-    title: 'Highway Dhaba Dhol',
-    curator: 'Gurdas Maan · Daler Mehndi · 2000s Desi',
-    sideA: 'Full Volume Bhangra',
+    id: 'og-2000s-bollywood-gold',
+    title: '2000s Bollywood Gold',
+    curator: 'Sonu Nigam · Shreya Ghoshal · KK · Atif',
+    sideA: '2000s Stereo Classics',
+    src: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1000&h=1000&fit=crop&q=90',
+    queries: ['2000s Bollywood romantic hits KK Sonu Nigam', 'Atif Aslam Shreya Ghoshal 2000s hits'],
+  },
+  {
+    id: 'og-night-bus-highway',
+    title: 'Night Bus & Highway',
+    curator: 'Kishore · Rafi · 90s Sadabahar',
+    sideA: 'Midnight Highway Shift',
+    src: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=1000&h=1000&fit=crop&q=90',
+    queries: ['Kishore Kumar Rafi sadabahar hits', '90s Bollywood sadabahar night drive'],
+  },
+  {
+    id: 'og-truckers-punjabi-dhaba',
+    title: "Trucker's Punjabi Dhaba",
+    curator: 'Gurdas Maan · Daler Mehndi · Desi Bhangra',
+    sideA: 'GT Road Full Volume',
     src: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1000&h=1000&fit=crop&q=90',
-    queries: ['Daler Mehndi Gurdas Maan Punjabi hits', '2000s Bollywood Punjabi party'],
+    queries: ['Daler Mehndi Gurdas Maan Punjabi hits', '2000s Punjabi bhangra dhaba hits'],
+  },
+  {
+    id: 'og-late-night-ghazal-sufi',
+    title: 'Late Night Ghazal & Sufi',
+    curator: 'Jagjit Singh · Nusrat Fateh Ali Khan · Rahat',
+    sideA: 'Midnight Mehfil',
+    src: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1000&h=1000&fit=crop&q=90',
+    queries: ['Jagjit Singh best ghazals', 'Nusrat Fateh Ali Khan Rahat Sufi hits'],
   },
 ];
 
@@ -509,7 +525,7 @@ export default function HomeExplore({
   const currentHero = heroItems[activeHeroIdx % heroItems.length] || heroItems[0];
 
   const vinylPresents = React.useMemo(() => {
-    const ogCrates = OG_INDIAN_VINYL_CRATES.map((og, idx) => {
+    return OG_INDIAN_VINYL_CRATES.map((og, idx) => {
       const preset = VINYL_PRESENTS[idx % VINYL_PRESENTS.length];
       return {
         ...preset,
@@ -526,38 +542,7 @@ export default function HomeExplore({
         ],
       };
     });
-
-    const allPools = [
-      ...(personalizedFeed?.forYouCollections || []),
-      ...(launchData?.albums || []),
-      ...(launchData?.playlists || []),
-      ...(launchData?.charts || []),
-    ].filter((c, idx, arr) => c && c.id && c.artworkUrl && arr.findIndex(x => x.id === c.id) === idx);
-    const livePools = [
-      ...allPools.filter((c) => !isWatermarkedEditorialArt(c.artworkUrl)),
-      ...allPools.filter((c) => isWatermarkedEditorialArt(c.artworkUrl)),
-    ];
-
-    const liveCrates = livePools.slice(0, 3).map((col, idx) => {
-      const preset = VINYL_PRESENTS[idx % VINYL_PRESENTS.length];
-      return {
-        ...preset,
-        id: `live-vinyl-${col.id}`,
-        title: col.title,
-        src: col.artworkUrl || preset.src,
-        tracks: [] as Track[],
-        collection: col,
-        ogQueries: undefined as string[] | undefined,
-        credits: [
-          { label: 'Curator', value: col.subtitle || 'Veena Editorial' },
-          { label: 'Tracks', value: col.songCount ? `${col.songCount} Songs` : 'Live Mix' },
-          { label: 'Side A', value: 'Fresh Cuts • Top Rotation • Studio Master' },
-        ],
-      };
-    });
-
-    return [...ogCrates, ...liveCrates];
-  }, [launchData, personalizedFeed]);
+  }, []);
 
   const fetchCollectionTracks = React.useCallback(async (col: SaavnCollectionItem): Promise<Track[]> => {
     const cacheKey = `${col.type}:${col.id}`;
@@ -830,10 +815,10 @@ export default function HomeExplore({
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <span className="text-[10px] font-bold text-[#FA2D48] tracking-widest uppercase">
-              Curated Vinyl Playlists
+              Curated · Sadabahar
             </span>
             <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white">
-              Vinyl Playlists
+              OG Indian Mixtapes
             </h3>
           </div>
           <button

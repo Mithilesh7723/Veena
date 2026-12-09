@@ -66,11 +66,13 @@ export default function StandByDock({
   const [alwaysOn, setAlwaysOn] = useState(() => {
     try { return localStorage.getItem('veena_standby_always_on') === 'true'; } catch { return false; }
   });
-  const [brightness, setBrightness] = useState<number>(() => {
+  const [brightness, setBrightness] = useState<number | null>(() => {
     try {
-      const saved = Number(localStorage.getItem('veena_standby_brightness') || '100');
-      return Number.isFinite(saved) ? Math.max(20, Math.min(100, Math.round(saved))) : 100;
-    } catch { return 100; }
+      const raw = localStorage.getItem('veena_standby_brightness');
+      if (!raw || raw === 'auto') return null;
+      const saved = Number(raw);
+      return Number.isFinite(saved) ? Math.max(20, Math.min(100, Math.round(saved))) : null;
+    } catch { return null; }
   });
   const [showBrightnessBar, setShowBrightnessBar] = useState(false);
   const [use24Hour, setUse24Hour] = useState(() => {
@@ -107,7 +109,7 @@ export default function StandByDock({
   }, [alwaysOn]);
 
   useEffect(() => {
-    mediaNotificationService.setScreenBrightness(brightness >= 99 ? -1 : brightness / 100);
+    mediaNotificationService.setScreenBrightness(brightness === null ? -1 : brightness / 100);
   }, [brightness]);
 
   const toggleAlwaysOn = () => {
@@ -119,7 +121,12 @@ export default function StandByDock({
     });
   };
 
-  const updateBrightness = (val: number) => {
+  const updateBrightness = (val: number | null) => {
+    if (val === null) {
+      setBrightness(null);
+      try { localStorage.setItem('veena_standby_brightness', 'auto'); } catch {}
+      return;
+    }
     const clamped = Math.max(20, Math.min(100, Math.round(val)));
     setBrightness(clamped);
     try { localStorage.setItem('veena_standby_brightness', String(clamped)); } catch {}
@@ -325,13 +332,13 @@ export default function StandByDock({
             }}
             className={cn(
               'flex items-center px-1.5 py-1.5 text-[11px] font-mono tracking-wide transition-colors active:scale-95',
-              showBrightnessBar || brightness < 100 ? 'text-[#E6C76A]' : 'text-white/55 hover:text-white'
+              showBrightnessBar || brightness !== null ? 'text-[#E6C76A]' : 'text-white/55 hover:text-white'
             )}
             aria-label="Adjust Brightness"
             title="Screen Brightness"
           >
             <Sun size={13} className="mr-1.5" />
-            <span className="tabular-nums">{brightness}%</span>
+            <span className="tabular-nums">{brightness === null ? 'Auto' : `${brightness}%`}</span>
           </button>
 
           {/* 12h / 24h Toggle */}
@@ -370,12 +377,29 @@ export default function StandByDock({
             </button>
           )}
 
-          {/* Sleek Hairline Brightness Scrubber */}
+          {/* Sleek Luxury Frosted Brightness Scrubber */}
           {showBrightnessBar && (
-            <div className="absolute right-0 top-10 z-30 w-52 rounded-xl bg-[#0B0B0D]/95 border border-white/[0.12] px-3.5 py-3 shadow-[0_18px_48px_rgba(0,0,0,0.9)] veena-fade-in">
-              <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-[0.16em] text-white/50 mb-2.5">
+            <div className="absolute right-0 top-10 z-30 w-56 rounded-2xl bg-[#0D0D10]/90 backdrop-blur-xl border border-white/[0.10] px-4 py-3.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)] veena-fade-in">
+              <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-[0.16em] text-white/50 mb-3">
                 <span>Brightness</span>
-                <span className="text-[#E6C76A] tabular-nums">{brightness}%</span>
+                <div className="flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticSelection();
+                      updateBrightness(null);
+                    }}
+                    className={cn(
+                      'text-[10px] font-mono uppercase tracking-[0.14em] transition-colors',
+                      brightness === null ? 'text-[#E6C76A]' : 'text-white/40 hover:text-white/80 mr-2.5'
+                    )}
+                  >
+                    Auto
+                  </button>
+                  {brightness !== null && (
+                    <span className="text-[#E6C76A] tabular-nums">{brightness}%</span>
+                  )}
+                </div>
               </div>
               <div
                 onPointerDown={(e) => {
@@ -393,18 +417,26 @@ export default function StandByDock({
                 aria-label="StandBy Brightness"
                 aria-valuemin={20}
                 aria-valuemax={100}
-                aria-valuenow={brightness}
-                className="relative h-5 flex items-center cursor-pointer touch-none"
+                aria-valuenow={brightness ?? 100}
+                className="relative h-6 flex items-center cursor-pointer touch-none"
               >
-                <div className="relative w-full h-[2px] bg-white/15 overflow-hidden">
+                <div className="relative w-full h-[3px] rounded-full bg-white/15 overflow-hidden">
                   <div
-                    className="h-full bg-[#E6C76A]"
-                    style={{ width: `${Math.max(0, Math.min(100, ((brightness - 20) / 80) * 100))}%` }}
+                    className={cn(
+                      'h-full rounded-full transition-all duration-150',
+                      brightness === null ? 'bg-white/30' : 'bg-gradient-to-r from-[#E6C76A]/75 to-[#E6C76A]'
+                    )}
+                    style={{ width: `${Math.max(0, Math.min(100, (((brightness ?? 100) - 20) / 80) * 100))}%` }}
                   />
                 </div>
                 <div
-                  className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-white shadow-[0_0_8px_rgba(255,255,255,0.6)] pointer-events-none"
-                  style={{ left: `${Math.max(0, Math.min(100, ((brightness - 20) / 80) * 100))}%` }}
+                  className={cn(
+                    'absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full pointer-events-none transition-all duration-150',
+                    brightness === null
+                      ? 'bg-white/75 ring-2 ring-white/20'
+                      : 'bg-white ring-2 ring-[#E6C76A]/45 shadow-[0_0_12px_rgba(230,199,106,0.65)]'
+                  )}
+                  style={{ left: `${Math.max(0, Math.min(100, (((brightness ?? 100) - 20) / 80) * 100))}%` }}
                 />
               </div>
             </div>
@@ -417,7 +449,7 @@ export default function StandByDock({
         className="w-full h-full flex flex-col landscape:flex-row items-center justify-center transition-all duration-300 ease-out"
         style={{
           transform: `translate3d(${shift.x}px, ${shift.y}px, 0)`,
-          opacity: 0.3 + (brightness / 100) * 0.7,
+          opacity: brightness === null ? 1 : 0.45 + (brightness / 100) * 0.55,
         }}
       >
         {/* ========================================================= */}
