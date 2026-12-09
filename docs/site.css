@@ -340,20 +340,10 @@ img {
 .vivo-screen {
   position: relative;
   border-radius: 32px;
-  padding: 3px;
-  background: #030304;
+  padding: 0;
+  background: #000000;
   overflow: hidden;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-}
-
-.vivo-screen::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 30px;
-  background: linear-gradient(125deg, rgba(255, 255, 255, 0.045) 0%, transparent 32%, transparent 100%);
-  pointer-events: none;
-  z-index: 3;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
 }
 
 .vivo-screen img {
@@ -362,7 +352,7 @@ img {
   height: auto;
   aspect-ratio: 9 / 20;
   object-fit: cover;
-  border-radius: 29px;
+  border-radius: 31px;
 }
 
 .vivo-statusbar {
@@ -617,7 +607,7 @@ img {
   aspect-ratio: auto;
   object-fit: cover;
   object-position: top center;
-  border-radius: 0 0 28px 28px;
+  border-radius: 0 0 31px 31px;
 }
 
 .vivo-x300-land {
@@ -647,13 +637,13 @@ img {
 
 .vivo-screen-land {
   border-radius: 28px;
-  padding: 3px 3px 3px 22px;
+  padding: 0 0 0 22px;
   background: #000000;
 }
 
 .vivo-screen-land img {
   aspect-ratio: 1230 / 570;
-  border-radius: 0 25px 25px 0;
+  border-radius: 0 27px 27px 0;
 }
 
 .vivo-cam-land {
