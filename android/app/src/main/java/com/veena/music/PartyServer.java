@@ -1654,6 +1654,14 @@ public class PartyServer {
                         urlToTry = new URL(u, loc).toString();
                         continue;
                     }
+                    if (code == 403 || code >= 500) {
+                        String altUrl = swapNextMnHost(urlToTry, triedHosts);
+                        if (altUrl != null && attempt < mnTries - 1) {
+                            conn.disconnect();
+                            current = altUrl;
+                            break;
+                        }
+                    }
                     return conn;
                 }
                 throw new IOException("Too many redirects");
@@ -1834,11 +1842,26 @@ public class PartyServer {
                 return;
             }
 
-            // Direct audio proxy pipe: retry alternate client if upstream returns 403/404 before writing headers
+            // Bounded-chunk audio proxy pipe: YouTube adaptive DASH returns 403 on unbounded Range/GET,
+            // so fetch 512KB bounded chunks and stream seamlessly to the audio element.
+            long reqStart = 0;
+            long reqEnd = -1;
+            if (rangeHeader != null) {
+                java.util.regex.Matcher rm = java.util.regex.Pattern.compile("bytes=(\\d+)-(\\d*)").matcher(rangeHeader);
+                if (rm.find()) {
+                    try {
+                        reqStart = Long.parseLong(rm.group(1));
+                        if (!rm.group(2).isEmpty()) reqEnd = Long.parseLong(rm.group(2));
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+            final long CHUNK_SIZE = 524288L;
+            long firstEnd = (reqEnd >= reqStart) ? Math.min(reqEnd, reqStart + CHUNK_SIZE - 1) : (reqStart + CHUNK_SIZE - 1);
+
             HttpURLConnection streamConn = null;
             boolean headersSent = false;
             try {
-                streamConn = openInnerTubeStreamConn(resolvedUrl, ua, rangeHeader);
+                streamConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + reqStart + "-" + firstEnd);
                 int st = streamConn.getResponseCode();
                 if (st >= 400) {
                     lastErrorStatus = st;
@@ -1848,27 +1871,80 @@ public class PartyServer {
                 }
                 String ctype = streamConn.getContentType();
                 if (ctype == null || ctype.isEmpty()) ctype = resolvedMime;
-                String clen = streamConn.getHeaderField("Content-Length");
                 String crange = streamConn.getHeaderField("Content-Range");
-                String reason = st == 206 ? "Partial Content" : "OK";
+                long totalSize = -1;
+                if (crange != null) {
+                    int slash = crange.lastIndexOf('/');
+                    if (slash != -1) {
+                        String totStr = crange.substring(slash + 1).trim();
+                        if (!"*".equals(totStr)) {
+                            try { totalSize = Long.parseLong(totStr); } catch (NumberFormatException ignored) {}
+                        }
+                    }
+                }
+                if (totalSize <= 0) {
+                    String clen = streamConn.getHeaderField("Content-Length");
+                    if (clen != null) {
+                        try { totalSize = reqStart + Long.parseLong(clen.trim()); } catch (NumberFormatException ignored) {}
+                    }
+                }
+                long finalEnd = (totalSize > 0)
+                    ? ((reqEnd >= reqStart) ? Math.min(reqEnd, totalSize - 1) : (totalSize - 1))
+                    : -1;
+                int outStatus = (rangeHeader != null && totalSize > 0) ? 206 : 200;
+                String reason = outStatus == 206 ? "Partial Content" : "OK";
                 StringBuilder hdr = new StringBuilder();
-                hdr.append("HTTP/1.1 ").append(st).append(" ").append(reason).append("\r\n")
+                hdr.append("HTTP/1.1 ").append(outStatus).append(" ").append(reason).append("\r\n")
                    .append("Content-Type: ").append(ctype).append("\r\n")
                    .append("Accept-Ranges: bytes\r\n")
                    .append("Access-Control-Allow-Origin: *\r\n");
-                if (clen != null) hdr.append("Content-Length: ").append(clen).append("\r\n");
-                if (crange != null) hdr.append("Content-Range: ").append(crange).append("\r\n");
+                if (totalSize > 0) {
+                    long respLen = (finalEnd >= reqStart) ? (finalEnd - reqStart + 1) : totalSize;
+                    hdr.append("Content-Length: ").append(respLen).append("\r\n");
+                    if (outStatus == 206) {
+                        hdr.append("Content-Range: bytes ").append(reqStart).append("-").append(finalEnd).append("/").append(totalSize).append("\r\n");
+                    }
+                }
                 hdr.append("Connection: close\r\n\r\n");
                 out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
                 headersSent = true;
+
+                long cursor = reqStart;
+                byte[] buf = new byte[32768];
                 try (InputStream sis = streamConn.getInputStream()) {
                     if (sis != null) {
-                        byte[] buf = new byte[32768];
                         int r;
                         while ((r = sis.read(buf)) != -1) {
                             out.write(buf, 0, r);
+                            cursor += r;
                         }
                     }
+                }
+                streamConn.disconnect();
+                streamConn = null;
+
+                while (totalSize > 0 && cursor <= finalEnd) {
+                    long nextEnd = Math.min(finalEnd, cursor + CHUNK_SIZE - 1);
+                    HttpURLConnection nextConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + cursor + "-" + nextEnd);
+                    int nst = nextConn.getResponseCode();
+                    if (nst >= 400) {
+                        nextConn.disconnect();
+                        break;
+                    }
+                    long chunkRead = 0;
+                    try (InputStream nsis = nextConn.getInputStream()) {
+                        if (nsis != null) {
+                            int r;
+                            while ((r = nsis.read(buf)) != -1) {
+                                out.write(buf, 0, r);
+                                cursor += r;
+                                chunkRead += r;
+                            }
+                        }
+                    } finally {
+                        nextConn.disconnect();
+                    }
+                    if (chunkRead <= 0) break;
                 }
                 out.flush();
                 return;
