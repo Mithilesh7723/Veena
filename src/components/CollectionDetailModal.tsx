@@ -7,6 +7,7 @@ import {
   saavnGetAlbumDetails,
   saavnGetPlaylistDetails,
   saavnGetArtistDetails,
+  expandSparseCollectionDetails,
   type SaavnCollectionItem,
   type SaavnCollectionDetails,
   type SearchResult,
@@ -60,10 +61,12 @@ export default function CollectionDetailModal({
       let res: SaavnCollectionDetails | null = null;
       if (activeCollection.type === 'album') {
         res = await saavnGetAlbumDetails(activeCollection.id, quality);
+        res = await expandSparseCollectionDetails(res, activeCollection, quality);
       } else if (activeCollection.type === 'artist') {
         res = await saavnGetArtistDetails(activeCollection.id, quality);
       } else {
         res = await saavnGetPlaylistDetails(activeCollection.id, quality);
+        res = await expandSparseCollectionDetails(res, activeCollection, quality);
       }
       if (!cancelled) {
         setDetails(res);

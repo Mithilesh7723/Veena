@@ -567,14 +567,17 @@ export async function saavnSearchAlbums(query: string, limit = 15, signal?: Abor
   try {
     const data = await callSaavnRaw({ __call: 'search.getAlbumResults', q: cleanQ, p: '1', n: String(limit) }, { timeoutMs: 3200, signal });
     const list = Array.isArray(data?.results) ? data.results : [];
-    const out = list.map((a: any) => ({
+    const out: SaavnCollectionItem[] = list.map((a: any) => ({
       id: String(a.id),
       type: 'album' as const,
       title: decodeHtml(a.title || a.name),
       subtitle: decodeHtml(a.more_info?.music || a.subtitle || a.year || 'Album'),
       artworkUrl: upgradeSaavnImage(a.image),
       language: a.language,
+      songCount: Number(a.more_info?.song_count || 0) || undefined,
     }));
+    // Prioritize multi-track albums over 1-song singles while keeping artist results intact
+    out.sort((a, b) => ((b.songCount || 0) >= 2 ? 1 : 0) - ((a.songCount || 0) >= 2 ? 1 : 0));
     if (out.length > 0) setBoundedCache(COLL_SEARCH_CACHE, cacheKey, out, SEARCH_CACHE_TTL_MS);
     return out;
   } catch {

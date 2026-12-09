@@ -15,6 +15,7 @@ import {
   saavnGetLaunchData,
   saavnGetAlbumDetails,
   saavnGetPlaylistDetails,
+  expandSparseCollectionDetails,
   buildTrack,
   type SaavnCollectionItem,
   type SaavnLaunchData,
@@ -549,9 +550,10 @@ export default function HomeExplore({
     const cached = collectionTracksRef.current.get(cacheKey);
     if (cached && cached.length > 0) return cached;
 
-    const details = col.type === 'album'
+    let details = col.type === 'album'
       ? await saavnGetAlbumDetails(col.id, 'lossless')
       : await saavnGetPlaylistDetails(col.id, 'lossless');
+    details = await expandSparseCollectionDetails(details, col, 'lossless');
     const rawTracks = details?.tracks || [];
     const mapped = await Promise.all(rawTracks.slice(0, 40).map(r => buildTrack(r, 'lossless')));
     if (mapped.length > 0) {

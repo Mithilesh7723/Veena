@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Plus, Play, Download, Trash2, FolderPlus, Music, CheckCircle2,
-  HardDrive, Heart, ArrowLeft, Search, X, Shuffle, Smartphone, ChevronRight,
+  HardDrive, Heart, ArrowLeft, Search, X, Shuffle, Smartphone, ChevronRight, Pencil, Link2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Playlist, Track } from '@/types/music';
 import {
-  getAllPlaylists, getAllOfflineTracks, savePlaylist, deletePlaylist,
+  getAllPlaylists, getAllOfflineTracks, savePlaylist, deletePlaylist, renamePlaylist,
   deleteOfflineTrack, downloadPlaylist, getLikedPlaylist, LIKED_PLAYLIST_ID,
   removeTrackFromPlaylist, addTrackToPlaylist,
 } from '@/services/offlineStorage';
@@ -17,6 +17,7 @@ import { registerBackHandler } from '@/services/backHandler';
 import { CachedImage } from './ui/CachedImage';
 import MarqueeText from './ui/MarqueeText';
 import LocalMusicView from './LocalMusicView';
+import ImportPlaylistModal from './ImportPlaylistModal';
 import { localMusicService } from '@/services/localMusicService';
 
 interface PlaylistViewProps {
@@ -35,8 +36,11 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
   const [localStats, setLocalStats] = useState(() => localMusicService.getCachedStats());
 
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const [renameTarget, setRenameTarget] = useState<Playlist | null>(null);
+  const [renameTitle, setRenameTitle] = useState('');
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
 
   // Add songs track picker modal state
@@ -60,8 +64,12 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
     const off = await getAllOfflineTracks();
     setLocalStats(localMusicService.getCachedStats());
 
-    // Filter out liked playlist from general user playlists list
-    setPlaylists(pls.filter((p) => p.id !== LIKED_PLAYLIST_ID));
+    // Filter out liked playlist from general user playlists list and sort most recently updated first
+    setPlaylists(
+      pls
+        .filter((p) => p.id !== LIKED_PLAYLIST_ID)
+        .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+    );
     setLikedPlaylist(liked);
     setOfflineTracks(off);
 
@@ -74,20 +82,26 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
 
   useEffect(() => {
     loadData();
-    const onTaste = () => { loadData(); };
-    window.addEventListener('veena_taste_updated', onTaste);
+    const onRefresh = () => { loadData(); };
+    window.addEventListener('veena_taste_updated', onRefresh);
+    window.addEventListener('veena_playlists_updated', onRefresh);
     return () => {
-      window.removeEventListener('veena_taste_updated', onTaste);
+      window.removeEventListener('veena_taste_updated', onRefresh);
+      window.removeEventListener('veena_playlists_updated', onRefresh);
       if (deleteTimeoutRef.current) clearTimeout(deleteTimeoutRef.current);
       if (deletePlTimeoutRef.current) clearTimeout(deletePlTimeoutRef.current);
       if (removeTrackTimeoutRef.current) clearTimeout(removeTrackTimeoutRef.current);
     };
   }, [loadData]);
 
-  // Handle back gesture for track picker modal & create modal at high priority, playlist detail & local music at tab priority
+  // Handle back gesture for track picker modal & create/rename modal at high priority, playlist detail & local music at tab priority
   useEffect(() => {
-    if (!showTrackPicker && !showCreateModal) return;
+    if (!showTrackPicker && !showCreateModal && !renameTarget) return;
     return registerBackHandler(() => {
+      if (renameTarget) {
+        setRenameTarget(null);
+        return true;
+      }
       if (showTrackPicker) {
         setShowTrackPicker(false);
         return true;
@@ -98,7 +112,68 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
       }
       return false;
     }, 250);
-  }, [showTrackPicker, showCreateModal]);
+  }, [showTrackPicker, showCreateModal, renameTarget]);
+
+  const openRenameModal = (pl: Playlist, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (pl.id === LIKED_PLAYLIST_ID) return;
+    hapticSelection();
+    setRenameTarget(pl);
+    setRenameTitle(pl.title);
+  };
+
+  const handleRenameSubmit = async () => {
+    if (!renameTarget || !renameTitle.trim()) return;
+    hapticSuccess();
+    await renamePlaylist(renameTarget.id, renameTitle.trim());
+    setRenameTarget(null);
+    await loadData();
+  };
+
+  const renderRenameModal = () =>
+    renameTarget ? (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Rename Playlist"
+        className="fixed inset-0 z-[260] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm veena-fade-in"
+      >
+        <div className="absolute inset-0" onClick={() => setRenameTarget(null)} />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleRenameSubmit();
+          }}
+          className="relative z-10 veena-liquid-sheet veena-sheet-in rounded-3xl w-full max-w-sm p-5 space-y-4"
+        >
+          <h2 className="text-white font-bold text-sm">Rename Playlist</h2>
+          <input
+            type="text"
+            placeholder="Playlist Name"
+            value={renameTitle}
+            onChange={(e) => setRenameTitle(e.target.value)}
+            className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
+            autoFocus
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setRenameTarget(null)}
+              className="flex-1 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-xs text-white/70 hover:text-white font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!renameTitle.trim()}
+              className="flex-1 py-2.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-40 text-white font-semibold text-xs shadow-md"
+            >
+              Save
+            </button>
+          </div>
+        </form>
+      </div>
+    ) : null;
 
   useEffect(() => {
     return registerBackHandler(() => {
@@ -337,6 +412,17 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
               >
                 <Download size={14} />
               </button>
+
+              {!isLiked && (
+                <button
+                  onClick={(e) => openRenameModal(selectedPlaylist, e)}
+                  className="p-2 -m-0.5 rounded-full bg-white/10 hover:bg-white/15 text-white/70 hover:text-white transition-colors"
+                  aria-label="Rename playlist"
+                  title="Rename playlist"
+                >
+                  <Pencil size={13} />
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -517,6 +603,7 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
             </div>
           </div>
         )}
+        {renderRenameModal()}
       </div>
     );
   }
@@ -532,16 +619,29 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
             <p className="text-white/40 text-xs short-land:hidden">Playlists & downloads</p>
           </div>
 
-          <button
-            onClick={() => {
-              hapticSelection();
-              setShowCreateModal(true);
-            }}
-            className="short-land:hidden min-h-[36px] px-3.5 py-1.5 rounded-full flex items-center gap-1.5 text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm"
-          >
-            <Plus size={14} />
-            <span>New Playlist</span>
-          </button>
+          <div className="short-land:hidden flex items-center">
+            <button
+              onClick={() => {
+                hapticSelection();
+                setShowImportModal(true);
+              }}
+              className="mr-2 min-h-[36px] px-3 py-1.5 rounded-full flex items-center text-xs font-semibold text-white/85 bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.14] transition-all active:scale-95"
+              title="Import from Spotify or YouTube Music"
+            >
+              <Link2 size={13} className="mr-1.5" />
+              <span>Import</span>
+            </button>
+            <button
+              onClick={() => {
+                hapticSelection();
+                setShowCreateModal(true);
+              }}
+              className="min-h-[36px] px-3.5 py-1.5 rounded-full flex items-center text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm"
+            >
+              <Plus size={14} className="mr-1.5" />
+              <span>New Playlist</span>
+            </button>
+          </div>
         </div>
 
         {/* Tabs (Segmented Control) */}
@@ -577,16 +677,28 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
           </button>
         </div>
 
-        <button
-          onClick={() => {
-            hapticSelection();
-            setShowCreateModal(true);
-          }}
-          className="hidden short-land:flex px-3 py-1.5 rounded-full items-center gap-1 text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm flex-shrink-0"
-        >
-          <Plus size={13} />
-          <span>New</span>
-        </button>
+        <div className="hidden short-land:flex items-center flex-shrink-0">
+          <button
+            onClick={() => {
+              hapticSelection();
+              setShowImportModal(true);
+            }}
+            className="mr-1.5 px-2.5 py-1.5 rounded-full flex items-center text-xs font-semibold text-white/85 bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.14] transition-all active:scale-95"
+          >
+            <Link2 size={12} className="mr-1" />
+            <span>Import</span>
+          </button>
+          <button
+            onClick={() => {
+              hapticSelection();
+              setShowCreateModal(true);
+            }}
+            className="px-3 py-1.5 rounded-full flex items-center text-xs font-semibold text-white bg-[#FA2D48] hover:bg-[#ff3b53] transition-all active:scale-95 shadow-sm flex-shrink-0"
+          >
+            <Plus size={13} className="mr-1" />
+            <span>New</span>
+          </button>
+        </div>
       </div>
 
       {/* Download progress banner */}
@@ -683,6 +795,14 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
                     </p>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
+                    <button
+                      onClick={(e) => openRenameModal(pl, e)}
+                      className="p-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-white/70 hover:text-white transition-all active:scale-95 shadow-sm"
+                      aria-label="Rename playlist"
+                      title="Rename playlist"
+                    >
+                      <Pencil size={13} />
+                    </button>
                     <button
                       onClick={(e) => handleDownloadPlaylist(pl, e)}
                       className="p-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-white/70 hover:text-white transition-all active:scale-95 shadow-sm"
@@ -833,6 +953,12 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
           </form>
         </div>
       )}
+      {renderRenameModal()}
+      <ImportPlaylistModal
+        isOpen={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        onImported={() => { void loadData(); }}
+      />
     </div>
   );
 }

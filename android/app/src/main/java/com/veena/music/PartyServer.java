@@ -511,6 +511,11 @@ public class PartyServer {
             return;
         }
 
+        if (url.startsWith("/api/import-playlist")) {
+            serveImportPlaylist(url, out);
+            return;
+        }
+
         if (url.startsWith("/api/suggest")) {
             String qParam = getQueryParam(url, "q");
             String target = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q="
@@ -2051,6 +2056,262 @@ public class PartyServer {
         }
 
         sendJsonResponse(out, lastErrorStatus, "{\"error\":\"Audio stream unavailable\"}");
+    }
+
+    public static void serveImportPlaylist(String url, OutputStream out) {
+        String targetUrl = getQueryParam(url, "url");
+        if (targetUrl == null || targetUrl.trim().isEmpty()) {
+            sendJsonResponse(out, 400, "{\"ok\":false,\"error\":\"Missing playlist URL\"}");
+            return;
+        }
+        String rawUrl = targetUrl.trim();
+        try {
+            // 1. Spotify Playlist (open.spotify.com/playlist/<id> or spotify:playlist:<id>)
+            java.util.regex.Matcher spM = java.util.regex.Pattern
+                .compile("(?:spotify\\.com/playlist/|spotify:playlist:)([A-Za-z0-9]+)")
+                .matcher(rawUrl);
+            if (spM.find()) {
+                String spId = spM.group(1);
+                HttpURLConnection conn = null;
+                try {
+                    URL u = new URL("https://open.spotify.com/embed/playlist/" + spId);
+                    conn = (HttpURLConnection) u.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(8000);
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+                    int st = conn.getResponseCode();
+                    if (st != 200) {
+                        sendJsonResponse(out, 502, "{\"ok\":false,\"error\":\"Spotify returned status " + st + "\"}");
+                        return;
+                    }
+                    String html = readStreamUtf8(conn.getInputStream(), 2 * 1024 * 1024);
+                    java.util.regex.Matcher nm = java.util.regex.Pattern
+                        .compile("<script\\s+id=\"__NEXT_DATA__\"[^>]*>([\\s\\S]*?)</script>")
+                        .matcher(html);
+                    if (!nm.find()) {
+                        sendJsonResponse(out, 502, "{\"ok\":false,\"error\":\"Unable to parse Spotify playlist (ensure it is public)\"}");
+                        return;
+                    }
+                    JSONObject nextJson = new JSONObject(nm.group(1));
+                    JSONObject entity = nextJson.optJSONObject("props")
+                        .optJSONObject("pageProps")
+                        .optJSONObject("state")
+                        .optJSONObject("data")
+                        .optJSONObject("entity");
+                    if (entity == null) {
+                        sendJsonResponse(out, 404, "{\"ok\":false,\"error\":\"Spotify playlist data unavailable\"}");
+                        return;
+                    }
+                    String plTitle = entity.optString("name", entity.optString("title", "Spotify Playlist"));
+                    String coverUrl = "";
+                    JSONObject coverArt = entity.optJSONObject("coverArt");
+                    if (coverArt != null && coverArt.optJSONArray("sources") != null && coverArt.optJSONArray("sources").length() > 0) {
+                        coverUrl = coverArt.optJSONArray("sources").optJSONObject(0).optString("url", "");
+                    }
+                    JSONArray trackList = entity.optJSONArray("trackList");
+                    JSONArray outTracks = new JSONArray();
+                    if (trackList != null) {
+                        for (int i = 0; i < trackList.length(); i++) {
+                            JSONObject tr = trackList.optJSONObject(i);
+                            if (tr == null) continue;
+                            String tTitle = tr.optString("title", "").trim();
+                            String tArtist = tr.optString("subtitle", "").replace('\u00A0', ' ').trim();
+                            long durMs = tr.optLong("duration", 0L);
+                            if (!tTitle.isEmpty()) {
+                                JSONObject item = new JSONObject();
+                                item.put("title", tTitle);
+                                item.put("artist", tArtist);
+                                item.put("durationSec", durMs > 0 ? Math.round(durMs / 1000.0) : 210);
+                                outTracks.put(item);
+                            }
+                        }
+                    }
+                    JSONObject res = new JSONObject();
+                    res.put("ok", true);
+                    res.put("source", "spotify");
+                    res.put("title", plTitle);
+                    res.put("artworkUrl", coverUrl);
+                    res.put("tracks", outTracks);
+                    sendJsonResponse(out, 200, res.toString());
+                    return;
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+
+            // 2. YouTube / YouTube Music Playlist (list=...)
+            java.util.regex.Matcher ytM = java.util.regex.Pattern
+                .compile("[?&]list=([A-Za-z0-9_-]+)")
+                .matcher(rawUrl);
+            if (ytM.find()) {
+                String listId = ytM.group(1);
+                String browseId = listId.startsWith("VL") ? listId : ("VL" + listId);
+                HttpURLConnection conn = null;
+                try {
+                    URL u = new URL("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false");
+                    conn = (HttpURLConnection) u.openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(9000);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+                    JSONObject client = new JSONObject();
+                    client.put("clientName", "WEB_REMIX");
+                    client.put("clientVersion", "1.20241101.01.00");
+                    client.put("hl", "en");
+                    client.put("gl", "IN");
+                    JSONObject ctx = new JSONObject();
+                    ctx.put("client", client);
+                    JSONObject body = new JSONObject();
+                    body.put("browseId", browseId);
+                    body.put("context", ctx);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                    if (conn.getResponseCode() != 200) {
+                        sendJsonResponse(out, 502, "{\"ok\":false,\"error\":\"YouTube Music returned status " + conn.getResponseCode() + "\"}");
+                        return;
+                    }
+                    String rawJson = readStreamUtf8(conn.getInputStream(), 4 * 1024 * 1024);
+                    JSONObject root = new JSONObject(rawJson);
+                    String[] metaOut = new String[] { "YouTube Playlist", "" };
+                    JSONArray outTracks = new JSONArray();
+                    java.util.Set<String> seenVid = new java.util.HashSet<>();
+                    extractYtMusicPlaylistNodes(root, metaOut, outTracks, seenVid);
+                    if (metaOut[1].isEmpty() && outTracks.length() > 0) {
+                        metaOut[1] = outTracks.optJSONObject(0).optString("artworkUrl", "");
+                    }
+                    JSONObject res = new JSONObject();
+                    res.put("ok", true);
+                    res.put("source", "youtube");
+                    res.put("title", metaOut[0]);
+                    res.put("artworkUrl", metaOut[1]);
+                    res.put("tracks", outTracks);
+                    sendJsonResponse(out, 200, res.toString());
+                    return;
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+
+            sendJsonResponse(out, 400, "{\"ok\":false,\"error\":\"Unsupported URL. Paste a public Spotify, YouTube, or YouTube Music playlist link.\"}");
+        } catch (Exception e) {
+            sendJsonResponse(out, 500, "{\"ok\":false,\"error\":\"Failed to import playlist\"}");
+        }
+    }
+
+    private static String extractRunsText(JSONObject obj) {
+        if (obj == null) return "";
+        JSONArray runs = obj.optJSONArray("runs");
+        if (runs != null) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < runs.length(); i++) {
+                JSONObject r = runs.optJSONObject(i);
+                if (r != null) sb.append(r.optString("text", ""));
+            }
+            return sb.toString().trim();
+        }
+        return obj.optString("simpleText", "").trim();
+    }
+
+    private static int parseClockSec(String text) {
+        if (text == null || text.isEmpty()) return 210;
+        String[] parts = text.trim().split(":");
+        try {
+            if (parts.length == 2) return Integer.parseInt(parts[0]) * 60 + Integer.parseInt(parts[1]);
+            if (parts.length == 3) return Integer.parseInt(parts[0]) * 3600 + Integer.parseInt(parts[1]) * 60 + Integer.parseInt(parts[2]);
+        } catch (Exception ignored) {}
+        return 210;
+    }
+
+    private static void extractYtMusicPlaylistNodes(Object node, String[] metaOut, JSONArray outTracks, java.util.Set<String> seenVid) {
+        if (node == null) return;
+        if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                extractYtMusicPlaylistNodes(arr.opt(i), metaOut, outTracks, seenVid);
+            }
+            return;
+        }
+        if (!(node instanceof JSONObject)) return;
+        JSONObject obj = (JSONObject) node;
+
+        JSONObject hdr = obj.optJSONObject("musicResponsiveHeaderRenderer");
+        if (hdr == null) hdr = obj.optJSONObject("musicDetailHeaderRenderer");
+        if (hdr != null) {
+            String hTitle = extractRunsText(hdr.optJSONObject("title"));
+            if (!hTitle.isEmpty()) metaOut[0] = hTitle;
+            JSONObject th = hdr.optJSONObject("thumbnail");
+            if (th != null) {
+                JSONObject mtr = th.optJSONObject("musicThumbnailRenderer");
+                JSONArray thumbs = mtr != null && mtr.optJSONObject("thumbnail") != null
+                    ? mtr.optJSONObject("thumbnail").optJSONArray("thumbnails") : null;
+                if (thumbs != null && thumbs.length() > 0) {
+                    metaOut[1] = thumbs.optJSONObject(thumbs.length() - 1).optString("url", "");
+                }
+            }
+        }
+
+        JSONObject item = obj.optJSONObject("musicResponsiveListItemRenderer");
+        if (item != null) {
+            String videoId = "";
+            JSONObject pData = item.optJSONObject("playlistItemData");
+            if (pData != null) videoId = pData.optString("videoId", "");
+            if (videoId.isEmpty()) {
+                JSONObject ov = item.optJSONObject("overlay");
+                JSONObject mto = ov != null ? ov.optJSONObject("musicItemThumbnailOverlayRenderer") : null;
+                JSONObject cnt = mto != null ? mto.optJSONObject("content") : null;
+                JSONObject mpb = cnt != null ? cnt.optJSONObject("musicPlayButtonRenderer") : null;
+                JSONObject nav = mpb != null ? mpb.optJSONObject("playNavigationEndpoint") : null;
+                JSONObject we = nav != null ? nav.optJSONObject("watchEndpoint") : null;
+                if (we != null) videoId = we.optString("videoId", "");
+            }
+            if (!videoId.isEmpty() && !seenVid.contains(videoId) && outTracks.length() < 100) {
+                seenVid.add(videoId);
+                JSONArray flex = item.optJSONArray("flexColumns");
+                String title = "";
+                String artist = "";
+                if (flex != null && flex.length() > 0) {
+                    JSONObject c0 = flex.optJSONObject(0);
+                    JSONObject r0 = c0 != null ? c0.optJSONObject("musicResponsiveListItemFlexColumnRenderer") : null;
+                    if (r0 != null) title = extractRunsText(r0.optJSONObject("text"));
+                }
+                if (flex != null && flex.length() > 1) {
+                    JSONObject c1 = flex.optJSONObject(1);
+                    JSONObject r1 = c1 != null ? c1.optJSONObject("musicResponsiveListItemFlexColumnRenderer") : null;
+                    if (r1 != null) {
+                        artist = extractRunsText(r1.optJSONObject("text")).split("\\s*[•\\u2022]\\s*")[0].trim();
+                    }
+                }
+                int durSec = 210;
+                JSONArray fixed = item.optJSONArray("fixedColumns");
+                if (fixed != null && fixed.length() > 0) {
+                    JSONObject f0 = fixed.optJSONObject(0);
+                    JSONObject rf = f0 != null ? f0.optJSONObject("musicResponsiveListItemFixedColumnRenderer") : null;
+                    if (rf != null) durSec = parseClockSec(extractRunsText(rf.optJSONObject("text")));
+                }
+                if (!title.isEmpty()) {
+                    try {
+                        JSONObject tr = new JSONObject();
+                        tr.put("title", title);
+                        tr.put("artist", artist.isEmpty() ? "YouTube Music" : artist);
+                        tr.put("videoId", videoId);
+                        tr.put("durationSec", durSec);
+                        tr.put("artworkUrl", "https://i.ytimg.com/vi/" + videoId + "/sddefault.jpg");
+                        outTracks.put(tr);
+                    } catch (Exception ignored) {}
+                }
+            }
+            return;
+        }
+
+        java.util.Iterator<String> keys = obj.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            extractYtMusicPlaylistNodes(obj.opt(k), metaOut, outTracks, seenVid);
+        }
     }
 
     private static String readStreamUtf8(InputStream is, int maxBytes) throws IOException {

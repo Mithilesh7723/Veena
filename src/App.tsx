@@ -2443,7 +2443,12 @@ export default function App() {
               }
             }}
             onSaveAsPlaylist={async () => {
-              if (engine.queue.length === 0) return false;
+              const queueTracks = [...engine.queue];
+              const active = engine.currentTrack;
+              if (active && !queueTracks.some((t) => t.id === active.id)) {
+                queueTracks.unshift(active);
+              }
+              if (queueTracks.length === 0) return false;
               if (savedQueuePlaylistId) {
                 await deletePlaylist(savedQueuePlaylistId);
                 setSavedQueuePlaylistId(null);
@@ -2452,14 +2457,15 @@ export default function App() {
               } else {
                 const now = new Date();
                 const dateStr = now.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-                const timeStr = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+                const timeStr = now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+                const leadSong = (active?.title || queueTracks[0]?.title || 'Queue').trim();
                 const newPlId = 'pl_queue_' + Date.now();
                 const newPl: Playlist = {
                   id: newPlId,
-                  title: `Queue (${dateStr} ${timeStr})`,
-                  description: `${engine.queue.length} tracks saved from playback queue`,
-                  artworkUrl: engine.queue[0]?.artworkUrl || VEENA_DEFAULT_ARTWORK,
-                  tracks: [...engine.queue],
+                  title: `${leadSong} · ${dateStr}, ${timeStr}`,
+                  description: `${queueTracks.length} tracks · Saved from Queue (${dateStr} ${timeStr})`,
+                  artworkUrl: active?.artworkUrl || queueTracks[0]?.artworkUrl || VEENA_DEFAULT_ARTWORK,
+                  tracks: queueTracks,
                   createdAt: Date.now(),
                   updatedAt: Date.now(),
                 };

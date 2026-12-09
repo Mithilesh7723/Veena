@@ -144,6 +144,14 @@ export class AudioEngine {
     this.restoreState();
   }
 
+  private shouldUseWebAudio(url: string): boolean {
+    if (!this.isCorsFriendlyUrl(url)) return false;
+    // On native Android, route normal & hardware-EQ playback through directAudio so WebView
+    // never runs unnecessary software resampling/compressor DSP; activate WebAudio only for Spatial or Party Sync.
+    if (!Capacitor.isNativePlatform()) return true;
+    return this._partySyncMode || (this._eqEnabled && this._spatialAudio > 0);
+  }
+
   private isCorsFriendlyUrl(url: string): boolean {
     if (!url) return true;
     if (url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('/')) return true;
@@ -394,15 +402,8 @@ export class AudioEngine {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
 
-      if (this._quality === 'lossless' && this._losslessHz > 48000) {
-        try {
-          this.ctx = new AudioCtx({ latencyHint: 'playback', sampleRate: this._losslessHz });
-        } catch {
-          this.ctx = new AudioCtx({ latencyHint: 'playback' });
-        }
-      } else {
-        this.ctx = new AudioCtx({ latencyHint: 'playback' });
-      }
+      // Always use native device hardware sample rate (do not force upsampling in software)
+      this.ctx = new AudioCtx({ latencyHint: 'playback' });
 
       // Connect MediaElementAudioSourceNode on CORS-capable element only
       this.source = this.ctx.createMediaElementSource(this.corsAudio);
@@ -481,13 +482,13 @@ export class AudioEngine {
         console.warn('[VEENA Engine] Spatial audio graph initialization warning:', spatialErr);
       }
 
-      // Soft mastering limiter at -1 dBFS prevents clipping when stacking +12 dB EQ + Bass Boost
+      // Gentle transparent limiter prevents digital clipping without vocal pumping/chatter
       const limiter = this.ctx.createDynamicsCompressor();
-      limiter.threshold.value = -1.0;
-      limiter.knee.value = 3.0;
-      limiter.ratio.value = 12.0;
-      limiter.attack.value = 0.002;
-      limiter.release.value = 0.08;
+      limiter.threshold.value = -2.0;
+      limiter.knee.value = 6.0;
+      limiter.ratio.value = 4.0;
+      limiter.attack.value = 0.005;
+      limiter.release.value = 0.22;
       this.limiter = limiter;
 
       last.connect(limiter);
@@ -1153,7 +1154,7 @@ export class AudioEngine {
     this.clearAudioElement(this.corsAudio);
     this.clearAudioElement(this.directAudio);
 
-    const targetEl = this.isCorsFriendlyUrl(streamUrl) ? this.corsAudio : this.directAudio;
+    const targetEl = this.shouldUseWebAudio(streamUrl) ? this.corsAudio : this.directAudio;
     this.audioEl = targetEl;
     if (this._partySyncMode) {
       this.updatePartyDelayNode(false);
@@ -1185,14 +1186,14 @@ export class AudioEngine {
   private async ensureActiveAudioReady() {
     if (!this.corsAudio || !this.directAudio) return;
 
-    // Recover back to CORS Web Audio element once AudioContext wakes up (restores EQ, BassBoost, Spatial, Analyser)
+    // Recover to CORS Web Audio element only when DSP / PartySync / Web actually needs WebAudio
     if (
       this.audioEl === this.directAudio &&
       !this._retriedDirect &&
       !this._partySyncMode &&
       this.directAudio.src &&
       this.directAudio.src !== window.location.href &&
-      this.isCorsFriendlyUrl(this.directAudio.src)
+      this.shouldUseWebAudio(this.directAudio.src)
     ) {
       this.connectWebAudio();
       await this.resumeCtx();
@@ -1927,7 +1928,7 @@ export class AudioEngine {
             failedTrack.formatBadge = fallback.formatBadge;
             this.onTrackMetaUpdate?.({ ...failedTrack });
 
-            const targetEl = this.isCorsFriendlyUrl(fallback.streamUrl) ? this.corsAudio : this.directAudio;
+            const targetEl = this.shouldUseWebAudio(fallback.streamUrl) ? this.corsAudio : this.directAudio;
             if (targetEl) {
               this._switchingTracks = true;
               try { this.corsAudio?.pause(); } catch (_) {}
@@ -2198,6 +2199,9 @@ export class AudioEngine {
       if (nativeActive) {
         this.syncNativeHardwareEq();
       }
+      if (enabled && this._spatialAudio > 0 && this.audioEl === this.directAudio) {
+        this.ensureActiveAudioReady().catch(() => {});
+      }
     }
     this.persistEqState();
     this.saveState();
@@ -2237,6 +2241,9 @@ export class AudioEngine {
     if (this.spatialSideGain) {
       const effLevel = this._eqEnabled ? this._spatialAudio : 0;
       this.spatialSideGain.gain.value = 0.5 * (1.0 + (effLevel / 10) * 1.6);
+    }
+    if (this._spatialAudio > 0 && this._eqEnabled && this.audioEl === this.directAudio) {
+      this.ensureActiveAudioReady().catch(() => {});
     }
     try {
       localStorage.setItem('veena_spatial_audio', String(this._spatialAudio));
@@ -2452,7 +2459,7 @@ export class AudioEngine {
         this._switchingTracks = false;
       }
 
-      const targetEl = this.isCorsFriendlyUrl(nextUrl) ? this.corsAudio! : this.directAudio!;
+      const targetEl = this.shouldUseWebAudio(nextUrl) ? this.corsAudio! : this.directAudio!;
       this.audioEl = targetEl;
       targetEl.volume = targetEl === this.directAudio || !this.webAudioConnected
         ? (this._muted ? 0 : this._volume)

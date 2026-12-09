@@ -35,6 +35,54 @@ import {
 
 export type { RichSuggestion, SaavnCollectionItem, SaavnCollectionDetails, SaavnLaunchData };
 
+/**
+ * When a Heavy Rotation / Personalized album resolves to a single or <4 tracks,
+ * auto-expand with top tracks and recommendations by the same artist so the collection feels complete.
+ */
+export async function expandSparseCollectionDetails(
+  details: SaavnCollectionDetails | null,
+  col: { title?: string; subtitle?: string },
+  quality: AudioQuality = 'high'
+): Promise<SaavnCollectionDetails | null> {
+  if (!details || details.tracks.length >= 4 || details.tracks.length === 0) {
+    return details;
+  }
+  try {
+    const seed = details.tracks[0];
+    const primaryArtist = (seed.artist || col.subtitle || '')
+      .split(',')[0]
+      .replace(/feat\..*/i, '')
+      .replace(/·.*/, '')
+      .trim();
+    const [reco, artistHits] = await Promise.all([
+      seed.id ? saavnGetRecommendations(seed.id, quality).catch(() => []) : Promise.resolve([]),
+      primaryArtist && !/veena editorial|album|various/i.test(primaryArtist)
+        ? saavnSearchSongs(primaryArtist, quality, 12).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const seen = new Set(details.tracks.map((t) => t.id));
+    const extras: SearchResult[] = [];
+    const pool = [...artistHits, ...reco];
+    for (const r of pool) {
+      if (!r?.id || seen.has(r.id)) continue;
+      if (r.duration && r.duration <= 45) continue;
+      seen.add(r.id);
+      extras.push(r);
+      if (details.tracks.length + extras.length >= 15) break;
+    }
+    if (extras.length === 0) return details;
+    return {
+      ...details,
+      subtitle: details.subtitle
+        ? `${details.subtitle} · +${extras.length} Artist Picks`
+        : `${details.tracks.length + extras.length} Songs · Artist Mix`,
+      tracks: [...details.tracks, ...extras],
+    };
+  } catch {
+    return details;
+  }
+}
+
 /** Upgrade thumbnail & cover artwork URLs to crisp high-resolution variants across sources. */
 export function upgradeArtworkUrl(url?: string): string {
   if (!url) return '';

@@ -180,6 +180,8 @@ public class LocalMediaServer {
                 PartyServer.serveLocalArt(context, url, out);
             } else if (url.startsWith("/innertube-stream")) {
                 PartyServer.serveInnerTubeStream(url, headers, out);
+            } else if (url.startsWith("/import-playlist")) {
+                PartyServer.serveImportPlaylist(url, out);
             } else {
                 byte[] notFound = "Not Found".getBytes(StandardCharsets.UTF_8);
                 String resp = "HTTP/1.1 404 Not Found\r\n" +

@@ -404,8 +404,15 @@ export async function toggleDownloadTrack(
 
 // ---- Playlist CRUD ---------------------------------------------------------
 
+export function emitPlaylistsUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('veena_playlists_updated'));
+  }
+}
+
 export async function savePlaylist(playlist: Playlist): Promise<void> {
   await idbPut(STORES.PLAYLISTS, { ...playlist, updatedAt: Date.now() });
+  emitPlaylistsUpdated();
 }
 
 export async function getPlaylist(id: string): Promise<Playlist | undefined> {
@@ -418,6 +425,18 @@ export async function getAllPlaylists(): Promise<Playlist[]> {
 
 export async function deletePlaylist(id: string): Promise<void> {
   await idbDelete(STORES.PLAYLISTS, id);
+  emitPlaylistsUpdated();
+}
+
+export async function renamePlaylist(id: string, newTitle: string): Promise<Playlist | undefined> {
+  const trimmed = newTitle.trim();
+  if (!trimmed || id === LIKED_PLAYLIST_ID) return undefined;
+  const existing = await getPlaylist(id);
+  if (!existing) return undefined;
+  const updated: Playlist = { ...existing, title: trimmed, updatedAt: Date.now() };
+  await idbPut(STORES.PLAYLISTS, updated);
+  emitPlaylistsUpdated();
+  return updated;
 }
 
 export async function deduplicateQueuePlaylists(): Promise<void> {
