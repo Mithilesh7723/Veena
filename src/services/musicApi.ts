@@ -515,6 +515,10 @@ export async function searchAll(query: string, quality: AudioQuality, signal?: A
       if (uniqueYt.length >= 12) break;
     }
 
+    if (uniqueYt.length > 0) {
+      warmInnerTubeSearchResults(uniqueYt, quality);
+    }
+
     const blended = [...rankedSaavn, ...uniqueYt];
     if (blended.length > 0) return blended;
   }
@@ -1310,6 +1314,35 @@ export async function buildArtistMixTracks(artistId: string, quality: AudioQuali
     }
   }
   return combined.slice(0, 30);
+}
+
+const warmedYtKeys = new Map<string, number>();
+
+export async function warmInnerTubeStream(videoId?: string, quality: AudioQuality = 'high'): Promise<void> {
+  if (!videoId || !Capacitor.isNativePlatform()) return;
+  const key = `${videoId}:${quality}`;
+  const now = Date.now();
+  const prevTs = warmedYtKeys.get(key) || 0;
+  if (now - prevTs < 15 * 60_000) return;
+  warmedYtKeys.set(key, now);
+  if (warmedYtKeys.size > 80) warmedYtKeys.clear();
+  try {
+    const localPort = await mediaNotificationService.getLocalMediaPort();
+    if (localPort > 0) {
+      await fetch(
+        `http://127.0.0.1:${localPort}/innertube-stream?id=${encodeURIComponent(videoId)}&warm=1&quality=${encodeURIComponent(quality)}`,
+        { signal: getTimeoutSignal(6000) }
+      ).catch(() => {});
+    }
+  } catch {}
+}
+
+export function warmInnerTubeSearchResults(results: SearchResult[], quality: AudioQuality = 'high'): void {
+  if (!Capacitor.isNativePlatform() || !results.length) return;
+  const ytTargets = results.filter((r) => r.ytVideoId).slice(0, 2);
+  for (const r of ytTargets) {
+    void warmInnerTubeStream(r.ytVideoId, quality);
+  }
 }
 
 async function resolveBestInnerTubeStream(

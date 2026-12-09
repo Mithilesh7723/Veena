@@ -18,6 +18,7 @@ import {
   resolveFallbackStreamForTrack,
   resolveTrackQualityVariant,
   upgradeArtworkUrl,
+  warmInnerTubeStream,
 } from '@/services/musicApi';
 import { isSaavnPlaceholderImage, VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 import { vLock } from '@/services/vLock';
@@ -117,8 +118,12 @@ export class AudioEngine {
   private _crossfadeInEl: HTMLAudioElement | null = null;
   private _crossfadeTimer: number | null = null;
   private _rampTimer: number | null = null;
+  private _rampRaf: number | null = null;
   private _playPauseFadeId = 0;
   private _activeFadeFrac = 1.0;
+  private static readonly PAUSE_FADE_OUT_MS = 100;
+  private static readonly PLAY_RESUME_FADE_IN_MS = 300;
+  private static readonly TRACK_START_FADE_IN_MS = 220;
   private _resolvingFallbackReqId = 0;
   private _streamLoadWatchdog: number | null = null;
   private _playInFlight = false;
@@ -414,7 +419,7 @@ export class AudioEngine {
       this.source.connect(this._eqEntryNode);
 
       this.gainNode = this.ctx.createGain();
-      this.gainNode.gain.value = this._muted ? 0 : this._volume;
+      this.gainNode.gain.value = (this._muted ? 0 : this._volume) * this._duckFactor * this._sleepFadeFactor * this._activeFadeFrac;
 
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 1024;
@@ -610,6 +615,9 @@ export class AudioEngine {
 
     this._preloadingTrackId = nextTrack.id;
     try {
+      if (nextTrack.ytVideoId) {
+        void warmInnerTubeStream(nextTrack.ytVideoId, this._quality);
+      }
       const variant = await resolveTrackQualityVariant(nextTrack, this._quality);
       const url = variant.offlineBlob || variant.streamUrl || nextTrack.streamUrl || '';
       if (!url) return;
@@ -856,9 +864,13 @@ export class AudioEngine {
       clearTimeout(this._rampTimer);
       this._rampTimer = null;
     }
+    if (this._rampRaf !== null) {
+      cancelAnimationFrame(this._rampRaf);
+      this._rampRaf = null;
+    }
   }
 
-  private setActiveOutputLevel(frac: number, el: HTMLAudioElement | null = this.audioEl) {
+  private setActiveOutputLevel(frac: number, el: HTMLAudioElement | null = this.audioEl, smoothRamp = false) {
     const clampedFrac = Math.max(0, Math.min(1, frac));
     this._activeFadeFrac = clampedFrac;
     const target = this.getEffectiveVolume() * clampedFrac;
@@ -872,7 +884,12 @@ export class AudioEngine {
         if (el === this.corsAudio) this.corsAudio.volume = 1.0;
         const deck = this._deckWebAudioNodes.get(el);
         if (deck && el !== this.corsAudio) deck.gain.gain.value = 1.0;
-        this.setGainImmediate(target);
+        if (smoothRamp && this.ctx && this.ctx.state === 'running') {
+          this.gainNode.gain.cancelScheduledValues(this.ctx.currentTime);
+          this.gainNode.gain.setTargetAtTime(target, this.ctx.currentTime, 0.005);
+        } else {
+          this.setGainImmediate(target);
+        }
       } else {
         el.volume = target;
       }
@@ -888,30 +905,151 @@ export class AudioEngine {
     onDone?: () => void
   ) {
     this.cancelRampTimer();
-    const steps = Math.max(6, Math.round(durationMs / 22));
-    const stepMs = Math.max(15, Math.floor(durationMs / steps));
-    let step = 0;
-    this.setActiveOutputLevel(fromFrac, el);
+    const safeDuration = Math.max(40, durationMs);
+    const isFadeIn = toFrac >= fromFrac;
+    const startTime = performance.now();
+    this.setActiveOutputLevel(fromFrac, el, false);
+
+    const scheduleNext = () => {
+      if (typeof document !== 'undefined' && !document.hidden && typeof requestAnimationFrame === 'function') {
+        this._rampRaf = requestAnimationFrame(tick);
+      } else {
+        this._rampTimer = window.setTimeout(tick, 16);
+      }
+    };
 
     const tick = () => {
+      this._rampTimer = null;
+      this._rampRaf = null;
       if (!shouldContinue()) {
-        this._rampTimer = null;
         return;
       }
-      step++;
-      const t = step / steps;
-      // Smooth S-curve (raised cosine) so fade-in and fade-out have zero abrupt knees or bumps
-      const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
+      const elapsed = performance.now() - startTime;
+      const t = Math.max(0, Math.min(1, elapsed / safeDuration));
+      // Perceptual power curves matched to human loudness:
+      // Fade-in glides 0 -> 1 -> 2 -> 3 evenly; fade-out drops crisply 2 -> 1 -> 0.
+      const eased = isFadeIn
+        ? Math.pow(t, 1.55)
+        : 1 - Math.pow(1 - t, 1.85);
       const frac = fromFrac + (toFrac - fromFrac) * eased;
-      this.setActiveOutputLevel(frac, el);
-      if (step < steps) {
-        this._rampTimer = window.setTimeout(tick, stepMs);
+      const finished = t >= 1 || (!isFadeIn && toFrac === 0 && frac <= 0.01);
+      this.setActiveOutputLevel(finished ? toFrac : frac, el, !finished);
+      if (!finished) {
+        scheduleNext();
       } else {
-        this._rampTimer = null;
         onDone?.();
       }
     };
-    this._rampTimer = window.setTimeout(tick, stepMs);
+    scheduleNext();
+  }
+
+  private waitForNextUiPaint(maxWaitMs = 45): Promise<void> {
+    if (typeof document !== 'undefined' && !document.hidden && typeof requestAnimationFrame === 'function') {
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        const tId = window.setTimeout(finish, maxWaitMs);
+        requestAnimationFrame(() => {
+          clearTimeout(tId);
+          finish();
+        });
+      });
+    }
+    return new Promise((resolve) => setTimeout(resolve, 16));
+  }
+
+  private async waitForAudioOutputFlow(
+    el: HTMLAudioElement,
+    reqId: number,
+    fadeId: number,
+    baseTime: number
+  ): Promise<boolean> {
+    const stillValid = () =>
+      this._loadRequestId === reqId &&
+      this._playPauseFadeId === fadeId &&
+      this.audioEl === el &&
+      !el.paused &&
+      !this._partySyncMode &&
+      this._isPlaying;
+
+    if (!stillValid()) return false;
+
+    // If stream is still buffering before first playable frame, hold volume at 0 until playback starts.
+    if (el.readyState < 2) {
+      await new Promise<void>((resolve) => {
+        let resolved = false;
+        const finish = () => {
+          if (resolved) return;
+          resolved = true;
+          el.removeEventListener('playing', onReady);
+          el.removeEventListener('canplay', onReady);
+          clearInterval(pollId);
+          clearTimeout(maxWaitId);
+          resolve();
+        };
+        const onReady = () => finish();
+        el.addEventListener('playing', onReady);
+        el.addEventListener('canplay', onReady);
+        const pollId = window.setInterval(() => {
+          if (!stillValid() || el.readyState >= 2) finish();
+        }, 25);
+        const maxWaitId = window.setTimeout(finish, 4000);
+      });
+      if (!stillValid()) return false;
+    }
+
+    // Let one frame commit UI updates & detect when Android AudioTrack/decoder actually advances samples
+    // so fade-in starts on real audible output rather than burning during decoder wake-up (0 0 3).
+    const waitStart = performance.now();
+    await this.waitForNextUiPaint(40);
+    while (stillValid()) {
+      const advanced = Math.abs((el.currentTime || 0) - baseTime) >= 0.012;
+      const elapsed = performance.now() - waitStart;
+      if (advanced || elapsed >= 95) {
+        return true;
+      }
+      await this.waitForNextUiPaint(24);
+    }
+    return false;
+  }
+
+  private async startFadeInWhenReady(
+    el: HTMLAudioElement,
+    reqId: number,
+    fadeId: number,
+    startFrac: number,
+    durationMs: number,
+    baseTime: number
+  ) {
+    if (startFrac < 0.05) {
+      const ready = await this.waitForAudioOutputFlow(el, reqId, fadeId, baseTime);
+      if (!ready) return;
+    }
+    if (
+      this._playPauseFadeId !== fadeId ||
+      this._loadRequestId !== reqId ||
+      this.audioEl !== el ||
+      el.paused ||
+      this._partySyncMode ||
+      !this._isPlaying
+    ) {
+      return;
+    }
+    const effectiveMs = startFrac > 0.05
+      ? Math.max(80, Math.round(durationMs * (1 - startFrac)))
+      : durationMs;
+    this.runVolumeRamp(
+      el,
+      startFrac,
+      1,
+      effectiveMs,
+      () => this._playPauseFadeId === fadeId && this._loadRequestId === reqId && this.audioEl === el && !this._partySyncMode && this._isPlaying,
+      () => { this._activeFadeFrac = 1.0; }
+    );
   }
 
   private setGainImmediate(val: number) {
@@ -1300,11 +1438,14 @@ export class AudioEngine {
       }
 
       const activeEl = this.audioEl;
+      const attemptSrc = activeEl.src;
       const wasPaused = activeEl.paused;
-      const shouldFadeIn = !fromLoadTrack && origin === 'local' && !this._partySyncMode && !this._muted && this.getEffectiveVolume() > 0;
+      const baseTime = activeEl.currentTime || 0;
+      const shouldFadeIn = origin === 'local' && !this._partySyncMode && !this._muted && this.getEffectiveVolume() > 0;
       const playFadeId = ++this._playPauseFadeId;
       const reqId = this._loadRequestId;
       const startFrac = wasPaused ? 0 : Math.min(1, Math.max(0, this._activeFadeFrac));
+      const fadeInMs = fromLoadTrack ? AudioEngine.TRACK_START_FADE_IN_MS : AudioEngine.PLAY_RESUME_FADE_IN_MS;
       if (shouldFadeIn) {
         this.cancelRampTimer();
         this.setActiveOutputLevel(startFrac, activeEl);
@@ -1317,21 +1458,15 @@ export class AudioEngine {
         await activeEl.play();
         this.emitPlayState(true, origin);
         if (shouldFadeIn && this._playPauseFadeId === playFadeId && this._loadRequestId === reqId && this.audioEl === activeEl) {
-          this.runVolumeRamp(
-            activeEl,
-            startFrac,
-            1,
-            220,
-            () => this._playPauseFadeId === playFadeId && this._loadRequestId === reqId && this.audioEl === activeEl && !this._partySyncMode && this._isPlaying,
-            () => { this._activeFadeFrac = 1.0; }
-          );
+          void this.startFadeInWhenReady(activeEl, reqId, playFadeId, startFrac, fadeInMs, baseTime);
         }
       } catch (err: any) {
-        if (shouldFadeIn && this._playPauseFadeId === playFadeId) {
+        const sameAttempt = this._loadRequestId === reqId && this.audioEl === activeEl && activeEl.src === attemptSrc;
+        if (shouldFadeIn && this._playPauseFadeId === playFadeId && sameAttempt) {
           this.setActiveOutputLevel(1, activeEl);
         }
         this.markPendingPlayOrigin('local');
-        if (err?.name === 'AbortError') {
+        if (err?.name === 'AbortError' || !sameAttempt) {
           return;
         }
         if (err?.name === 'NotAllowedError') {
@@ -1342,7 +1477,7 @@ export class AudioEngine {
           return;
         }
         console.warn('[VEENA Engine] Play failed:', err);
-        if (err?.name === 'NotSupportedError' && !this.audioEl.error) {
+        if (err?.name === 'NotSupportedError' && !this.audioEl.error && sameAttempt) {
           this.handleStreamError();
         } else {
           this.clearStreamLoadWatchdog();
@@ -1386,11 +1521,14 @@ export class AudioEngine {
     }
 
     const startFrac = Math.max(0.05, Math.min(1, this._activeFadeFrac || 1));
+    const fadeOutMs = startFrac < 0.95
+      ? Math.max(45, Math.round(AudioEngine.PAUSE_FADE_OUT_MS * startFrac))
+      : AudioEngine.PAUSE_FADE_OUT_MS;
     this.runVolumeRamp(
       activeEl,
       startFrac,
       0,
-      200,
+      fadeOutMs,
       () => this._playPauseFadeId === pauseFadeId && this._loadRequestId === reqId && this.audioEl === activeEl && !this._partySyncMode,
       () => {
         if (this._playPauseFadeId !== pauseFadeId || this._loadRequestId !== reqId || this.audioEl !== activeEl) return;
@@ -1922,6 +2060,7 @@ export class AudioEngine {
         .then((fallback) => {
           if (this._resolvingFallbackReqId === reqId) this._resolvingFallbackReqId = 0;
           if (this._loadRequestId !== reqId || this._currentTrack?.id !== failedTrack.id || !this.audioEl) return;
+          if (!this.audioEl.paused && this.audioEl.readyState >= 2) return;
           if (fallback?.streamUrl) {
             failedTrack.streamUrl = fallback.streamUrl;
             if (fallback.source) failedTrack.source = fallback.source;
@@ -1975,6 +2114,7 @@ export class AudioEngine {
         .catch(() => {
           if (this._resolvingFallbackReqId === reqId) this._resolvingFallbackReqId = 0;
           if (this._loadRequestId !== reqId || this._currentTrack?.id !== failedTrack.id) return;
+          if (this.audioEl && !this.audioEl.paused && this.audioEl.readyState >= 2) return;
           this.clearAudioElement(this.corsAudio);
           this.clearAudioElement(this.directAudio);
           this.onBuffering?.(false);
@@ -2000,6 +2140,7 @@ export class AudioEngine {
 
   setVolume(v: number) {
     this.cancelRampTimer();
+    this._activeFadeFrac = 1.0;
     this._volume = Math.max(0, Math.min(1, v));
     this.applyActiveOutputVolume();
     this.saveState();
@@ -2007,6 +2148,7 @@ export class AudioEngine {
 
   toggleMute() {
     this.cancelRampTimer();
+    this._activeFadeFrac = 1.0;
     this._muted = !this._muted;
     this.applyActiveOutputVolume();
     this.saveState();

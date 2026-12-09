@@ -105,6 +105,11 @@ public class MediaNotificationPlugin extends Plugin {
         return inst != null && inst.cachedIsPlaying;
     }
 
+    public static boolean isPlaybackOrLoadingActive() {
+        MediaNotificationPlugin inst = sInstance;
+        return inst != null && (inst.cachedIsPlaying || inst.isLoadingKeepAliveActive());
+    }
+
     public static void dispatchMediaAction(String action) {
         if (sInstance != null) {
             sInstance.sendActionToJs(action);
@@ -173,8 +178,14 @@ public class MediaNotificationPlugin extends Plugin {
     private volatile long cachedPositionMs = 0L;
     private volatile long cachedPositionTs = 0L;
     private volatile boolean cachedIsPlaying = false;
+    private volatile boolean cachedIsLoading = false;
+    private volatile long loadingHoldUntilMs = 0L;
     private volatile int cachedQueueIndex = -1;
     private volatile int cachedQueueSize = 0;
+
+    private boolean isLoadingKeepAliveActive() {
+        return cachedIsLoading || SystemClock.elapsedRealtime() < loadingHoldUntilMs;
+    }
     private volatile Bitmap cachedArtBitmap = null;
     private volatile Bitmap defaultArtBitmap = null;
     private static volatile boolean sEqEnabled = true;
@@ -599,13 +610,14 @@ public class MediaNotificationPlugin extends Plugin {
         }
 
         Notification notification = builder.build();
-        if (!isPlaying) {
+        boolean keepForeground = isPlaying || isLoadingKeepAliveActive();
+        if (!keepForeground) {
             releaseTransientWakeLock();
         }
 
         if (notificationManager != null) {
             MediaPlaybackService.setNotification(notification);
-            if (isPlaying) {
+            if (keepForeground) {
                 try {
                     Intent serviceIntent = new Intent(context, MediaPlaybackService.class);
                     serviceIntent.setAction(MediaPlaybackService.ACTION_START_OR_UPDATE);
@@ -613,8 +625,8 @@ public class MediaNotificationPlugin extends Plugin {
                 } catch (Exception ignored) {}
                 notificationManager.notify(NOTIFICATION_ID, notification);
             } else {
-                // Paused: detach foreground service instead of calling startForegroundService() so the
-                // notification stays swipe-dismissible and is not re-pinned on pause.
+                // Paused & not loading: detach foreground service so the
+                // notification stays swipe-dismissible and releases locks cleanly.
                 MediaPlaybackService.detachOnPause();
                 notificationManager.notify(NOTIFICATION_ID, notification);
             }
@@ -640,6 +652,10 @@ public class MediaNotificationPlugin extends Plugin {
         cachedPositionMs = Math.max(0L, positionMs);
         cachedPositionTs = SystemClock.elapsedRealtime();
         cachedIsPlaying = isPlaying;
+        if (isPlaying) {
+            cachedIsLoading = false;
+            loadingHoldUntilMs = 0L;
+        }
         if (queueSize > 0) {
             cachedQueueSize = queueSize;
             cachedQueueIndex = Math.max(0, queueIndex);
@@ -746,6 +762,10 @@ public class MediaNotificationPlugin extends Plugin {
         cachedPositionMs = Math.max(0L, positionMs);
         cachedPositionTs = SystemClock.elapsedRealtime();
         cachedIsPlaying = isPlaying;
+        if (isPlaying) {
+            cachedIsLoading = false;
+            loadingHoldUntilMs = 0L;
+        }
 
         boolean metaChanged = false;
         if (durationMs > 0L && durationMs != cachedDurationMs) {
@@ -1054,6 +1074,96 @@ public class MediaNotificationPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("port", port);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setLoadingState(PluginCall call) {
+        boolean loading = call.getBoolean("loading", false);
+        String nextTitle = call.getString("title", null);
+        String nextArtist = call.getString("artist", null);
+        if (nextTitle != null && !nextTitle.trim().isEmpty()) {
+            cachedTitle = nextTitle.trim();
+        }
+        if (nextArtist != null && !nextArtist.trim().isEmpty()) {
+            cachedArtist = nextArtist.trim();
+        }
+
+        cachedIsLoading = loading;
+        loadingHoldUntilMs = loading ? (SystemClock.elapsedRealtime() + 20_000L) : 0L;
+
+        Context context = getContext();
+        if (context != null) {
+            if (loading) {
+                sSessionActive = true;
+                ensureLocalMediaServer(context);
+                try {
+                    Notification notif = new NotificationCompat.Builder(context, CHANNEL_ID)
+                            .setSmallIcon(android.R.drawable.ic_media_play)
+                            .setContentTitle(cachedTitle)
+                            .setContentText(cachedArtist)
+                            .setSubText("Loading audio…")
+                            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                            .setPriority(NotificationCompat.PRIORITY_LOW)
+                            .setOnlyAlertOnce(true)
+                            .setOngoing(true)
+                            .setSilent(true)
+                            .build();
+                    MediaPlaybackService.setNotification(notif);
+                    Intent serviceIntent = new Intent(context, MediaPlaybackService.class);
+                    serviceIntent.setAction(MediaPlaybackService.ACTION_START_OR_UPDATE);
+                    ContextCompat.startForegroundService(context, serviceIntent);
+                } catch (Exception ignored) {}
+            } else if (!cachedIsPlaying) {
+                MediaPlaybackService.detachOnPause();
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void isBatteryOptimizationIgnored(PluginCall call) {
+        JSObject ret = new JSObject();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            ret.put("supported", false);
+            ret.put("ignored", true);
+            call.resolve(ret);
+            return;
+        }
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+            boolean ignored = pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
+            ret.put("supported", true);
+            ret.put("ignored", ignored);
+            call.resolve(ret);
+        } catch (Exception e) {
+            ret.put("supported", false);
+            ret.put("ignored", true);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void requestIgnoreBatteryOptimization(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            call.resolve();
+            return;
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(fallback);
+                call.resolve();
+            } catch (Exception err) {
+                call.reject("Could not open battery settings: " + err.getMessage());
+            }
+        }
     }
 
     @PluginMethod

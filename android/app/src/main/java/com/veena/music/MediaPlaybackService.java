@@ -6,10 +6,14 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MediaPlaybackService extends Service {
     public static final int NOTIFICATION_ID = 1001;
@@ -20,6 +24,8 @@ public class MediaPlaybackService extends Service {
     private static volatile Notification activeNotification;
     private static volatile MediaPlaybackService sInstance;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+    private final ExecutorService wifiLockExecutor = Executors.newSingleThreadExecutor();
 
     public static void setNotification(Notification notification) {
         activeNotification = notification;
@@ -51,6 +57,14 @@ public class MediaPlaybackService extends Service {
             if (pm != null) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VeenaMusic::MediaPlaybackWakeLock");
                 wakeLock.setReferenceCounted(false);
+            }
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "VeenaMusic::MediaStreamWifiLock");
+                wifiLock.setReferenceCounted(false);
             }
         } catch (Exception ignored) {}
     }
@@ -128,6 +142,14 @@ public class MediaPlaybackService extends Service {
                 if (wakeLock.isHeld()) wakeLock.release();
                 wakeLock.acquire(timeoutMs);
             }
+            final WifiManager.WifiLock wl = wifiLock;
+            if (wl != null) {
+                wifiLockExecutor.execute(() -> {
+                    try {
+                        if (!wl.isHeld()) wl.acquire();
+                    } catch (Exception ignored) {}
+                });
+            }
         } catch (Exception ignored) {}
     }
 
@@ -135,6 +157,14 @@ public class MediaPlaybackService extends Service {
         try {
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
+            }
+            final WifiManager.WifiLock wl = wifiLock;
+            if (wl != null) {
+                wifiLockExecutor.execute(() -> {
+                    try {
+                        if (wl.isHeld()) wl.release();
+                    } catch (Exception ignored) {}
+                });
             }
         } catch (Exception ignored) {}
     }
@@ -144,6 +174,7 @@ public class MediaPlaybackService extends Service {
         sInstance = null;
         releaseWakeLock();
         try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Exception ignored) {}
+        wifiLockExecutor.shutdown();
         super.onDestroy();
     }
 

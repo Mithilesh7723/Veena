@@ -115,7 +115,7 @@ public class LocalMediaServer {
 
     private void handleClient(Socket client) {
         try {
-            client.setSoTimeout(10000);
+            client.setSoTimeout(30000);
             InputStream in = new BufferedInputStream(client.getInputStream(), 4096);
             OutputStream out = client.getOutputStream();
 

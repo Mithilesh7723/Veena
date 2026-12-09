@@ -133,6 +133,7 @@ export default function ProfileModal({
   // PWA Desktop install state (only for web / desktop browsers)
   const [canInstallPwa, setCanInstallPwa] = useState(() => pwaInstallService.canInstall());
   const [pwaInstalled, setPwaInstalled] = useState(() => pwaInstallService.isInstalled());
+  const [batteryStatus, setBatteryStatus] = useState<{ supported: boolean; ignored: boolean } | null>(null);
 
   useEffect(() => {
     return pwaInstallService.subscribe((avail) => {
@@ -165,6 +166,16 @@ export default function ProfileModal({
   useEffect(() => {
     if (isNative) {
       refreshWidgetStatus();
+      mediaNotificationService.isBatteryOptimizationIgnored().then(setBatteryStatus).catch(() => {});
+      const onFocusRefresh = () => {
+        mediaNotificationService.isBatteryOptimizationIgnored().then(setBatteryStatus).catch(() => {});
+      };
+      window.addEventListener('focus', onFocusRefresh);
+      document.addEventListener('visibilitychange', onFocusRefresh);
+      return () => {
+        window.removeEventListener('focus', onFocusRefresh);
+        document.removeEventListener('visibilitychange', onFocusRefresh);
+      };
     }
   }, [isNative, refreshWidgetStatus]);
 
@@ -809,6 +820,39 @@ export default function ProfileModal({
                     <span>Configure</span>
                     <ChevronRight size={11} className="text-white/50" />
                   </button>
+                </div>
+              )}
+
+              {/* Background Playback / Battery Optimization (Native Android) */}
+              {isNative && batteryStatus?.supported && (
+                <div className="flex items-center justify-between gap-2 p-3 border-t border-white/[0.04]">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/75 flex-shrink-0">
+                      <ShieldCheck size={13} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-white font-semibold text-xs truncate">Background Playback</p>
+                      <p className="text-white/40 text-[10px] truncate">
+                        {batteryStatus.ignored ? 'Unrestricted battery enabled' : 'Allow unrestricted for screen-off play'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {batteryStatus.ignored ? (
+                    <span className="text-[11px] font-medium text-emerald-400/90 flex-shrink-0 pr-1">
+                      Unrestricted
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        hapticSelection();
+                        void mediaNotificationService.requestIgnoreBatteryOptimization();
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-medium text-white/90 whitespace-nowrap flex-shrink-0 active:scale-95 transition-all"
+                    >
+                      Allow
+                    </button>
+                  )}
                 </div>
               )}
 

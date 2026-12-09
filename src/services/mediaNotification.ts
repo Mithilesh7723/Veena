@@ -39,6 +39,9 @@ interface MediaNotificationPluginType {
   stopPartyServer(): Promise<{ stopped: boolean }>;
   isPartyServerRunning(): Promise<{ running: boolean }>;
   getLocalMediaPort(): Promise<{ port: number }>;
+  setLoadingState(options: { loading: boolean; title?: string; artist?: string }): Promise<void>;
+  isBatteryOptimizationIgnored(): Promise<{ supported: boolean; ignored: boolean }>;
+  requestIgnoreBatteryOptimization(): Promise<void>;
   requestCameraPermission(): Promise<{ granted: boolean }>;
   hasCameraPermission(): Promise<{ granted: boolean }>;
   setScreenOrientation(options: { orientation: 'landscape' | 'portrait' | 'unspecified' }): Promise<void>;
@@ -576,6 +579,37 @@ class MediaNotificationService {
       } catch (e) {
         console.warn('[VEENA Notifications] Could not open app settings:', e);
       }
+    }
+  }
+
+  /** Keep foreground service & WakeLock/WifiLock alive while resolving or buffering audio */
+  setLoadingState(loading: boolean, track?: { title?: string; artist?: string } | null): void {
+    if (!Capacitor.isNativePlatform()) return;
+    NativeMediaNotification.setLoadingState({
+      loading,
+      title: track?.title,
+      artist: track?.artist,
+    }).catch(() => {});
+  }
+
+  async isBatteryOptimizationIgnored(): Promise<{ supported: boolean; ignored: boolean }> {
+    if (!Capacitor.isNativePlatform()) {
+      return { supported: false, ignored: true };
+    }
+    try {
+      const res = await NativeMediaNotification.isBatteryOptimizationIgnored();
+      return { supported: !!res?.supported, ignored: !!res?.ignored };
+    } catch {
+      return { supported: false, ignored: true };
+    }
+  }
+
+  async requestIgnoreBatteryOptimization(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      await NativeMediaNotification.requestIgnoreBatteryOptimization();
+    } catch (e) {
+      console.warn('[VEENA Notifications] Could not request battery exemption:', e);
     }
   }
 

@@ -110,9 +110,19 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        // Keep Chromium WebView timers active in background ONLY while audio is actively playing;
+        // Keep Chromium WebView timers active in background while audio is actively playing or loading/switching;
         // when paused, allow WebView timers to throttle for battery savings (notification actions wake timers on demand).
-        if (MediaNotificationPlugin.isActivelyPlaying() && getBridge() != null && getBridge().getWebView() != null) {
+        if (MediaNotificationPlugin.isPlaybackOrLoadingActive() && getBridge() != null && getBridge().getWebView() != null) {
+            try {
+                getBridge().getWebView().resumeTimers();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        if (MediaNotificationPlugin.isPlaybackOrLoadingActive() && getBridge() != null && getBridge().getWebView() != null) {
             try {
                 getBridge().getWebView().resumeTimers();
             } catch (Exception ignored) {}

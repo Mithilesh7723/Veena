@@ -891,7 +891,10 @@ export default function App() {
       publishPlaybackProgress(progress);
       mediaNotificationService.updatePlaybackPosition(cur, engine.isPlaying, dur);
     };
-    engine.onBuffering = (isBuffering) => updateState({ isBuffering });
+    engine.onBuffering = (isBuffering) => {
+      updateState({ isBuffering });
+      mediaNotificationService.setLoadingState(isBuffering, engine.currentTrack);
+    };
     engine.onQueueChange = (queue, queueIndex) => {
       updateState({ queue, queueIndex });
       setSavedQueuePlaylistId(null);
