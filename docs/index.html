@@ -77,14 +77,38 @@
         </div>
 
         <figure class="hero-device">
-          <img
-            src="screenshots/fullscreen-player.png"
-            alt="Veena full-screen music player showing Lossless badge, playback scrubber, sleep timer, and up next controls"
-            width="1080"
-            height="2400"
-            fetchpriority="high"
-            decoding="async"
-          >
+          <div class="vivo-x300">
+            <span class="vivo-btn vivo-btn-vol" aria-hidden="true"></span>
+            <span class="vivo-btn vivo-btn-pwr" aria-hidden="true"></span>
+            <div class="vivo-screen">
+              <div class="vivo-statusbar" aria-hidden="true">
+                <span class="vivo-time">9:41</span>
+                <span class="vivo-cam"></span>
+                <span class="vivo-indicators">
+                  <svg class="vivo-ico vivo-ico-sig" viewBox="0 0 18 14" aria-hidden="true">
+                    <rect x="1" y="9" width="2.5" height="4" rx="0.8"/>
+                    <rect x="5" y="6.5" width="2.5" height="6.5" rx="0.8"/>
+                    <rect x="9" y="4" width="2.5" height="9" rx="0.8"/>
+                    <rect x="13" y="1.5" width="2.5" height="11.5" rx="0.8"/>
+                  </svg>
+                  <svg class="vivo-ico vivo-ico-wifi" viewBox="0 0 18 14" aria-hidden="true">
+                    <path d="M9 11.8a1.35 1.35 0 1 0 0 2.7 1.35 1.35 0 0 0 0-2.7Zm-3.6-2.5a5.1 5.1 0 0 1 7.2 0 .85.85 0 1 1-1.2 1.2 3.4 3.4 0 0 0-4.8 0 .85.85 0 0 1-1.2-1.2Zm-2.9-2.9a9.2 9.2 0 0 1 13 0 .85.85 0 1 1-1.2 1.2 7.5 7.5 0 0 0-10.6 0 .85.85 0 0 1-1.2-1.2Zm-2.1-2.5a12.5 12.5 0 0 1 17.2 0 .85.85 0 1 1-1.2 1.2 10.8 10.8 0 0 0-14.8 0 .85.85 0 1 1-1.2-1.2Z"/>
+                  </svg>
+                  <span class="vivo-bat" title="100%">
+                    <span class="vivo-bat-fill">100</span>
+                  </span>
+                </span>
+              </div>
+              <img
+                src="screenshots/fullscreen-player.png"
+                alt="Veena full-screen music player showing Lossless badge, playback scrubber, sleep timer, and up next controls"
+                width="1080"
+                height="2400"
+                fetchpriority="high"
+                decoding="async"
+              >
+            </div>
+          </div>
         </figure>
       </div>
     </section>
@@ -171,45 +195,90 @@
         </div>
 
         <div class="portrait-gallery">
-          <figure class="shot-frame">
-            <img
-              src="screenshots/listen-now.png"
-              alt="Veena Listen Now screen featuring curated premiere poster, OG Indian Mixtapes, and compact mini-player"
-              width="570"
-              height="1230"
-              loading="lazy"
-              decoding="async"
-            >
+          <figure class="shot-device">
+            <div class="vivo-x300 vivo-x300-card">
+              <span class="vivo-btn vivo-btn-vol" aria-hidden="true"></span>
+              <span class="vivo-btn vivo-btn-pwr" aria-hidden="true"></span>
+              <div class="vivo-screen vivo-screen-padded">
+                <div class="vivo-statusbar" aria-hidden="true">
+                  <span class="vivo-time">9:41</span>
+                  <span class="vivo-cam"></span>
+                  <span class="vivo-indicators">
+                    <svg class="vivo-ico vivo-ico-sig" viewBox="0 0 18 14"><rect x="1" y="9" width="2.5" height="4" rx="0.8"/><rect x="5" y="6.5" width="2.5" height="6.5" rx="0.8"/><rect x="9" y="4" width="2.5" height="9" rx="0.8"/><rect x="13" y="1.5" width="2.5" height="11.5" rx="0.8"/></svg>
+                    <svg class="vivo-ico vivo-ico-wifi" viewBox="0 0 18 14"><path d="M9 11.8a1.35 1.35 0 1 0 0 2.7 1.35 1.35 0 0 0 0-2.7Zm-3.6-2.5a5.1 5.1 0 0 1 7.2 0 .85.85 0 1 1-1.2 1.2 3.4 3.4 0 0 0-4.8 0 .85.85 0 0 1-1.2-1.2Zm-2.9-2.9a9.2 9.2 0 0 1 13 0 .85.85 0 1 1-1.2 1.2 7.5 7.5 0 0 0-10.6 0 .85.85 0 0 1-1.2-1.2Zm-2.1-2.5a12.5 12.5 0 0 1 17.2 0 .85.85 0 1 1-1.2 1.2 10.8 10.8 0 0 0-14.8 0 .85.85 0 1 1-1.2-1.2Z"/></svg>
+                    <span class="vivo-bat"><span class="vivo-bat-fill">100</span></span>
+                  </span>
+                </div>
+                <img
+                  src="screenshots/listen-now.png"
+                  alt="Veena Listen Now screen featuring curated premiere poster, OG Indian Mixtapes, and compact mini-player"
+                  width="570"
+                  height="1230"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </div>
+            </div>
             <figcaption>
               <span class="shot-title">Listen Now</span>
               <span class="shot-desc">Premiere poster, OG Indian Mixtapes, and persistent bar.</span>
             </figcaption>
           </figure>
 
-          <figure class="shot-frame">
-            <img
-              src="screenshots/graphic-equalizer.png"
-              alt="Veena 6-band Graphic Equalizer sheet with Bass Boost+, Spatial Audio rotary dials, and presets"
-              width="1080"
-              height="2400"
-              loading="lazy"
-              decoding="async"
-            >
+          <figure class="shot-device">
+            <div class="vivo-x300 vivo-x300-card">
+              <span class="vivo-btn vivo-btn-vol" aria-hidden="true"></span>
+              <span class="vivo-btn vivo-btn-pwr" aria-hidden="true"></span>
+              <div class="vivo-screen">
+                <div class="vivo-statusbar" aria-hidden="true">
+                  <span class="vivo-time">9:41</span>
+                  <span class="vivo-cam"></span>
+                  <span class="vivo-indicators">
+                    <svg class="vivo-ico vivo-ico-sig" viewBox="0 0 18 14"><rect x="1" y="9" width="2.5" height="4" rx="0.8"/><rect x="5" y="6.5" width="2.5" height="6.5" rx="0.8"/><rect x="9" y="4" width="2.5" height="9" rx="0.8"/><rect x="13" y="1.5" width="2.5" height="11.5" rx="0.8"/></svg>
+                    <svg class="vivo-ico vivo-ico-wifi" viewBox="0 0 18 14"><path d="M9 11.8a1.35 1.35 0 1 0 0 2.7 1.35 1.35 0 0 0 0-2.7Zm-3.6-2.5a5.1 5.1 0 0 1 7.2 0 .85.85 0 1 1-1.2 1.2 3.4 3.4 0 0 0-4.8 0 .85.85 0 0 1-1.2-1.2Zm-2.9-2.9a9.2 9.2 0 0 1 13 0 .85.85 0 1 1-1.2 1.2 7.5 7.5 0 0 0-10.6 0 .85.85 0 0 1-1.2-1.2Zm-2.1-2.5a12.5 12.5 0 0 1 17.2 0 .85.85 0 1 1-1.2 1.2 10.8 10.8 0 0 0-14.8 0 .85.85 0 1 1-1.2-1.2Z"/></svg>
+                    <span class="vivo-bat"><span class="vivo-bat-fill">100</span></span>
+                  </span>
+                </div>
+                <img
+                  src="screenshots/graphic-equalizer.png"
+                  alt="Veena 6-band Graphic Equalizer sheet with Bass Boost+, Spatial Audio rotary dials, and presets"
+                  width="1080"
+                  height="2400"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </div>
+            </div>
             <figcaption>
               <span class="shot-title">Graphic Equalizer</span>
               <span class="shot-desc">32 Hz to 16 kHz sliders with Bass Boost+ and Spatial dials.</span>
             </figcaption>
           </figure>
 
-          <figure class="shot-frame">
-            <img
-              src="screenshots/veena-sync.png"
-              alt="Veena Sync host overlay displaying 6-digit join PIN, LAN IP address, QR code, and active listener count"
-              width="1080"
-              height="2400"
-              loading="lazy"
-              decoding="async"
-            >
+          <figure class="shot-device">
+            <div class="vivo-x300 vivo-x300-card">
+              <span class="vivo-btn vivo-btn-vol" aria-hidden="true"></span>
+              <span class="vivo-btn vivo-btn-pwr" aria-hidden="true"></span>
+              <div class="vivo-screen">
+                <div class="vivo-statusbar" aria-hidden="true">
+                  <span class="vivo-time">9:41</span>
+                  <span class="vivo-cam"></span>
+                  <span class="vivo-indicators">
+                    <svg class="vivo-ico vivo-ico-sig" viewBox="0 0 18 14"><rect x="1" y="9" width="2.5" height="4" rx="0.8"/><rect x="5" y="6.5" width="2.5" height="6.5" rx="0.8"/><rect x="9" y="4" width="2.5" height="9" rx="0.8"/><rect x="13" y="1.5" width="2.5" height="11.5" rx="0.8"/></svg>
+                    <svg class="vivo-ico vivo-ico-wifi" viewBox="0 0 18 14"><path d="M9 11.8a1.35 1.35 0 1 0 0 2.7 1.35 1.35 0 0 0 0-2.7Zm-3.6-2.5a5.1 5.1 0 0 1 7.2 0 .85.85 0 1 1-1.2 1.2 3.4 3.4 0 0 0-4.8 0 .85.85 0 0 1-1.2-1.2Zm-2.9-2.9a9.2 9.2 0 0 1 13 0 .85.85 0 1 1-1.2 1.2 7.5 7.5 0 0 0-10.6 0 .85.85 0 0 1-1.2-1.2Zm-2.1-2.5a12.5 12.5 0 0 1 17.2 0 .85.85 0 1 1-1.2 1.2 10.8 10.8 0 0 0-14.8 0 .85.85 0 1 1-1.2-1.2Z"/></svg>
+                    <span class="vivo-bat"><span class="vivo-bat-fill">100</span></span>
+                  </span>
+                </div>
+                <img
+                  src="screenshots/veena-sync.png"
+                  alt="Veena Sync host overlay displaying 6-digit join PIN, LAN IP address, QR code, and active listener count"
+                  width="1080"
+                  height="2400"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </div>
+            </div>
             <figcaption>
               <span class="shot-title">Veena Sync</span>
               <span class="shot-desc">Local room broadcast with 6-digit PIN and QR join link.</span>
@@ -218,18 +287,25 @@
         </div>
 
         <div class="wide-gallery">
-          <figure class="shot-frame">
-            <img
-              src="screenshots/standby-dock.png"
-              alt="Veena landscape StandBy Dock displaying Orbit 24H clock dial, Always On switch, Auto brightness, and playback controls"
-              width="1230"
-              height="570"
-              loading="lazy"
-              decoding="async"
-            >
+          <figure class="shot-device shot-device-wide">
+            <div class="vivo-x300 vivo-x300-land">
+              <span class="vivo-btn vivo-btn-land-vol" aria-hidden="true"></span>
+              <span class="vivo-btn vivo-btn-land-pwr" aria-hidden="true"></span>
+              <div class="vivo-screen vivo-screen-land">
+                <span class="vivo-cam vivo-cam-land" aria-hidden="true"></span>
+                <img
+                  src="screenshots/standby-dock.png"
+                  alt="Veena landscape StandBy Dock displaying Orbit 24H clock dial, Always On switch, Auto brightness, and playback controls"
+                  width="1230"
+                  height="570"
+                  loading="lazy"
+                  decoding="async"
+                >
+              </div>
+            </div>
             <figcaption>
               <span class="shot-title">StandBy Orbit Dock</span>
-              <span class="shot-desc">Landscape desk clock with 12H/24H mode, Always-On lock, and brightness control.</span>
+              <span class="shot-desc">Landscape desk clock with 12H/24H mode, Always-On display, and brightness control.</span>
             </figcaption>
           </figure>
 
