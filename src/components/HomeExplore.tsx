@@ -1299,7 +1299,7 @@ export default function HomeExplore({
         onClose={() => setOpenCollection(null)}
       />
       {menuTrack && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[300] bg-black/75 backdrop-blur-md veena-fade-in" onClick={() => setMenuTrack(null)}>
+        <div className="fixed inset-0 z-[300] bg-black/35 backdrop-blur-[2px] veena-fade-in" onClick={() => setMenuTrack(null)}>
           <div
             className="absolute veena-liquid-sheet veena-sheet-in rounded-2xl p-2 space-y-0.5 w-56 shadow-2xl"
             style={{
