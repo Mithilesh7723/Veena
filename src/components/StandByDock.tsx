@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Play, Pause, SkipBack, SkipForward, Heart, Clock, Disc, X, Loader2,
   Shuffle, Repeat, Repeat1, Moon, Sun,
@@ -75,6 +75,12 @@ export default function StandByDock({
     } catch { return null; }
   });
   const [showBrightnessBar, setShowBrightnessBar] = useState(false);
+  const [isScrubbingBrightness, setIsScrubbingBrightness] = useState(false);
+  const isDraggingBrightnessRef = useRef(false);
+  const lastManualBrightnessRef = useRef<number>(75);
+  const lastHapticStepRef = useRef<number>(-1);
+  const lastNativeBrightAtRef = useRef<number>(0);
+  const nativeBrightTimerRef = useRef<number | null>(null);
   const [use24Hour, setUse24Hour] = useState(() => {
     try { return localStorage.getItem('veena_standby_24h') !== 'false'; } catch { return true; }
   });
@@ -109,8 +115,34 @@ export default function StandByDock({
   }, [alwaysOn]);
 
   useEffect(() => {
-    mediaNotificationService.setScreenBrightness(brightness === null ? -1 : brightness / 100);
+    if (brightness !== null) {
+      lastManualBrightnessRef.current = brightness;
+    }
+    const level = brightness === null ? -1 : brightness / 100;
+    const now = performance.now();
+    if (nativeBrightTimerRef.current !== null) {
+      window.clearTimeout(nativeBrightTimerRef.current);
+      nativeBrightTimerRef.current = null;
+    }
+    if (!isDraggingBrightnessRef.current || now - lastNativeBrightAtRef.current >= 28) {
+      lastNativeBrightAtRef.current = now;
+      mediaNotificationService.setScreenBrightness(level);
+    } else {
+      nativeBrightTimerRef.current = window.setTimeout(() => {
+        nativeBrightTimerRef.current = null;
+        lastNativeBrightAtRef.current = performance.now();
+        mediaNotificationService.setScreenBrightness(level);
+      }, 28);
+    }
   }, [brightness]);
+
+  useEffect(() => {
+    return () => {
+      if (nativeBrightTimerRef.current !== null) {
+        window.clearTimeout(nativeBrightTimerRef.current);
+      }
+    };
+  }, []);
 
   const toggleAlwaysOn = () => {
     hapticSelection();
@@ -121,21 +153,29 @@ export default function StandByDock({
     });
   };
 
-  const updateBrightness = (val: number | null) => {
+  const updateBrightness = (val: number | null, withTickHaptic = false) => {
     if (val === null) {
+      lastHapticStepRef.current = -1;
       setBrightness(null);
       try { localStorage.setItem('veena_standby_brightness', 'auto'); } catch {}
       return;
     }
     const clamped = Math.max(20, Math.min(100, Math.round(val)));
+    if (withTickHaptic) {
+      const step = Math.floor(clamped / 5);
+      if (step !== lastHapticStepRef.current) {
+        lastHapticStepRef.current = step;
+        hapticLight();
+      }
+    }
     setBrightness(clamped);
     try { localStorage.setItem('veena_standby_brightness', String(clamped)); } catch {}
   };
 
-  const handleBrightnessPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleBrightnessPointer = (e: React.PointerEvent<HTMLDivElement>, withTickHaptic = true) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 1;
-    updateBrightness(20 + ratio * 80);
+    updateBrightness(20 + ratio * 80, withTickHaptic);
   };
 
   // Subtle OLED burn-in pixel shift every 60s when screen is kept awake in StandBy
@@ -377,67 +417,112 @@ export default function StandByDock({
             </button>
           )}
 
-          {/* Sleek Luxury Frosted Brightness Scrubber */}
+          {/* Apple-Style Translucent Liquid Glass Brightness Control */}
           {showBrightnessBar && (
-            <div className="absolute right-0 top-10 z-30 w-56 rounded-2xl bg-[#0D0D10]/90 backdrop-blur-xl border border-white/[0.10] px-4 py-3.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)] veena-fade-in">
-              <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-[0.16em] text-white/50 mb-3">
-                <span>Brightness</span>
+            <div
+              className="absolute right-0 top-10 z-30 w-60 rounded-[22px] border border-white/[0.16] px-4 py-3.5 shadow-[0_24px_64px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.2)] veena-fade-in"
+              style={{
+                background: 'rgba(18, 18, 24, 0.44)',
+                backdropFilter: 'blur(28px) saturate(180%)',
+                WebkitBackdropFilter: 'blur(28px) saturate(180%)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      hapticSelection();
-                      updateBrightness(null);
-                    }}
-                    className={cn(
-                      'text-[10px] font-mono uppercase tracking-[0.14em] transition-colors',
-                      brightness === null ? 'text-[#E6C76A]' : 'text-white/40 hover:text-white/80 mr-2.5'
-                    )}
-                  >
-                    Auto
-                  </button>
-                  {brightness !== null && (
-                    <span className="text-[#E6C76A] tabular-nums">{brightness}%</span>
-                  )}
+                  <Sun size={12} className="mr-1.5 text-[#E6C76A]" />
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-white/60">
+                    Brightness
+                  </span>
                 </div>
+                <span className="text-[11px] font-mono tabular-nums font-medium text-white/90">
+                  {brightness === null ? 'Auto' : `${brightness}%`}
+                </span>
               </div>
+
               <div
                 onPointerDown={(e) => {
+                  e.stopPropagation();
+                  isDraggingBrightnessRef.current = true;
+                  setIsScrubbingBrightness(true);
                   try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-                  handleBrightnessPointer(e);
-                  hapticLight();
+                  hapticSelection();
+                  handleBrightnessPointer(e, false);
                 }}
                 onPointerMove={(e) => {
-                  if (e.buttons > 0) handleBrightnessPointer(e);
+                  if (!isDraggingBrightnessRef.current) return;
+                  handleBrightnessPointer(e, true);
                 }}
                 onPointerUp={(e) => {
+                  isDraggingBrightnessRef.current = false;
+                  setIsScrubbingBrightness(false);
                   try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+                }}
+                onPointerCancel={() => {
+                  isDraggingBrightnessRef.current = false;
+                  setIsScrubbingBrightness(false);
                 }}
                 role="slider"
                 aria-label="StandBy Brightness"
                 aria-valuemin={20}
                 aria-valuemax={100}
                 aria-valuenow={brightness ?? 100}
-                className="relative h-6 flex items-center cursor-pointer touch-none"
+                className="relative h-7 flex items-center cursor-pointer touch-none select-none"
               >
-                <div className="relative w-full h-[3px] rounded-full bg-white/15 overflow-hidden">
+                <div className="relative w-full h-[6px] rounded-full bg-white/[0.14] overflow-hidden">
                   <div
                     className={cn(
-                      'h-full rounded-full transition-all duration-150',
-                      brightness === null ? 'bg-white/30' : 'bg-gradient-to-r from-[#E6C76A]/75 to-[#E6C76A]'
+                      'h-full rounded-full',
+                      isScrubbingBrightness ? 'transition-none' : 'transition-all duration-150',
+                      brightness === null
+                        ? 'bg-white/35'
+                        : 'bg-gradient-to-r from-[#E6C76A]/85 to-white'
                     )}
-                    style={{ width: `${Math.max(0, Math.min(100, (((brightness ?? 100) - 20) / 80) * 100))}%` }}
+                    style={{ width: `${Math.max(0, Math.min(100, (((brightness ?? lastManualBrightnessRef.current) - 20) / 80) * 100))}%` }}
                   />
                 </div>
                 <div
                   className={cn(
-                    'absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full pointer-events-none transition-all duration-150',
+                    'absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full pointer-events-none',
+                    isScrubbingBrightness ? 'transition-none scale-110' : 'transition-all duration-150',
                     brightness === null
-                      ? 'bg-white/75 ring-2 ring-white/20'
-                      : 'bg-white ring-2 ring-[#E6C76A]/45 shadow-[0_0_12px_rgba(230,199,106,0.65)]'
+                      ? 'bg-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
+                      : 'bg-white shadow-[0_2px_10px_rgba(0,0,0,0.5),0_0_12px_rgba(255,255,255,0.55)]'
                   )}
-                  style={{ left: `${Math.max(0, Math.min(100, (((brightness ?? 100) - 20) / 80) * 100))}%` }}
+                  style={{ left: `${Math.max(0, Math.min(100, (((brightness ?? lastManualBrightnessRef.current) - 20) / 80) * 100))}%` }}
                 />
+              </div>
+
+              <div className="mt-2.5 pt-2.5 border-t border-white/[0.08] flex items-center justify-between">
+                <span className="text-[11px] font-medium text-white/75 tracking-tight">
+                  Auto Brightness
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Auto Brightness"
+                  aria-checked={brightness === null}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    hapticSelection();
+                    if (brightness === null) {
+                      updateBrightness(lastManualBrightnessRef.current, false);
+                    } else {
+                      updateBrightness(null, false);
+                    }
+                  }}
+                  className={cn(
+                    'relative inline-flex items-center w-9 h-5 rounded-full transition-colors duration-200',
+                    brightness === null ? 'bg-[#E6C76A]' : 'bg-white/[0.16]'
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'inline-block w-3.5 h-3.5 rounded-full bg-white shadow-sm transition-transform duration-200',
+                      brightness === null ? 'translate-x-[19px]' : 'translate-x-[3px]'
+                    )}
+                  />
+                </button>
               </div>
             </div>
           )}
@@ -446,7 +531,10 @@ export default function StandByDock({
 
       {/* Wrapper with subtle OLED pixel shift + smooth dimmer luminance */}
       <div
-        className="w-full h-full flex flex-col landscape:flex-row items-center justify-center transition-all duration-300 ease-out"
+        className={cn(
+          'w-full h-full flex flex-col landscape:flex-row items-center justify-center',
+          isScrubbingBrightness ? 'transition-none' : 'transition-opacity duration-300 ease-out'
+        )}
         style={{
           transform: `translate3d(${shift.x}px, ${shift.y}px, 0)`,
           opacity: brightness === null ? 1 : 0.45 + (brightness / 100) * 0.55,
