@@ -936,6 +936,68 @@ function extractLyricLinesFromRecord(record: any, duration?: number): LyricLine[
   return [];
 }
 
+export interface LyricCandidate {
+  id: string;
+  trackName: string;
+  artistName: string;
+  albumName?: string;
+  duration: number;
+  isSynced: boolean;
+  lines: LyricLine[];
+}
+
+export async function searchLyricsCandidates(
+  query: string,
+  duration?: number
+): Promise<LyricCandidate[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  try {
+    const searchRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {
+      signal: getTimeoutSignal(4500),
+    });
+    if (!searchRes.ok) return [];
+    const items = await searchRes.json();
+    if (!Array.isArray(items) || items.length === 0) return [];
+
+    const ranked = [...items].sort((a: any, b: any) => {
+      const aSynced = a?.syncedLyrics ? 1 : 0;
+      const bSynced = b?.syncedLyrics ? 1 : 0;
+      if (aSynced !== bSynced) return bSynced - aSynced;
+      if (duration && a?.duration && b?.duration) {
+        return Math.abs(Number(a.duration) - duration) - Math.abs(Number(b.duration) - duration);
+      }
+      return 0;
+    });
+
+    const seen = new Set<string>();
+    const results: LyricCandidate[] = [];
+    for (const item of ranked) {
+      const lines = extractLyricLinesFromRecord(item, duration);
+      if (lines.length === 0) continue;
+      const trackName = String(item?.trackName || item?.name || 'Unknown Track').trim();
+      const artistName = String(item?.artistName || 'Unknown Artist').trim();
+      const isSynced = Boolean(item?.syncedLyrics);
+      const dedupeKey = `${trackName.toLowerCase()}|${artistName.toLowerCase()}|${isSynced}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      results.push({
+        id: String(item?.id ?? `${dedupeKey}_${results.length}`),
+        trackName,
+        artistName,
+        albumName: item?.albumName ? String(item.albumName).trim() : undefined,
+        duration: Number(item?.duration) || 0,
+        isSynced,
+        lines,
+      });
+      if (results.length >= 8) break;
+    }
+    return results;
+  } catch (_) {
+    return [];
+  }
+}
+
 // Synced lyrics generator with LRCLib exact lookup + fuzzy /api/search fallback
 export async function fetchLyrics(
   title: string,

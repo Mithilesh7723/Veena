@@ -9,6 +9,7 @@ import {
 import { cn } from '@/lib/utils';
 import { getQualityPillLabel, type PlayerState, type LyricLine } from '@/types/music';
 import { hapticMedium, hapticLight, hapticSuccess, hapticSelection, hapticVolumeTick } from '@/services/haptics';
+import { searchLyricsCandidates, type LyricCandidate } from '@/services/musicApi';
 import { sleepTimerService, type SleepTimerOption } from '@/services/sleepTimer';
 import { usePlaybackProgress } from '@/services/playbackProgress';
 import CachedImage from '@/components/ui/CachedImage';
@@ -22,7 +23,7 @@ interface FullscreenPlayerProps {
   isLoadingLyrics?: boolean;
   lyricOffsetSec?: number;
   onChangeLyricOffset?: (offsetSec: number) => void;
-  onSearchLyrics?: (customQuery: string) => void;
+  onApplyLyrics?: (lines: LyricLine[]) => void;
   canRestoreQueue?: boolean;
   onRestoreQueue?: () => void;
   isLiked?: boolean;
@@ -64,7 +65,7 @@ export default function FullscreenPlayer({
   isLoadingLyrics = false,
   lyricOffsetSec = 0,
   onChangeLyricOffset,
-  onSearchLyrics,
+  onApplyLyrics,
   canRestoreQueue = false,
   onRestoreQueue,
   isLiked = false,
@@ -98,6 +99,10 @@ export default function FullscreenPlayer({
   const [showLyrics, setShowLyrics] = useState(false);
   const [showLyricSearch, setShowLyricSearch] = useState(false);
   const [customLyricQuery, setCustomLyricQuery] = useState('');
+  const [lyricCandidates, setLyricCandidates] = useState<LyricCandidate[]>([]);
+  const [searchingLyricsList, setSearchingLyricsList] = useState(false);
+  const [hasSearchedLyricsList, setHasSearchedLyricsList] = useState(false);
+  const lyricSearchSeqRef = useRef(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [timelineStyle, setTimelineStyle] = useState<TimelineStyle>(() => {
     try {
@@ -149,6 +154,10 @@ export default function FullscreenPlayer({
     setPreviewProgress(null);
     setIsTapSeeking(false);
     setIsScrubbing(false);
+    setShowLyricSearch(false);
+    setCustomLyricQuery('');
+    setLyricCandidates([]);
+    setHasSearchedLyricsList(false);
   }, [currentTrack?.id]);
 
   useEffect(() => {
@@ -648,14 +657,30 @@ export default function FullscreenPlayer({
                   </button>
                 </div>
 
-                {onSearchLyrics && (
+                {onApplyLyrics && (
                   <button
                     type="button"
                     aria-label="Find lyrics"
                     onClick={() => {
                       hapticSelection();
-                      setCustomLyricQuery((prev) => prev || currentTrack.title);
-                      setShowLyricSearch((v) => !v);
+                      const nextOpen = !showLyricSearch;
+                      setShowLyricSearch(nextOpen);
+                      if (nextOpen && currentTrack) {
+                        const initialQ = (customLyricQuery || `${currentTrack.title} ${currentTrack.artist.split(',')[0] || ''}`).trim();
+                        if (!customLyricQuery) setCustomLyricQuery(currentTrack.title);
+                        const seq = ++lyricSearchSeqRef.current;
+                        setSearchingLyricsList(true);
+                        setHasSearchedLyricsList(false);
+                        searchLyricsCandidates(initialQ, currentTrack.duration)
+                          .then((cands) => {
+                            if (lyricSearchSeqRef.current !== seq) return;
+                            setLyricCandidates(cands);
+                            setHasSearchedLyricsList(true);
+                          })
+                          .finally(() => {
+                            if (lyricSearchSeqRef.current === seq) setSearchingLyricsList(false);
+                          });
+                      }
                     }}
                     className={cn(
                       'inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium transition-colors active:scale-95',
@@ -670,32 +695,85 @@ export default function FullscreenPlayer({
                 )}
               </div>
 
-              {showLyricSearch && onSearchLyrics && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (customLyricQuery.trim()) {
+              {showLyricSearch && onApplyLyrics && (
+                <div className="py-2.5 border-b border-white/[0.06] space-y-2 shrink-0">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const q = customLyricQuery.trim();
+                      if (!q) return;
                       hapticSelection();
-                      onSearchLyrics(customLyricQuery.trim());
-                      setShowLyricSearch(false);
-                    }
-                  }}
-                  className="flex items-center gap-2 py-2 shrink-0"
-                >
-                  <input
-                    type="text"
-                    value={customLyricQuery}
-                    onChange={(e) => setCustomLyricQuery(e.target.value)}
-                    placeholder="Search song title for lyrics..."
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-black/50 border border-white/20 text-xs text-white placeholder-white/40 outline-none focus:border-[#FA2D48]"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-1.5 rounded-xl bg-[#FA2D48] text-white text-xs font-bold active:scale-95 shrink-0"
+                      const seq = ++lyricSearchSeqRef.current;
+                      setSearchingLyricsList(true);
+                      setHasSearchedLyricsList(false);
+                      searchLyricsCandidates(q, currentTrack?.duration)
+                        .then((cands) => {
+                          if (lyricSearchSeqRef.current !== seq) return;
+                          setLyricCandidates(cands);
+                          setHasSearchedLyricsList(true);
+                        })
+                        .finally(() => {
+                          if (lyricSearchSeqRef.current === seq) setSearchingLyricsList(false);
+                        });
+                    }}
+                    className="flex items-center space-x-2"
                   >
-                    Search
-                  </button>
-                </form>
+                    <input
+                      type="text"
+                      value={customLyricQuery}
+                      onChange={(e) => setCustomLyricQuery(e.target.value)}
+                      placeholder="Search song title or artist..."
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-white/35 outline-none focus:border-white/40"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!customLyricQuery.trim()}
+                      className="px-3 py-1.5 rounded-xl bg-[#F5F2EB] text-[#0A0A0C] text-xs font-semibold disabled:opacity-45 active:scale-95 shrink-0"
+                    >
+                      Search
+                    </button>
+                  </form>
+
+                  {searchingLyricsList ? (
+                    <div className="flex items-center py-2 text-[11px] text-white/45">
+                      <Loader2 size={12} className="animate-spin mr-2" />
+                      <span>Finding available lyrics…</span>
+                    </div>
+                  ) : hasSearchedLyricsList && lyricCandidates.length === 0 ? (
+                    <p className="text-[11px] text-white/45 py-1.5">
+                      No matching lyrics found for &ldquo;{customLyricQuery.trim()}&rdquo;
+                    </p>
+                  ) : lyricCandidates.length > 0 ? (
+                    <div className="max-h-40 overflow-y-auto space-y-1.5 pr-0.5">
+                      {lyricCandidates.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => {
+                            hapticSuccess();
+                            onApplyLyrics(cand.lines);
+                            setShowLyricSearch(false);
+                          }}
+                          className="w-full text-left px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] transition-colors flex items-center justify-between active:scale-[0.99]"
+                        >
+                          <div className="min-w-0 flex-1 pr-2">
+                            <p className="text-xs font-medium text-white truncate">{cand.trackName}</p>
+                            <p className="text-[10.5px] text-white/45 truncate">
+                              {cand.artistName}
+                              {cand.duration > 0 ? ` · ${formatTime(cand.duration)}` : ''}
+                            </p>
+                          </div>
+                          <span className={cn(
+                            'text-[10px] font-mono shrink-0',
+                            cand.isSynced ? 'text-[#E6C76A]' : 'text-white/40'
+                          )}>
+                            {cand.isSynced ? 'Synced' : 'Plain'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               )}
 
               <div

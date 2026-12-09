@@ -1268,23 +1268,10 @@ export default function App() {
     showPartyToast('Resumed previous music queue', 'info');
   }, [stashedMusicQueue, showPartyToast]);
 
-  const handleSearchLyrics = useCallback((customQuery: string) => {
-    const tr = engine.currentTrack;
-    if (!tr || !customQuery.trim()) return;
-    setIsLoadingLyrics(true);
-    fetchLyrics(tr.title, tr.artist, tr.duration, customQuery.trim())
-      .then((lines) => {
-        if (engine.currentTrack?.id === tr.id) {
-          setLyrics(lines);
-          setLyricOffsetSec(0);
-          setIsLoadingLyrics(false);
-        }
-      })
-      .catch(() => {
-        if (engine.currentTrack?.id === tr.id) {
-          setIsLoadingLyrics(false);
-        }
-      });
+  const handleApplyLyricLines = useCallback((lines: LyricLine[]) => {
+    setLyrics(lines);
+    setLyricOffsetSec(0);
+    setIsLoadingLyrics(false);
   }, []);
 
   const handleSelectSearchResult = useCallback(async (
@@ -2233,7 +2220,7 @@ export default function App() {
             isLoadingLyrics={isLoadingLyrics}
             lyricOffsetSec={lyricOffsetSec}
             onChangeLyricOffset={setLyricOffsetSec}
-            onSearchLyrics={handleSearchLyrics}
+            onApplyLyrics={handleApplyLyricLines}
             canRestoreQueue={!!stashedMusicQueue?.queue?.length}
             onRestoreQueue={handleRestoreStashedQueue}
             isLiked={playerState.currentTrack ? likedIds.has(playerState.currentTrack.id) : false}

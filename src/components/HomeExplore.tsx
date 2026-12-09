@@ -647,9 +647,9 @@ export default function HomeExplore({
           {/* Specular Top Rim Light */}
           <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/50 to-transparent pointer-events-none z-20" />
 
-          <div className="relative flex flex-col short-land:flex-row lg:flex-row items-stretch min-h-[360px] short-land:min-h-[155px]">
+          <div className="relative flex flex-col short-land:flex-row lg:flex-row items-stretch h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px] overflow-hidden">
             {/* Billboard Image Banner */}
-            <div className="lg:w-7/12 short-land:w-1/2 relative h-[clamp(220px,38vh,370px)] sm:h-[375px] short-land:h-[165px] lg:h-auto lg:min-h-[340px] overflow-hidden order-1 short-land:order-2 lg:order-2">
+            <div className="lg:w-7/12 short-land:w-1/2 relative h-[270px] sm:h-[340px] short-land:h-full lg:h-full shrink-0 overflow-hidden order-1 short-land:order-2 lg:order-2">
               <CachedImage
                 src={currentHero.artworkUrl}
                 alt={currentHero.title}
@@ -661,8 +661,8 @@ export default function HomeExplore({
             </div>
 
             {/* Billboard Editorial Details */}
-            <div className="lg:w-5/12 short-land:w-1/2 p-4 sm:p-6 md:p-7 short-land:p-3.5 flex flex-col justify-between order-2 short-land:order-1 lg:order-1 relative z-10 bg-black/55 short-land:border-r short-land:border-white/10 lg:border-r lg:border-white/10">
-              <div className="space-y-2 short-land:space-y-1">
+            <div className="lg:w-5/12 short-land:w-1/2 flex-1 min-h-0 overflow-hidden p-4 sm:p-6 md:p-7 short-land:p-3.5 flex flex-col justify-center order-2 short-land:order-1 lg:order-1 relative z-10 bg-black/55 short-land:border-r short-land:border-white/10 lg:border-r lg:border-white/10">
+              <div className="space-y-2 short-land:space-y-1 min-w-0">
                 <div className="flex items-center min-w-0">
                   <MarqueeText
                     text={currentHero.eyebrow}
@@ -674,14 +674,14 @@ export default function HomeExplore({
 
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-0.5 sm:space-y-1">
-                    <h2 className="text-xl sm:text-2xl md:text-3xl short-land:text-base font-extrabold tracking-tight text-white leading-tight line-clamp-2">
+                    <h2 className="text-lg sm:text-2xl md:text-3xl short-land:text-base font-extrabold tracking-tight text-white leading-tight line-clamp-2">
                       {currentHero.title}
                     </h2>
                     <MarqueeText
                       as="p"
                       text={currentHero.artist}
                       active
-                      className="text-sm sm:text-base short-land:text-xs font-semibold text-[#FA2D48]"
+                      className="text-xs sm:text-sm short-land:text-xs font-semibold text-[#FA2D48]"
                     />
                   </div>
 
@@ -699,7 +699,7 @@ export default function HomeExplore({
                   </button>
                 </div>
 
-                <p className="text-xs md:text-sm short-land:text-[11px] text-white/60 line-clamp-2 leading-relaxed pt-0.5">
+                <p className="text-xs md:text-sm short-land:text-[11px] text-white/60 line-clamp-2 short-land:line-clamp-1 leading-snug pt-0.5">
                   {currentHero.description}
                 </p>
               </div>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Play, Pause, SkipBack, SkipForward, Heart, Clock, Disc, X, Loader2,
-  Shuffle, Repeat, Repeat1, Moon, SunMoon,
+  Shuffle, Repeat, Repeat1, Moon, Sun,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getQualityPillLabel, type PlayerState } from '@/types/music';
@@ -66,9 +66,13 @@ export default function StandByDock({
   const [alwaysOn, setAlwaysOn] = useState(() => {
     try { return localStorage.getItem('veena_standby_always_on') === 'true'; } catch { return false; }
   });
-  const [nightDim, setNightDim] = useState(() => {
-    try { return localStorage.getItem('veena_standby_night_dim') === 'true'; } catch { return false; }
+  const [brightness, setBrightness] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('veena_standby_brightness') || '100');
+      return Number.isFinite(saved) ? Math.max(20, Math.min(100, Math.round(saved))) : 100;
+    } catch { return 100; }
   });
+  const [showBrightnessBar, setShowBrightnessBar] = useState(false);
   const [use24Hour, setUse24Hour] = useState(() => {
     try { return localStorage.getItem('veena_standby_24h') !== 'false'; } catch { return true; }
   });
@@ -89,18 +93,11 @@ export default function StandByDock({
     }
   });
 
-  // Sync Always-On state & auto-enable while charging if user hasn't set an explicit preference
+  // Always-On Display & Brightness remain pure user choices while StandBy Dock is active
   useEffect(() => {
-    const unsub = mediaNotificationService.subscribeCharging((charging) => {
-      try {
-        if (localStorage.getItem('veena_standby_always_on') === null) {
-          setAlwaysOn(charging);
-        }
-      } catch {}
-    });
     return () => {
-      unsub();
       mediaNotificationService.setKeepScreenOn(false);
+      mediaNotificationService.setScreenBrightness(-1);
       mediaNotificationService.setScreenOrientation('unspecified');
     };
   }, []);
@@ -109,6 +106,10 @@ export default function StandByDock({
     mediaNotificationService.setKeepScreenOn(alwaysOn);
   }, [alwaysOn]);
 
+  useEffect(() => {
+    mediaNotificationService.setScreenBrightness(brightness >= 99 ? -1 : brightness / 100);
+  }, [brightness]);
+
   const toggleAlwaysOn = () => {
     hapticSelection();
     setAlwaysOn((prev) => {
@@ -116,6 +117,18 @@ export default function StandByDock({
       try { localStorage.setItem('veena_standby_always_on', String(next)); } catch {}
       return next;
     });
+  };
+
+  const updateBrightness = (val: number) => {
+    const clamped = Math.max(20, Math.min(100, Math.round(val)));
+    setBrightness(clamped);
+    try { localStorage.setItem('veena_standby_brightness', String(clamped)); } catch {}
+  };
+
+  const handleBrightnessPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 1;
+    updateBrightness(20 + ratio * 80);
   };
 
   // Subtle OLED burn-in pixel shift every 60s when screen is kept awake in StandBy
@@ -162,15 +175,6 @@ export default function StandByDock({
     setUse24Hour((prev) => {
       const next = !prev;
       try { localStorage.setItem('veena_standby_24h', String(next)); } catch {}
-      return next;
-    });
-  };
-
-  const toggleNightDim = () => {
-    hapticSelection();
-    setNightDim((prev) => {
-      const next = !prev;
-      try { localStorage.setItem('veena_standby_night_dim', String(next)); } catch {}
       return next;
     });
   };
@@ -247,15 +251,15 @@ export default function StandByDock({
 
   return (
     <div
-      className={cn(
-        'fixed inset-0 z-[150] bg-black text-white flex flex-col landscape:flex-row items-center justify-center landscape:justify-center px-4 sm:px-8 md:px-12 py-8 landscape:py-4 gap-4 landscape:gap-0 select-none overflow-hidden veena-fade-in transition-opacity duration-500',
-        nightDim ? 'opacity-55' : 'opacity-100'
-      )}
+      className="fixed inset-0 z-[150] bg-black text-white flex flex-col landscape:flex-row items-center justify-center landscape:justify-center px-4 sm:px-8 md:px-12 py-8 landscape:py-4 select-none overflow-hidden veena-fade-in"
       style={{
         paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))',
         paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))',
         paddingLeft: 'max(2rem, env(safe-area-inset-left, 0px))',
         paddingRight: 'max(2rem, env(safe-area-inset-right, 0px))',
+      }}
+      onClick={() => {
+        if (showBrightnessBar) setShowBrightnessBar(false);
       }}
     >
       {/* Absolute top controls with notch/cutout safe-area padding */}
@@ -266,6 +270,7 @@ export default function StandByDock({
           paddingLeft: 'max(1.5rem, env(safe-area-inset-left, 0px))',
           paddingRight: 'max(1.5rem, env(safe-area-inset-right, 0px))',
         }}
+        onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
@@ -273,27 +278,28 @@ export default function StandByDock({
           aria-checked={alwaysOn}
           aria-label="Always On Display"
           onClick={toggleAlwaysOn}
-          className="group flex items-center gap-2 py-1 pr-2 text-left transition-transform active:scale-95"
+          className="group flex items-center py-1.5 pr-3 text-left transition-transform active:scale-95"
         >
-          <span
-            className={cn(
-              'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors duration-300',
-              alwaysOn ? 'bg-white/30' : 'bg-white/10'
-            )}
-          >
+          <span className="relative inline-flex w-6 h-3 items-center mr-2.5 flex-shrink-0">
             <span
               className={cn(
-                'inline-block h-3 w-3 rounded-full transition-all duration-300',
+                'block h-[1px] w-full transition-colors duration-300',
+                alwaysOn ? 'bg-[#D4AF37]/65' : 'bg-white/20'
+              )}
+            />
+            <span
+              className={cn(
+                'absolute top-1/2 -translate-y-1/2 h-[5px] w-2.5 transition-all duration-300',
                 alwaysOn
-                  ? 'translate-x-3.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.4)]'
-                  : 'translate-x-0.5 bg-white/40'
+                  ? 'translate-x-3.5 bg-[#E6C76A] shadow-[0_0_8px_rgba(230,199,106,0.55)]'
+                  : 'translate-x-0 bg-white/35'
               )}
             />
           </span>
           <span
             className={cn(
-              'text-[11px] font-medium tracking-wide transition-colors duration-300',
-              alwaysOn ? 'text-white/80' : 'text-white/35 group-hover:text-white/55'
+              'text-[11px] font-medium tracking-[0.06em] transition-colors duration-300',
+              alwaysOn ? 'text-white/90' : 'text-white/35 group-hover:text-white/60'
             )}
           >
             Always On
@@ -309,61 +315,110 @@ export default function StandByDock({
           <div />
         )}
 
-        <div className="flex items-center gap-1.5">
-          {/* Night Dim Toggle */}
+        <div className="relative flex items-center space-x-3">
+          {/* Custom Brightness Trigger */}
           <button
-            onClick={toggleNightDim}
+            type="button"
+            onClick={() => {
+              hapticSelection();
+              setShowBrightnessBar((v) => !v);
+            }}
             className={cn(
-              'w-9 h-9 rounded-full flex items-center justify-center border transition-all active:scale-90',
-              nightDim
-                ? 'bg-amber-400/20 border-amber-300/40 text-amber-200'
-                : 'bg-white/[0.08] border-white/20 text-white/70 hover:text-white'
+              'flex items-center px-1.5 py-1.5 text-[11px] font-mono tracking-wide transition-colors active:scale-95',
+              showBrightnessBar || brightness < 100 ? 'text-[#E6C76A]' : 'text-white/55 hover:text-white'
             )}
-            aria-label="Toggle Night Dim"
-            title="Night Dim"
+            aria-label="Adjust Brightness"
+            title="Screen Brightness"
           >
-            <SunMoon size={14} />
+            <Sun size={13} className="mr-1.5" />
+            <span className="tabular-nums">{brightness}%</span>
           </button>
 
           {/* 12h / 24h Toggle */}
           <button
+            type="button"
             onClick={toggleClockFormat}
-            className="min-h-[36px] px-2.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 backdrop-blur-2xl border border-white/20 text-[11px] font-mono font-bold text-white/80 transition-all"
+            className="px-1.5 py-1.5 text-[11px] font-mono font-medium tracking-wider text-white/60 hover:text-white active:scale-95 transition-colors"
             title="Toggle 12h/24h Clock"
           >
             {use24Hour ? '24H' : '12H'}
           </button>
 
-          {/* Clock Theme Switcher Button */}
+          {/* Clock Theme Switcher */}
           <button
+            type="button"
             onClick={handleCycleTheme}
-            className="flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 backdrop-blur-2xl border border-white/20 text-xs font-medium text-white/80 transition-all shadow-[inset_0_1px_1px_rgba(255,255,255,0.25)]"
+            className="flex items-center px-1.5 py-1.5 text-[11px] font-medium tracking-wide text-white/65 hover:text-white active:scale-95 transition-colors"
             title="Switch Clock Style"
           >
-            <Clock size={13} className="text-white/70" />
-            <span className="capitalize">{theme === 'orbit' ? 'Orbit' : theme === 'digital' ? 'Digital' : 'Matrix'}</span>
+            <Clock size={12} className="mr-1.5 text-white/50" />
+            <span>{theme === 'orbit' ? 'Orbit' : theme === 'digital' ? 'Digital' : 'Matrix'}</span>
           </button>
 
           {/* Close Button */}
           {onClose && (
             <button
+              type="button"
               onClick={() => {
                 hapticSelection();
                 onClose();
               }}
-              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-90 flex items-center justify-center text-white/70 hover:text-white transition-all"
+              className="p-1.5 text-white/45 hover:text-white active:scale-90 transition-colors"
               aria-label="Exit StandBy"
             >
-              <X size={15} />
+              <X size={16} />
             </button>
+          )}
+
+          {/* Sleek Hairline Brightness Scrubber */}
+          {showBrightnessBar && (
+            <div className="absolute right-0 top-10 z-30 w-52 rounded-xl bg-[#0B0B0D]/95 border border-white/[0.12] px-3.5 py-3 shadow-[0_18px_48px_rgba(0,0,0,0.9)] veena-fade-in">
+              <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-[0.16em] text-white/50 mb-2.5">
+                <span>Brightness</span>
+                <span className="text-[#E6C76A] tabular-nums">{brightness}%</span>
+              </div>
+              <div
+                onPointerDown={(e) => {
+                  try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                  handleBrightnessPointer(e);
+                  hapticLight();
+                }}
+                onPointerMove={(e) => {
+                  if (e.buttons > 0) handleBrightnessPointer(e);
+                }}
+                onPointerUp={(e) => {
+                  try { e.currentTarget.releasePointerCapture(e.pointerId); } catch {}
+                }}
+                role="slider"
+                aria-label="StandBy Brightness"
+                aria-valuemin={20}
+                aria-valuemax={100}
+                aria-valuenow={brightness}
+                className="relative h-5 flex items-center cursor-pointer touch-none"
+              >
+                <div className="relative w-full h-[2px] bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full bg-[#E6C76A]"
+                    style={{ width: `${Math.max(0, Math.min(100, ((brightness - 20) / 80) * 100))}%` }}
+                  />
+                </div>
+                <div
+                  className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-white shadow-[0_0_8px_rgba(255,255,255,0.6)] pointer-events-none"
+                  style={{ left: `${Math.max(0, Math.min(100, ((brightness - 20) / 80) * 100))}%` }}
+                />
+              </div>
+            </div>
           )}
         </div>
       </div>
 
-      {/* Wrapper with subtle OLED pixel shift when charging */}
+      {/* Wrapper with subtle OLED pixel shift + smooth dimmer luminance */}
       <div
-        className="w-full h-full flex flex-col landscape:flex-row items-center justify-center transition-transform duration-1000 ease-out"
-        style={{ transform: `translate3d(${shift.x}px, ${shift.y}px, 0)` }}
+        className="w-full h-full flex flex-col landscape:flex-row items-center justify-center transition-all duration-300 ease-out"
+        style={{
+          transform: `translate3d(${shift.x}px, ${shift.y}px, 0)`,
+          opacity: 0.3 + (brightness / 100) * 0.7,
+        }}
       >
         {/* ========================================================= */}
         {/* CLOCK MODULE (Top in portrait, Left in landscape)          */}
@@ -371,9 +426,9 @@ export default function StandByDock({
         <div className="flex flex-col items-center justify-center w-full landscape:flex-1 landscape:w-1/2 landscape:h-full">
           {theme === 'orbit' && (
             <div className="relative flex flex-col items-center justify-center">
-              <OrbitSpikeClock />
+              <OrbitSpikeClock use24Hour={use24Hour} />
               <p className="mt-2 text-xs font-mono tracking-widest text-white/50 uppercase">
-                {dayName} • {monthName} {dateNum}
+                {dayName} • {monthName} {dateNum}{!use24Hour ? ` • ${ampm}` : ''}
               </p>
             </div>
           )}
@@ -591,15 +646,15 @@ export default function StandByDock({
               </div>
 
               {sleepBadgeText && (
-                <div className="flex justify-center pt-0.5">
+                <div className="flex justify-center pt-1">
                   <button
                     onClick={() => {
                       hapticSelection();
                       onOpenSleepTimer?.();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-300/30 text-[11px] font-mono text-amber-200 active:scale-95"
+                    className="inline-flex items-center text-[11px] font-mono text-[#E6C76A]/80 hover:text-[#E6C76A] active:scale-95 transition-colors"
                   >
-                    <Moon size={11} className="fill-amber-300 text-amber-300" />
+                    <Moon size={11} className="mr-1.5 text-[#E6C76A]" />
                     <span>Sleep in {sleepBadgeText}</span>
                   </button>
                 </div>

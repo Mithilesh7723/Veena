@@ -1197,6 +1197,27 @@ public class MediaNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setScreenBrightness(PluginCall call) {
+        final float level = call.getFloat("level", -1.0f);
+        if (getActivity() != null) {
+            getActivity().runOnUiThread(() -> {
+                try {
+                    android.view.Window window = getActivity().getWindow();
+                    if (window == null) return;
+                    WindowManager.LayoutParams lp = window.getAttributes();
+                    lp.screenBrightness = level < 0f
+                            ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                            : Math.max(0.05f, Math.min(1.0f, level));
+                    window.setAttributes(lp);
+                } catch (Exception ignored) {}
+            });
+        }
+        JSObject ret = new JSObject();
+        ret.put("level", level);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void getChargingStatus(PluginCall call) {
         boolean charging = lastChargingState;
         try {

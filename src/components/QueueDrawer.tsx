@@ -62,6 +62,9 @@ export default function QueueDrawer({
 
   const isDraggingRef = React.useRef<boolean>(false);
   const touchStartYRef = React.useRef<number>(0);
+  const lastClientYRef = React.useRef<number>(0);
+  const scrollStartTopRef = React.useRef<number>(0);
+  const autoScrollRafRef = React.useRef<number | null>(null);
   const activeDragIndexRef = React.useRef<number | null>(null);
   const hoverTargetIndexRef = React.useRef<number | null>(null);
 
@@ -278,6 +281,8 @@ export default function QueueDrawer({
   // Start drag reorder ONLY from Grip handle
   const startGripDrag = React.useCallback((idx: number, clientY: number) => {
     touchStartYRef.current = clientY;
+    lastClientYRef.current = clientY;
+    scrollStartTopRef.current = scrollContainerRef.current?.scrollTop || 0;
     isDraggingRef.current = true;
     activeDragIndexRef.current = idx;
     hoverTargetIndexRef.current = idx;
@@ -285,24 +290,37 @@ export default function QueueDrawer({
     setHoverTargetIndex(idx);
     setDragOffsetY(0);
 
-    const firstItem = scrollContainerRef.current?.querySelector('[data-queue-index]');
-    if (firstItem) {
-      itemHeightRef.current = firstItem.getBoundingClientRect().height + 6;
+    const rows = scrollContainerRef.current?.querySelectorAll<HTMLElement>('[data-queue-index]');
+    if (rows && rows.length >= 2) {
+      const r0 = rows[0].getBoundingClientRect();
+      const r1 = rows[1].getBoundingClientRect();
+      const measuredStep = r1.top - r0.top;
+      itemHeightRef.current = measuredStep > 32 ? measuredStep : (r0.height + 6);
+    } else if (rows && rows.length === 1) {
+      itemHeightRef.current = rows[0].getBoundingClientRect().height + 6;
     }
     hapticMedium();
   }, []);
 
   const updateGripDrag = React.useCallback((clientY: number) => {
     if (!isDraggingRef.current) return;
-    const delta = clientY - touchStartYRef.current;
-    setDragOffsetY(delta);
-
+    lastClientYRef.current = clientY;
     const from = activeDragIndexRef.current;
     if (from === null) return;
-    const step = Math.max(48, itemHeightRef.current || 56);
-    const shift = Math.round(delta / step);
+
+    const currentScrollTop = scrollContainerRef.current?.scrollTop || 0;
+    const scrollDelta = currentScrollTop - scrollStartTopRef.current;
+    const step = Math.max(48, itemHeightRef.current || 64);
+
     const minBound = from > queueIndex ? queueIndex + 1 : 0;
     const maxBound = from < queueIndex ? Math.max(0, queueIndex - 1) : Math.max(0, queue.length - 1);
+    const minDeltaPx = (minBound - from) * step - 12;
+    const maxDeltaPx = (maxBound - from) * step + 12;
+    const rawDelta = (clientY - touchStartYRef.current) + scrollDelta;
+    const clampedDelta = Math.max(minDeltaPx, Math.min(maxDeltaPx, rawDelta));
+    setDragOffsetY(clampedDelta);
+
+    const shift = Math.round(clampedDelta / step);
     const matchedIdx = Math.max(minBound, Math.min(maxBound, from + shift));
 
     if (matchedIdx !== hoverTargetIndexRef.current) {
@@ -310,18 +328,13 @@ export default function QueueDrawer({
       setHoverTargetIndex(matchedIdx);
       hapticLight();
     }
-
-    if (scrollContainerRef.current) {
-      const containerRect = scrollContainerRef.current.getBoundingClientRect();
-      if (clientY < containerRect.top + 56) {
-        scrollContainerRef.current.scrollTop -= 12;
-      } else if (clientY > containerRect.bottom - 56) {
-        scrollContainerRef.current.scrollTop += 12;
-      }
-    }
   }, [queue.length, queueIndex]);
 
   const finishGripDrag = React.useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
     if (!isDraggingRef.current) return;
     const from = activeDragIndexRef.current;
     const to = hoverTargetIndexRef.current;
@@ -339,9 +352,39 @@ export default function QueueDrawer({
 
   React.useEffect(() => {
     if (activeDragIndex === null) return;
+
+    const autoScrollTick = () => {
+      if (!isDraggingRef.current) return;
+      const container = scrollContainerRef.current;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        const edgeZone = 72;
+        const y = lastClientYRef.current;
+        let speed = 0;
+        if (y < rect.top + edgeZone) {
+          const factor = Math.min(1, (rect.top + edgeZone - y) / edgeZone);
+          speed = -Math.max(3, Math.round(factor * 14));
+        } else if (y > rect.bottom - edgeZone) {
+          const factor = Math.min(1, (y - (rect.bottom - edgeZone)) / edgeZone);
+          speed = Math.max(3, Math.round(factor * 14));
+        }
+        if (speed !== 0) {
+          const prevScroll = container.scrollTop;
+          const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+          const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + speed));
+          if (nextScroll !== prevScroll) {
+            container.scrollTop = nextScroll;
+            updateGripDrag(lastClientYRef.current);
+          }
+        }
+      }
+      autoScrollRafRef.current = requestAnimationFrame(autoScrollTick);
+    };
+    autoScrollRafRef.current = requestAnimationFrame(autoScrollTick);
+
     const onTouchMove = (e: TouchEvent) => {
       if (e.cancelable) e.preventDefault();
-      updateGripDrag(e.touches[0].clientY);
+      if (e.touches[0]) updateGripDrag(e.touches[0].clientY);
     };
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerType === 'mouse') updateGripDrag(e.clientY);
@@ -353,12 +396,20 @@ export default function QueueDrawer({
     window.addEventListener('touchcancel', onEnd);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('blur', onEnd);
     return () => {
+      if (autoScrollRafRef.current !== null) {
+        cancelAnimationFrame(autoScrollRafRef.current);
+        autoScrollRafRef.current = null;
+      }
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onEnd);
       window.removeEventListener('touchcancel', onEnd);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      window.removeEventListener('blur', onEnd);
     };
   }, [activeDragIndex, updateGripDrag, finishGripDrag]);
 
@@ -659,7 +710,7 @@ export default function QueueDrawer({
                           <div
                             onTouchStart={(e) => {
                               e.stopPropagation();
-                              startGripDrag(idx, e.touches[0].clientY);
+                              if (e.touches[0]) startGripDrag(idx, e.touches[0].clientY);
                             }}
                             onPointerDown={(e) => {
                               if (e.pointerType === 'mouse') {
@@ -667,8 +718,9 @@ export default function QueueDrawer({
                                 startGripDrag(idx, e.clientY);
                               }
                             }}
-                            style={{ touchAction: 'none' }}
-                            className="p-1.5 rounded-lg text-white/40 hover:text-white cursor-grab active:cursor-grabbing select-none"
+                            onContextMenu={(e) => e.preventDefault()}
+                            style={{ touchAction: 'none', WebkitUserSelect: 'none' }}
+                            className="p-2 -m-0.5 rounded-lg text-white/40 hover:text-white cursor-grab active:cursor-grabbing select-none"
                             title="Drag to reorder"
                             aria-label="Drag to reorder"
                           >

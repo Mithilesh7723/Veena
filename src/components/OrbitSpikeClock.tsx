@@ -4,9 +4,10 @@ import { cn } from '@/lib/utils';
 interface OrbitSpikeClockProps {
   className?: string;
   size?: number; // Size in px
+  use24Hour?: boolean;
 }
 
-export default function OrbitSpikeClock({ className, size }: OrbitSpikeClockProps) {
+export default function OrbitSpikeClock({ className, size, use24Hour = true }: OrbitSpikeClockProps) {
   const [time, setTime] = useState(() => new Date());
   
   // Continuous rotation angles to ensure seamless monotonic ticking without rewind glitches
@@ -44,7 +45,9 @@ export default function OrbitSpikeClock({ className, size }: OrbitSpikeClockProp
     return () => clearInterval(interval);
   }, []);
 
-  const hours = time.getHours();
+  const rawHours = time.getHours();
+  const hours = use24Hour ? rawHours : (rawHours % 12 || 12);
+  const ampm = rawHours >= 12 ? 'PM' : 'AM';
   const minutes = time.getMinutes();
 
   // Spikes array from 0 to 59
@@ -155,7 +158,7 @@ export default function OrbitSpikeClock({ className, size }: OrbitSpikeClockProp
 
       {/* ── 3. BOLD HOUR DISPLAY (Centered at 50%, 50%) ── */}
       <div
-        className="absolute inset-0 m-auto flex items-center justify-center font-black text-white tracking-tighter z-[8] select-none pointer-events-none drop-shadow-[0_0_20px_rgba(255,255,255,0.15)] text-center"
+        className="absolute inset-0 m-auto flex flex-col items-center justify-center font-black text-white tracking-tighter z-[8] select-none pointer-events-none drop-shadow-[0_0_20px_rgba(255,255,255,0.15)] text-center"
         style={{
           width: 'calc(var(--clock-size) * 0.28)',
           height: 'calc(var(--clock-size) * 0.28)',
@@ -163,7 +166,15 @@ export default function OrbitSpikeClock({ className, size }: OrbitSpikeClockProp
           lineHeight: 1,
         }}
       >
-        {hours.toString().padStart(2, '0')}
+        <span>{hours.toString().padStart(2, '0')}</span>
+        {!use24Hour && (
+          <span
+            className="font-mono font-semibold tracking-[0.18em] text-white/45 mt-0.5"
+            style={{ fontSize: 'calc(var(--clock-size) * 0.045)' }}
+          >
+            {ampm}
+          </span>
+        )}
       </div>
 
       {/* ── 4. RIGHT ACTIVE MINUTE CAPSULE INDICATOR (Minute shown at start/left of arc) ── */}

@@ -28,6 +28,7 @@ interface MediaNotificationPluginType {
     queueSize?: number;
   }): Promise<void>;
   setKeepScreenOn(options: { enable: boolean }): Promise<{ enabled: boolean }>;
+  setScreenBrightness(options: { level: number }): Promise<{ level: number }>;
   getChargingStatus(): Promise<{ charging: boolean }>;
   openWifiSettings(): Promise<void>;
   openHotspotSettings(): Promise<void>;
@@ -487,6 +488,14 @@ class MediaNotificationService {
     if (Capacitor.isNativePlatform()) {
       try {
         await NativeMediaNotification.setKeepScreenOn({ enable });
+      } catch {}
+    }
+  }
+
+  async setScreenBrightness(level: number): Promise<void> {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await NativeMediaNotification.setScreenBrightness({ level });
       } catch {}
     }
   }

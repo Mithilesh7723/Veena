@@ -117,6 +117,8 @@ export class AudioEngine {
   private _crossfadeInEl: HTMLAudioElement | null = null;
   private _crossfadeTimer: number | null = null;
   private _rampTimer: number | null = null;
+  private _playPauseFadeId = 0;
+  private _activeFadeFrac = 1.0;
   private _resolvingFallbackReqId = 0;
   private _streamLoadWatchdog: number | null = null;
   private _playInFlight = false;
@@ -854,6 +856,64 @@ export class AudioEngine {
     }
   }
 
+  private setActiveOutputLevel(frac: number, el: HTMLAudioElement | null = this.audioEl) {
+    const clampedFrac = Math.max(0, Math.min(1, frac));
+    this._activeFadeFrac = clampedFrac;
+    const target = this.getEffectiveVolume() * clampedFrac;
+    if (!el) {
+      this.setGainImmediate(target);
+      return;
+    }
+    const isWebAudio = (el === this.corsAudio && this.webAudioConnected && this.gainNode) || this._deckWebAudioNodes.has(el);
+    try {
+      if (isWebAudio && this.gainNode) {
+        if (el === this.corsAudio) this.corsAudio.volume = 1.0;
+        const deck = this._deckWebAudioNodes.get(el);
+        if (deck && el !== this.corsAudio) deck.gain.gain.value = 1.0;
+        this.setGainImmediate(target);
+      } else {
+        el.volume = target;
+      }
+    } catch (_) {}
+  }
+
+  private runVolumeRamp(
+    el: HTMLAudioElement,
+    fromFrac: number,
+    toFrac: number,
+    durationMs: number,
+    shouldContinue: () => boolean,
+    onDone?: () => void
+  ) {
+    this.cancelRampTimer();
+    const steps = Math.max(6, Math.round(durationMs / 22));
+    const stepMs = Math.max(15, Math.floor(durationMs / steps));
+    let step = 0;
+    this.setActiveOutputLevel(fromFrac, el);
+
+    const tick = () => {
+      if (!shouldContinue()) {
+        this._rampTimer = null;
+        return;
+      }
+      step++;
+      const t = step / steps;
+      // Smooth ease-out when fading in, ease-in when fading out
+      const eased = toFrac >= fromFrac ? (1 - Math.pow(1 - t, 1.8)) : Math.pow(1 - t, 1.8);
+      const frac = toFrac >= fromFrac
+        ? fromFrac + (toFrac - fromFrac) * eased
+        : toFrac + (fromFrac - toFrac) * eased;
+      this.setActiveOutputLevel(frac, el);
+      if (step < steps) {
+        this._rampTimer = window.setTimeout(tick, stepMs);
+      } else {
+        this._rampTimer = null;
+        onDone?.();
+      }
+    };
+    this._rampTimer = window.setTimeout(tick, stepMs);
+  }
+
   private setGainImmediate(val: number) {
     if (!this.gainNode) return;
     try {
@@ -865,6 +925,8 @@ export class AudioEngine {
   }
 
   private async fadeOutAndClearAll(reqId: number, durationMs = 100) {
+    ++this._playPauseFadeId;
+    this._activeFadeFrac = 1.0;
     this.cancelRampTimer();
     this._switchingTracks = true;
     try {
@@ -901,43 +963,16 @@ export class AudioEngine {
     }
   }
 
-  private rampInActiveVolume(el: HTMLAudioElement, reqId: number, durationMs = 120) {
-    this.cancelRampTimer();
-    const target = this.getEffectiveVolume();
-    const isWebAudio = el === this.corsAudio && this.webAudioConnected && this.gainNode;
-    try {
-      if (isWebAudio && this.gainNode) {
-        this.setGainImmediate(0);
-      } else {
-        el.volume = 0;
-      }
-    } catch (_) {}
-
-    const steps = 6;
-    const stepMs = Math.max(15, Math.floor(durationMs / steps));
-    let cur = 0;
-    const tick = () => {
-      if (this._loadRequestId !== reqId || this.audioEl !== el || this._partySyncMode) {
-        this._rampTimer = null;
-        return;
-      }
-      cur++;
-      const v = target * (cur / steps);
-      try {
-        if (el === this.corsAudio && this.webAudioConnected && this.gainNode) {
-          this.corsAudio.volume = 1.0;
-          this.setGainImmediate(v);
-        } else {
-          el.volume = v;
-        }
-      } catch (_) {}
-      if (cur < steps) {
-        this._rampTimer = window.setTimeout(tick, stepMs);
-      } else {
-        this._rampTimer = null;
-      }
-    };
-    this._rampTimer = window.setTimeout(tick, stepMs);
+  private rampInActiveVolume(el: HTMLAudioElement, reqId: number, durationMs = 220) {
+    const fadeId = ++this._playPauseFadeId;
+    this.runVolumeRamp(
+      el,
+      0,
+      1,
+      durationMs,
+      () => this._loadRequestId === reqId && this._playPauseFadeId === fadeId && this.audioEl === el && !this._partySyncMode,
+      () => { this._activeFadeFrac = 1.0; }
+    );
   }
 
   private resolvePendingSyncPlay() {
@@ -1264,11 +1299,37 @@ export class AudioEngine {
         this.armStreamLoadWatchdog(this._loadRequestId, this.audioEl, 8500);
       }
 
+      const activeEl = this.audioEl;
+      const wasPaused = activeEl.paused;
+      const shouldFadeIn = !fromLoadTrack && origin === 'local' && !this._partySyncMode && !this._muted && this.getEffectiveVolume() > 0;
+      const playFadeId = ++this._playPauseFadeId;
+      const reqId = this._loadRequestId;
+      const startFrac = wasPaused ? 0 : Math.min(1, Math.max(0, this._activeFadeFrac));
+      if (shouldFadeIn) {
+        this.cancelRampTimer();
+        this.setActiveOutputLevel(startFrac, activeEl);
+      } else {
+        this.setActiveOutputLevel(1, activeEl);
+      }
+
       this.markPendingPlayOrigin(origin);
       try {
-        await this.audioEl.play();
+        await activeEl.play();
         this.emitPlayState(true, origin);
+        if (shouldFadeIn && this._playPauseFadeId === playFadeId && this._loadRequestId === reqId && this.audioEl === activeEl) {
+          this.runVolumeRamp(
+            activeEl,
+            startFrac,
+            1,
+            220,
+            () => this._playPauseFadeId === playFadeId && this._loadRequestId === reqId && this.audioEl === activeEl && !this._partySyncMode && this._isPlaying,
+            () => { this._activeFadeFrac = 1.0; }
+          );
+        }
       } catch (err: any) {
+        if (shouldFadeIn && this._playPauseFadeId === playFadeId) {
+          this.setActiveOutputLevel(1, activeEl);
+        }
         this.markPendingPlayOrigin('local');
         if (err?.name === 'AbortError') {
           return;
@@ -1294,16 +1355,50 @@ export class AudioEngine {
     }
   }
 
-  pause(origin: 'local' | 'remote' = 'local') {
+  pause(origin: 'local' | 'remote' = 'local', immediate = false) {
     this.cancelActiveCrossfade();
     this.clearStreamLoadWatchdog();
     this.onBuffering?.(false);
     ++this._syncPlayId;
     this.resolvePendingSyncPlay();
-    if (!this.audioEl) return;
+    const activeEl = this.audioEl;
+    if (!activeEl) return;
+
+    const pauseFadeId = ++this._playPauseFadeId;
+    const reqId = this._loadRequestId;
+    const shouldFadeOut =
+      !immediate &&
+      origin === 'local' &&
+      !this._partySyncMode &&
+      !activeEl.paused &&
+      !this._muted &&
+      this.getEffectiveVolume() > 0;
+
     this.markPendingPlayOrigin(origin);
-    this.audioEl.pause();
     this.emitPlayState(false, origin);
+    this.syncMediaSessionState(false);
+
+    if (!shouldFadeOut) {
+      this.cancelRampTimer();
+      activeEl.pause();
+      this.setActiveOutputLevel(1, activeEl);
+      return;
+    }
+
+    const startFrac = Math.max(0.05, Math.min(1, this._activeFadeFrac || 1));
+    this.runVolumeRamp(
+      activeEl,
+      startFrac,
+      0,
+      200,
+      () => this._playPauseFadeId === pauseFadeId && this._loadRequestId === reqId && this.audioEl === activeEl && !this._partySyncMode,
+      () => {
+        if (this._playPauseFadeId !== pauseFadeId || this._loadRequestId !== reqId || this.audioEl !== activeEl) return;
+        try { activeEl.pause(); } catch (_) {}
+        // Restore element volume/gain cleanly while paused so seek or volume changes remain ready
+        this.setActiveOutputLevel(1, activeEl);
+      }
+    );
   }
 
   togglePlay() {
