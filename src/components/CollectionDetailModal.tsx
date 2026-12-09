@@ -116,7 +116,7 @@ export default function CollectionDetailModal({
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    await savePlaylist(newPl);
+    await savePlaylist(newPl, { allowAutoSuffix: true });
     setSavedToLib(true);
   };
 

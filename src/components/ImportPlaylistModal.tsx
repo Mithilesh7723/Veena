@@ -8,6 +8,7 @@ import {
   type ImportProgress,
 } from '@/services/playlistImport';
 import { registerBackHandler } from '@/services/backHandler';
+import { getAllPlaylists, getPlaylistNameError } from '@/services/offlineStorage';
 import { hapticMedium, hapticSelection, hapticSuccess } from '@/services/haptics';
 import { CachedImage } from './ui/CachedImage';
 
@@ -30,6 +31,7 @@ export default function ImportPlaylistModal({
   const [customTitle, setCustomTitle] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ImportProgress>({ processed: 0, matched: 0, total: 0, currentTitle: '' });
+  const [existingPlaylists, setExistingPlaylists] = useState<import('@/types/music').Playlist[]>([]);
   const onCloseRef = useRef(onClose);
   const stepRef = useRef(step);
   onCloseRef.current = onClose;
@@ -62,8 +64,11 @@ export default function ImportPlaylistModal({
       if (!data.tracks?.length) {
         throw new Error('No readable tracks found in this playlist link');
       }
+      const existing = await getAllPlaylists();
+      setExistingPlaylists(existing);
       setMeta(data);
       setCustomTitle(data.title);
+      setError(getPlaylistNameError(existing, data.title));
       setStep('review');
     } catch (err: any) {
       setError(err?.message || 'Unable to load playlist link');
@@ -73,7 +78,15 @@ export default function ImportPlaylistModal({
 
   const handleImport = async () => {
     if (!meta) return;
+    const latest = await getAllPlaylists();
+    setExistingPlaylists(latest);
+    const conflictErr = getPlaylistNameError(latest, customTitle);
+    if (conflictErr) {
+      setError(conflictErr);
+      return;
+    }
     hapticMedium();
+    setError(null);
     setStep('importing');
     setProgress({ processed: 0, matched: 0, total: Math.min(meta.tracks.length, 60), currentTitle: meta.tracks[0]?.title || '' });
     try {
@@ -192,7 +205,11 @@ export default function ImportPlaylistModal({
               <input
                 type="text"
                 value={customTitle}
-                onChange={(e) => setCustomTitle(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setCustomTitle(v);
+                  setError(getPlaylistNameError(existingPlaylists, v));
+                }}
                 placeholder="Playlist Name"
                 className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2 text-sm text-white outline-none border border-white/15 focus:border-[#FA2D48]"
               />
@@ -211,7 +228,7 @@ export default function ImportPlaylistModal({
               <button
                 type="button"
                 onClick={handleImport}
-                disabled={!customTitle.trim()}
+                disabled={!customTitle.trim() || Boolean(error)}
                 className="flex-1 py-2.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-45 text-white text-xs font-semibold shadow-md"
               >
                 Import {Math.min(meta.tracks.length, 60)} Songs

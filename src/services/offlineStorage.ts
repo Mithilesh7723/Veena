@@ -404,15 +404,88 @@ export async function toggleDownloadTrack(
 
 // ---- Playlist CRUD ---------------------------------------------------------
 
+const RESERVED_PLAYLIST_NAMES = new Set(['liked songs', 'on this device']);
+
+export class DuplicatePlaylistNameError extends Error {
+  constructor(name: string) {
+    super(`A playlist named "${name.trim()}" already exists`);
+    this.name = 'DuplicatePlaylistNameError';
+  }
+}
+
+export function normalizePlaylistName(title: string): string {
+  return (title || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function findConflictingPlaylist(
+  playlists: Playlist[],
+  title: string,
+  excludeId?: string
+): { conflict: boolean; reason?: 'reserved' | 'duplicate' } {
+  const norm = normalizePlaylistName(title);
+  if (!norm) return { conflict: false };
+  if (RESERVED_PLAYLIST_NAMES.has(norm) && excludeId !== LIKED_PLAYLIST_ID) {
+    return { conflict: true, reason: 'reserved' };
+  }
+  const dup = playlists.some((p) => p.id !== excludeId && normalizePlaylistName(p.title) === norm);
+  return dup ? { conflict: true, reason: 'duplicate' } : { conflict: false };
+}
+
+export function getPlaylistNameError(
+  playlists: Playlist[],
+  title: string,
+  excludeId?: string
+): string | null {
+  const res = findConflictingPlaylist(playlists, title, excludeId);
+  if (!res.conflict) return null;
+  return res.reason === 'reserved'
+    ? 'This name is reserved for a built-in library section'
+    : 'A playlist with this name already exists';
+}
+
+export async function isPlaylistNameTaken(title: string, excludeId?: string): Promise<boolean> {
+  const pls = await getAllPlaylists();
+  return findConflictingPlaylist(pls, title, excludeId).conflict;
+}
+
+export async function generateUniquePlaylistName(baseTitle: string, excludeId?: string): Promise<string> {
+  const clean = (baseTitle || '').trim().replace(/\s+/g, ' ') || 'Playlist';
+  const pls = await getAllPlaylists();
+  if (!findConflictingPlaylist(pls, clean, excludeId).conflict) return clean;
+  let suffix = 2;
+  while (suffix < 1000) {
+    const candidate = `${clean} (${suffix})`;
+    if (!findConflictingPlaylist(pls, candidate, excludeId).conflict) return candidate;
+    suffix++;
+  }
+  return `${clean} (${Date.now()})`;
+}
+
 export function emitPlaylistsUpdated() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('veena_playlists_updated'));
   }
 }
 
-export async function savePlaylist(playlist: Playlist): Promise<void> {
-  await idbPut(STORES.PLAYLISTS, { ...playlist, updatedAt: Date.now() });
+export async function savePlaylist(
+  playlist: Playlist,
+  options?: { allowAutoSuffix?: boolean }
+): Promise<Playlist> {
+  const trimmedTitle = (playlist.title || '').trim().replace(/\s+/g, ' ') || 'Playlist';
+  const all = await getAllPlaylists();
+  const conflict = findConflictingPlaylist(all, trimmedTitle, playlist.id);
+  let finalTitle = trimmedTitle;
+  if (conflict.conflict) {
+    if (options?.allowAutoSuffix) {
+      finalTitle = await generateUniquePlaylistName(trimmedTitle, playlist.id);
+    } else {
+      throw new DuplicatePlaylistNameError(trimmedTitle);
+    }
+  }
+  const saved: Playlist = { ...playlist, title: finalTitle, updatedAt: Date.now() };
+  await idbPut(STORES.PLAYLISTS, saved);
   emitPlaylistsUpdated();
+  return saved;
 }
 
 export async function getPlaylist(id: string): Promise<Playlist | undefined> {
@@ -429,10 +502,14 @@ export async function deletePlaylist(id: string): Promise<void> {
 }
 
 export async function renamePlaylist(id: string, newTitle: string): Promise<Playlist | undefined> {
-  const trimmed = newTitle.trim();
+  const trimmed = newTitle.trim().replace(/\s+/g, ' ');
   if (!trimmed || id === LIKED_PLAYLIST_ID) return undefined;
   const existing = await getPlaylist(id);
   if (!existing) return undefined;
+  const all = await getAllPlaylists();
+  if (findConflictingPlaylist(all, trimmed, id).conflict) {
+    throw new DuplicatePlaylistNameError(trimmed);
+  }
   const updated: Playlist = { ...existing, title: trimmed, updatedAt: Date.now() };
   await idbPut(STORES.PLAYLISTS, updated);
   emitPlaylistsUpdated();

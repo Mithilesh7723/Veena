@@ -53,6 +53,12 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+
 /**
  * Embedded HTTP + RFC 6455 WebSocket Server for VEENA Party Mode.
  * Enables zero-setup, standalone Wi-Fi / Hotspot audio synchronization.
@@ -1627,7 +1633,194 @@ public class PartyServer {
         }
     }
 
-    private static HttpURLConnection openInnerTubeStreamConn(String targetUrl, String ua, String rangeHeader) throws IOException {
+    private static final class FastHttpResponse implements AutoCloseable {
+        final int status;
+        final Map<String, String> headers;
+        final InputStream body;
+        final Socket socket;
+
+        FastHttpResponse(int status, Map<String, String> headers, InputStream body, Socket socket) {
+            this.status = status;
+            this.headers = headers;
+            this.body = body;
+            this.socket = socket;
+        }
+
+        String header(String key) {
+            return headers.get(key.toLowerCase());
+        }
+
+        @Override
+        public void close() {
+            try { if (body != null) body.close(); } catch (Exception ignored) {}
+            try { if (socket != null) socket.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static final class ChunkedBodyInputStream extends InputStream {
+        private final InputStream in;
+        private long remainingInChunk = 0;
+        private boolean eof = false;
+
+        ChunkedBodyInputStream(InputStream in) {
+            this.in = in;
+        }
+
+        private String readAsciiLine() throws IOException {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            int prev = -1;
+            int b;
+            while ((b = in.read()) != -1) {
+                if (b == '\n') {
+                    if (prev == '\r' && bos.size() > 0) {
+                        byte[] arr = bos.toByteArray();
+                        return new String(arr, 0, arr.length - 1, StandardCharsets.US_ASCII);
+                    }
+                    return new String(bos.toByteArray(), StandardCharsets.US_ASCII);
+                }
+                bos.write(b);
+                prev = b;
+            }
+            return null;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n == -1 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (eof) return -1;
+            while (remainingInChunk == 0) {
+                String sizeLine = readAsciiLine();
+                if (sizeLine == null) { eof = true; return -1; }
+                int semi = sizeLine.indexOf(';');
+                if (semi != -1) sizeLine = sizeLine.substring(0, semi);
+                sizeLine = sizeLine.trim();
+                if (sizeLine.isEmpty()) continue;
+                remainingInChunk = Long.parseLong(sizeLine, 16);
+                if (remainingInChunk == 0) {
+                    String trailer;
+                    while ((trailer = readAsciiLine()) != null && !trailer.isEmpty()) {}
+                    eof = true;
+                    return -1;
+                }
+            }
+            int toRead = (int) Math.min(len, remainingInChunk);
+            int n = in.read(b, off, toRead);
+            if (n == -1) { eof = true; return -1; }
+            remainingInChunk -= n;
+            if (remainingInChunk == 0) {
+                readAsciiLine();
+            }
+            return n;
+        }
+    }
+
+    private static Socket connectHappyEyeballsSocket(URL u, int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        String host = u.getHost();
+        int port = u.getPort() > 0 ? u.getPort() : ("https".equalsIgnoreCase(u.getProtocol()) ? 443 : 80);
+        InetAddress[] all = InetAddress.getAllByName(host);
+        List<InetAddress> ordered = new ArrayList<>();
+        for (InetAddress a : all) {
+            if (a instanceof Inet4Address) ordered.add(a);
+        }
+        for (InetAddress a : all) {
+            if (!(a instanceof Inet4Address)) ordered.add(a);
+        }
+        IOException lastErr = null;
+        for (InetAddress addr : ordered) {
+            Socket tcp = new Socket();
+            try {
+                int stepTimeout = (addr instanceof Inet4Address) ? connectTimeoutMs : Math.min(connectTimeoutMs, 2500);
+                tcp.connect(new InetSocketAddress(addr, port), stepTimeout);
+                tcp.setSoTimeout(readTimeoutMs);
+                if ("https".equalsIgnoreCase(u.getProtocol())) {
+                    SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                    SSLSocket ssl = (SSLSocket) factory.createSocket(tcp, host, port, true);
+                    if (Build.VERSION.SDK_INT >= 24) {
+                        SSLParameters params = ssl.getSSLParameters();
+                        params.setServerNames(Collections.singletonList(new SNIHostName(host)));
+                        ssl.setSSLParameters(params);
+                    }
+                    ssl.startHandshake();
+                    if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.getSession())) {
+                        ssl.close();
+                        throw new IOException("Hostname verification failed for " + host);
+                    }
+                    return ssl;
+                }
+                return tcp;
+            } catch (IOException ex) {
+                lastErr = ex;
+                try { tcp.close(); } catch (Exception ignored) {}
+            }
+        }
+        throw (lastErr != null ? lastErr : new IOException("Unable to reach " + host));
+    }
+
+    private static FastHttpResponse executeHttpFast(
+        URL u, String method, Map<String, String> reqHeaders, byte[] body, int connectTimeoutMs, int readTimeoutMs
+    ) throws IOException {
+        Socket sock = connectHappyEyeballsSocket(u, connectTimeoutMs, readTimeoutMs);
+        try {
+            String path = u.getFile();
+            if (path == null || path.isEmpty()) path = "/";
+            String hostHeader = u.getPort() > 0 ? (u.getHost() + ":" + u.getPort()) : u.getHost();
+            StringBuilder req = new StringBuilder();
+            req.append(method).append(" ").append(path).append(" HTTP/1.1\r\n");
+            req.append("Host: ").append(hostHeader).append("\r\n");
+            req.append("Connection: close\r\n");
+            if (reqHeaders != null) {
+                for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
+                    req.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
+                }
+            }
+            if (body != null) {
+                req.append("Content-Length: ").append(body.length).append("\r\n");
+            }
+            req.append("\r\n");
+            OutputStream sos = sock.getOutputStream();
+            sos.write(req.toString().getBytes(StandardCharsets.US_ASCII));
+            if (body != null && body.length > 0) sos.write(body);
+            sos.flush();
+
+            BufferedInputStream bis = new BufferedInputStream(sock.getInputStream(), 16384);
+            ByteArrayOutputStream hdrBuf = new ByteArrayOutputStream();
+            int b;
+            int tail = 0;
+            while ((b = bis.read()) != -1) {
+                hdrBuf.write(b);
+                tail = (tail << 8) | (b & 0xFF);
+                if (tail == 0x0D0A0D0A || hdrBuf.size() > 32768) break;
+            }
+            String hdrText = new String(hdrBuf.toByteArray(), StandardCharsets.ISO_8859_1);
+            String[] lines = hdrText.split("\r\n");
+            if (lines.length == 0) throw new IOException("Empty HTTP response");
+            String[] statusParts = lines[0].split(" ");
+            int status = statusParts.length >= 2 ? Integer.parseInt(statusParts[1].trim()) : 502;
+            Map<String, String> respHeaders = new ConcurrentHashMap<>();
+            for (int i = 1; i < lines.length; i++) {
+                int c = lines[i].indexOf(':');
+                if (c != -1) {
+                    respHeaders.put(lines[i].substring(0, c).trim().toLowerCase(), lines[i].substring(c + 1).trim());
+                }
+            }
+            String te = respHeaders.get("transfer-encoding");
+            InputStream bodyStream = (te != null && te.toLowerCase().contains("chunked"))
+                ? new ChunkedBodyInputStream(bis)
+                : bis;
+            return new FastHttpResponse(status, respHeaders, bodyStream, sock);
+        } catch (Exception ex) {
+            try { sock.close(); } catch (Exception ignored) {}
+            throw (ex instanceof IOException ? (IOException) ex : new IOException(ex));
+        }
+    }
+
+    private static FastHttpResponse openInnerTubeStreamConn(String targetUrl, String ua, String rangeHeader) throws IOException {
         java.util.Set<String> triedHosts = new java.util.HashSet<>();
         String current = targetUrl;
         IOException lastIoError = null;
@@ -1639,19 +1832,16 @@ public class PartyServer {
                 for (int hops = 0; hops < 4; hops++) {
                     URL u = new URL(urlToTry);
                     triedHosts.add(u.getHost());
-                    HttpURLConnection conn = (HttpURLConnection) u.openConnection();
-                    conn.setRequestMethod("GET");
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(6000);
-                    conn.setReadTimeout(12000);
-                    conn.setRequestProperty("User-Agent", ua);
+                    Map<String, String> hdrs = new ConcurrentHashMap<>();
+                    hdrs.put("User-Agent", ua);
                     if (rangeHeader != null && !rangeHeader.isEmpty()) {
-                        conn.setRequestProperty("Range", rangeHeader);
+                        hdrs.put("Range", rangeHeader);
                     }
-                    int code = conn.getResponseCode();
+                    FastHttpResponse resp = executeHttpFast(u, "GET", hdrs, null, 3500, 9000);
+                    int code = resp.status;
                     if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                        String loc = conn.getHeaderField("Location");
-                        conn.disconnect();
+                        String loc = resp.header("location");
+                        resp.close();
                         if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect");
                         urlToTry = new URL(u, loc).toString();
                         continue;
@@ -1659,14 +1849,16 @@ public class PartyServer {
                     if (code == 403 || code >= 500) {
                         String altUrl = swapNextMnHost(urlToTry, triedHosts);
                         if (altUrl != null && attempt < mnTries - 1) {
-                            conn.disconnect();
+                            resp.close();
                             current = altUrl;
                             break;
                         }
                     }
-                    return conn;
+                    return resp;
                 }
-                throw new IOException("Too many redirects");
+                if (current.equals(urlToTry)) {
+                    throw new IOException("Too many redirects");
+                }
             } catch (IOException ioEx) {
                 lastIoError = ioEx;
                 String altUrl = swapNextMnHost(urlToTry, triedHosts);
@@ -1708,11 +1900,13 @@ public class PartyServer {
         final String url;
         final String mime;
         final String ua;
+        final long clenHint;
         final long expiresAt;
-        CachedInnerTubeStream(String url, String mime, String ua, long expiresAt) {
+        CachedInnerTubeStream(String url, String mime, String ua, long clenHint, long expiresAt) {
             this.url = url;
             this.mime = mime;
             this.ua = ua;
+            this.clenHint = clenHint;
             this.expiresAt = expiresAt;
         }
     }
@@ -1726,32 +1920,24 @@ public class PartyServer {
         if (!sInnerTubeVisitorData.isEmpty() && now - sVisitorFetchedAt < 6 * 3600_000L) {
             return sInnerTubeVisitorData;
         }
-        HttpURLConnection conn = null;
         try {
             URL u = new URL("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false");
-            conn = (HttpURLConnection) u.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(3000);
-            conn.setReadTimeout(3500);
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write("{\"context\":{\"client\":{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"hl\":\"en\",\"gl\":\"IN\"}}}".getBytes(StandardCharsets.UTF_8));
-            }
-            if (conn.getResponseCode() == 200) {
-                String raw = readStreamUtf8(conn.getInputStream(), 65536);
-                JSONObject j = new JSONObject(raw);
-                String vd = j.optJSONObject("responseContext") != null ? j.optJSONObject("responseContext").optString("visitorData", "") : "";
-                if (!vd.isEmpty()) {
-                    sInnerTubeVisitorData = vd;
-                    sVisitorFetchedAt = now;
+            Map<String, String> hdrs = new ConcurrentHashMap<>();
+            hdrs.put("Content-Type", "application/json");
+            hdrs.put("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
+            byte[] bodyBytes = "{\"context\":{\"client\":{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"hl\":\"en\",\"gl\":\"IN\"}}}".getBytes(StandardCharsets.UTF_8);
+            try (FastHttpResponse resp = executeHttpFast(u, "POST", hdrs, bodyBytes, 3000, 3500)) {
+                if (resp.status == 200) {
+                    String raw = readStreamUtf8(resp.body, 65536);
+                    JSONObject j = new JSONObject(raw);
+                    String vd = j.optJSONObject("responseContext") != null ? j.optJSONObject("responseContext").optString("visitorData", "") : "";
+                    if (!vd.isEmpty()) {
+                        sInnerTubeVisitorData = vd;
+                        sVisitorFetchedAt = now;
+                    }
                 }
             }
-        } catch (Exception ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
+        } catch (Exception ignored) {}
         return sInnerTubeVisitorData;
     }
 
@@ -1764,7 +1950,30 @@ public class PartyServer {
         handleInnerTubeStreamProxy(videoId, playMode, quality != null ? quality : "high", nocache, headers, out);
     }
 
-    private static int streamInnerTubeRange(String resolvedUrl, String resolvedMime, String ua, String rangeHeader, OutputStream out) {
+    private static long parseContentLengthHint(JSONObject fmt) {
+        String s = fmt != null ? fmt.optString("contentLength", "") : "";
+        if (s != null && !s.isEmpty()) {
+            try { return Long.parseLong(s.trim()); } catch (NumberFormatException ignored) {}
+        }
+        return -1L;
+    }
+
+    private static boolean probeStreamBeyond1MiB(String resolvedUrl, String ua, long declaredClen) {
+        // Probe ~70% into the stream (at least 1.5 MiB when large enough) so any 1 MiB / PoToken gate fails immediately in one check
+        long probeOffset = declaredClen > 0
+            ? Math.min(Math.max(1572864L, (declaredClen * 70L) / 100L), Math.max(0L, declaredClen - 2048L))
+            : 1572864L;
+        if (declaredClen > 0 && declaredClen <= 1048576L) {
+            probeOffset = Math.max(0L, declaredClen - 1024L);
+        }
+        try (FastHttpResponse probeConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + probeOffset + "-" + (probeOffset + 1023L))) {
+            return probeConn.status == 206 || probeConn.status == 200;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static int streamInnerTubeRange(String resolvedUrl, String resolvedMime, String ua, long knownClen, String rangeHeader, OutputStream out) {
         long reqStart = 0;
         long reqEnd = -1;
         if (rangeHeader != null) {
@@ -1776,21 +1985,25 @@ public class PartyServer {
                 } catch (NumberFormatException ignored) {}
             }
         }
-        final long CHUNK_SIZE = 1048576L;
-        long firstEnd = (reqEnd >= reqStart) ? Math.min(reqEnd, reqStart + CHUNK_SIZE - 1) : (reqStart + CHUNK_SIZE - 1);
+        if (knownClen > 0 && reqStart >= knownClen) {
+            return 416;
+        }
+        final long CHUNK_SIZE = 4L * 1024L * 1024L;
+        long cappedEnd = (reqEnd >= reqStart) ? Math.min(reqEnd, reqStart + CHUNK_SIZE - 1) : (reqStart + CHUNK_SIZE - 1);
+        long firstEnd = (knownClen > 0) ? Math.min(cappedEnd, knownClen - 1) : cappedEnd;
 
-        HttpURLConnection streamConn = null;
+        FastHttpResponse streamConn = null;
         boolean headersSent = false;
         try {
             streamConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + reqStart + "-" + firstEnd);
-            int st = streamConn.getResponseCode();
+            int st = streamConn.status;
             if (st >= 400) {
-                streamConn.disconnect();
+                streamConn.close();
                 return st;
             }
-            String ctype = streamConn.getContentType();
+            String ctype = streamConn.header("content-type");
             if (ctype == null || ctype.isEmpty()) ctype = resolvedMime;
-            String crange = streamConn.getHeaderField("Content-Range");
+            String crange = streamConn.header("content-range");
             long totalSize = -1;
             if (crange != null) {
                 int slash = crange.lastIndexOf('/');
@@ -1802,7 +2015,7 @@ public class PartyServer {
                 }
             }
             if (totalSize <= 0) {
-                String clen = streamConn.getHeaderField("Content-Length");
+                String clen = streamConn.header("content-length");
                 if (clen != null) {
                     try { totalSize = reqStart + Long.parseLong(clen.trim()); } catch (NumberFormatException ignored) {}
                 }
@@ -1830,47 +2043,38 @@ public class PartyServer {
 
             long cursor = reqStart;
             byte[] buf = new byte[32768];
-            try (InputStream sis = streamConn.getInputStream()) {
-                if (sis != null) {
-                    int r;
-                    while ((r = sis.read(buf)) != -1) {
-                        out.write(buf, 0, r);
-                        cursor += r;
-                    }
+            if (streamConn.body != null) {
+                int r;
+                while ((r = streamConn.body.read(buf)) != -1) {
+                    out.write(buf, 0, r);
+                    cursor += r;
                 }
             }
-            streamConn.disconnect();
+            streamConn.close();
             streamConn = null;
 
             while (totalSize > 0 && cursor <= finalEnd) {
                 long nextEnd = Math.min(finalEnd, cursor + CHUNK_SIZE - 1);
-                HttpURLConnection nextConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + cursor + "-" + nextEnd);
-                int nst = nextConn.getResponseCode();
-                if (nst >= 400) {
-                    nextConn.disconnect();
-                    break;
-                }
-                long chunkRead = 0;
-                try (InputStream nsis = nextConn.getInputStream()) {
-                    if (nsis != null) {
+                try (FastHttpResponse nextConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + cursor + "-" + nextEnd)) {
+                    if (nextConn.status >= 400) break;
+                    long chunkRead = 0;
+                    if (nextConn.body != null) {
                         int r;
-                        while ((r = nsis.read(buf)) != -1) {
+                        while ((r = nextConn.body.read(buf)) != -1) {
                             out.write(buf, 0, r);
                             cursor += r;
                             chunkRead += r;
                         }
                     }
-                } finally {
-                    nextConn.disconnect();
+                    if (chunkRead <= 0) break;
                 }
-                if (chunkRead <= 0) break;
             }
             out.flush();
             return 0;
         } catch (Exception ex) {
             return headersSent ? 1 : 502;
         } finally {
-            if (streamConn != null) streamConn.disconnect();
+            if (streamConn != null) streamConn.close();
         }
     }
 
@@ -1887,42 +2091,43 @@ public class PartyServer {
         if (!nocache && playMode) {
             CachedInnerTubeStream cached = INNERTUBE_STREAM_CACHE.get(cacheKey);
             if (cached != null && System.currentTimeMillis() < cached.expiresAt) {
-                int res = streamInnerTubeRange(cached.url, cached.mime, cached.ua, rangeHeader, out);
+                int res = streamInnerTubeRange(cached.url, cached.mime, cached.ua, cached.clenHint, rangeHeader, out);
                 if (res == 0 || res == 1) return;
+                Log.w(TAG, "InnerTube cache retry status " + res + " for " + vid);
                 INNERTUBE_STREAM_CACHE.remove(cacheKey);
             }
         }
 
-        // Prefer IOS first (131k AAC MP4), then ANDROID_VR (direct un-encrypted AAC/Opus), then ANDROID
+        // Prefer IOS first (131k AAC MP4) when uncapped, then ANDROID (adaptive + up to 3 attempts for progressive itag=18 fallback), then ANDROID_VR
         String[][] clients = new String[][] {
             { "IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" },
-            { "ANDROID_VR", "1.60.19", "28", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip" },
-            { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" }
+            { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" },
+            { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" },
+            { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" },
+            { "ANDROID_VR", "1.60.19", "28", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip" }
         };
         String visitorData = getOrFetchVisitorData();
         int lastErrorStatus = 404;
+        boolean androidAdaptiveKnownCapped = false;
 
         for (String[] cfg : clients) {
             String cName = cfg[0];
             String cVer = cfg[1];
             String cId = cfg[2];
             String ua = cfg[3];
-            HttpURLConnection playerConn = null;
             List<JSONObject> candidates = new ArrayList<>();
 
             try {
                 URL u = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
-                playerConn = (HttpURLConnection) u.openConnection();
-                playerConn.setRequestMethod("POST");
-                playerConn.setDoOutput(true);
-                playerConn.setConnectTimeout(4500);
-                playerConn.setReadTimeout(6000);
-                playerConn.setRequestProperty("Content-Type", "application/json");
-                playerConn.setRequestProperty("User-Agent", ua);
-                playerConn.setRequestProperty("X-YouTube-Client-Name", cId);
-                playerConn.setRequestProperty("X-YouTube-Client-Version", cVer);
-                if (!visitorData.isEmpty()) {
-                    playerConn.setRequestProperty("X-Goog-Visitor-Id", visitorData);
+                Map<String, String> pHdrs = new ConcurrentHashMap<>();
+                pHdrs.put("Content-Type", "application/json");
+                pHdrs.put("User-Agent", ua);
+                pHdrs.put("X-YouTube-Client-Name", cId);
+                pHdrs.put("X-YouTube-Client-Version", cVer);
+                // Omit IOS visitorData on ANDROID client so progressive itag=18 formats remain available when adaptive hits >1 MiB PoToken 403
+                boolean sendVisitor = !"ANDROID".equals(cName) && !visitorData.isEmpty();
+                if (sendVisitor) {
+                    pHdrs.put("X-Goog-Visitor-Id", visitorData);
                 }
 
                 JSONObject client = new JSONObject();
@@ -1930,7 +2135,7 @@ public class PartyServer {
                 client.put("clientVersion", cVer);
                 client.put("hl", "en");
                 client.put("gl", "IN");
-                if (!visitorData.isEmpty()) {
+                if (sendVisitor) {
                     client.put("visitorData", visitorData);
                 }
                 if ("IOS".equals(cName)) {
@@ -1950,77 +2155,86 @@ public class PartyServer {
                 payload.put("racyCheckOk", true);
                 payload.put("context", ctx);
 
-                try (OutputStream os = playerConn.getOutputStream()) {
-                    os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-                }
-                if (playerConn.getResponseCode() == 200) {
-                    String raw = readStreamUtf8(playerConn.getInputStream(), 2 * 1024 * 1024);
-                    JSONObject json = new JSONObject(raw);
-                    JSONObject rc = json.optJSONObject("responseContext");
-                    if (rc != null && !rc.optString("visitorData", "").isEmpty()) {
-                        sInnerTubeVisitorData = rc.optString("visitorData");
-                        sVisitorFetchedAt = System.currentTimeMillis();
-                    }
-                    JSONObject sd = json.optJSONObject("streamingData");
-                    if (sd != null) {
-                        List<JSONObject> audioFmts = new ArrayList<>();
-                        JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
-                        JSONArray regular = sd.optJSONArray("formats");
-                        if (adaptive != null) {
-                            for (int i = 0; i < adaptive.length(); i++) {
-                                JSONObject f = adaptive.optJSONObject(i);
-                                if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
-                                    audioFmts.add(f);
-                                }
-                            }
+                byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                try (FastHttpResponse pResp = executeHttpFast(u, "POST", pHdrs, bodyBytes, 3500, 6000)) {
+                    if (pResp.status == 200) {
+                        String raw = readStreamUtf8(pResp.body, 2 * 1024 * 1024);
+                        JSONObject json = new JSONObject(raw);
+                        JSONObject rc = json.optJSONObject("responseContext");
+                        if (!"ANDROID".equals(cName) && rc != null && !rc.optString("visitorData", "").isEmpty()) {
+                            sInnerTubeVisitorData = rc.optString("visitorData");
+                            sVisitorFetchedAt = System.currentTimeMillis();
                         }
-                        if (regular != null) {
-                            for (int i = 0; i < regular.length(); i++) {
-                                JSONObject f = regular.optJSONObject(i);
-                                if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
-                                    audioFmts.add(f);
-                                }
-                            }
-                        }
-                        audioFmts.sort((a, b) -> Integer.compare(a.optInt("bitrate", 0), b.optInt("bitrate", 0)));
-                        List<JSONObject> mp4Pool = new ArrayList<>();
-                        List<JSONObject> otherPool = new ArrayList<>();
-                        for (JSONObject f : audioFmts) {
-                            if (f.optString("mimeType", "").toLowerCase().contains("mp4")) {
-                                mp4Pool.add(f);
-                            } else {
-                                otherPool.add(f);
-                            }
-                        }
-                        List<JSONObject> primary = !mp4Pool.isEmpty() ? mp4Pool : audioFmts;
-                        if (!primary.isEmpty()) {
-                            JSONObject chosen;
-                            if ("low".equals(qKey)) {
-                                chosen = primary.get(0);
-                            } else if ("medium".equals(qKey)) {
-                                chosen = primary.get(primary.size() / 2);
-                                for (JSONObject f : primary) {
-                                    if (f.optInt("bitrate", 0) >= 96000) {
-                                        chosen = f;
-                                        break;
+                        JSONObject sd = json.optJSONObject("streamingData");
+                        if (sd != null) {
+                            List<JSONObject> audioFmts = new ArrayList<>();
+                            List<JSONObject> progressiveFmts = new ArrayList<>();
+                            JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
+                            JSONArray regular = sd.optJSONArray("formats");
+                            if (adaptive != null) {
+                                for (int i = 0; i < adaptive.length(); i++) {
+                                    JSONObject f = adaptive.optJSONObject(i);
+                                    if (f != null && f.optString("mimeType", "").contains("audio") && !f.optString("url", "").isEmpty()) {
+                                        audioFmts.add(f);
                                     }
                                 }
-                            } else {
-                                chosen = primary.get(primary.size() - 1);
                             }
-                            candidates.add(chosen);
-                            for (int i = primary.size() - 1; i >= 0; i--) {
-                                if (primary.get(i) != chosen) candidates.add(primary.get(i));
+                            if (regular != null) {
+                                for (int i = 0; i < regular.length(); i++) {
+                                    JSONObject f = regular.optJSONObject(i);
+                                    if (f == null || f.optString("url", "").isEmpty()) continue;
+                                    String mt = f.optString("mimeType", "").toLowerCase();
+                                    if (mt.contains("audio")) {
+                                        audioFmts.add(f);
+                                    } else if (mt.contains("mp4") && (f.optInt("itag", 0) == 18 || mt.contains("mp4a"))) {
+                                        progressiveFmts.add(f);
+                                    }
+                                }
                             }
-                        }
-                        for (int i = otherPool.size() - 1; i >= 0; i--) {
-                            candidates.add(otherPool.get(i));
+                            audioFmts.sort((a, b) -> Integer.compare(a.optInt("bitrate", 0), b.optInt("bitrate", 0)));
+                            List<JSONObject> mp4Pool = new ArrayList<>();
+                            List<JSONObject> otherPool = new ArrayList<>();
+                            for (JSONObject f : audioFmts) {
+                                if (f.optString("mimeType", "").toLowerCase().contains("mp4")) {
+                                    mp4Pool.add(f);
+                                } else {
+                                    otherPool.add(f);
+                                }
+                            }
+                            List<JSONObject> primary = !mp4Pool.isEmpty() ? mp4Pool : audioFmts;
+                            if (!primary.isEmpty()) {
+                                JSONObject chosen;
+                                if ("low".equals(qKey)) {
+                                    chosen = primary.get(0);
+                                } else if ("medium".equals(qKey)) {
+                                    chosen = primary.get(primary.size() / 2);
+                                    for (JSONObject f : primary) {
+                                        if (f.optInt("bitrate", 0) >= 96000) {
+                                            chosen = f;
+                                            break;
+                                        }
+                                    }
+                                } else {
+                                    chosen = primary.get(primary.size() - 1);
+                                }
+                                candidates.add(chosen);
+                                for (int i = primary.size() - 1; i >= 0; i--) {
+                                    if (primary.get(i) != chosen) candidates.add(primary.get(i));
+                                }
+                            }
+                            for (int i = otherPool.size() - 1; i >= 0; i--) {
+                                candidates.add(otherPool.get(i));
+                            }
+                            // Progressive MP4 (e.g. ANDROID itag=18) exempt from >1 MiB PoToken 403 cutoff
+                            progressiveFmts.sort((a, b) -> Integer.compare(a.optInt("itag", 0), b.optInt("itag", 0)));
+                            for (JSONObject pf : progressiveFmts) {
+                                candidates.add(pf);
+                            }
                         }
                     }
                 }
-            } catch (Exception ignored) {
-            } finally {
-                if (playerConn != null) playerConn.disconnect();
+            } catch (Exception ex) {
+                Log.w(TAG, "InnerTube " + cName + " player fetch error for " + vid + ": " + ex.getMessage());
             }
 
             if (candidates.isEmpty()) continue;
@@ -2038,20 +2252,36 @@ public class PartyServer {
                 return;
             }
 
+            boolean clientAdaptiveCappedAt1MiB = androidAdaptiveKnownCapped && "ANDROID".equals(cName);
             for (JSONObject cand : candidates) {
                 String resolvedUrl = cand.optString("url", null);
                 String resolvedMime = cand.optString("mimeType", "audio/mp4");
                 if (resolvedUrl == null || resolvedUrl.isEmpty()) continue;
-                int st = streamInnerTubeRange(resolvedUrl, resolvedMime, ua, rangeHeader, out);
+                long clenHint = parseContentLengthHint(cand);
+                boolean isProgressive = !resolvedMime.toLowerCase().contains("audio");
+                // Avoid hammering other capped adaptive bitrates once one adaptive format on this client fails past 1 MiB
+                if (clientAdaptiveCappedAt1MiB && !isProgressive) continue;
+                if (!isProgressive && !probeStreamBeyond1MiB(resolvedUrl, ua, clenHint)) {
+                    Log.w(TAG, "InnerTube " + cName + " itag=" + cand.optInt("itag", 0) + " capped at 1 MiB (403) for " + vid + ", skipping to progressive fallback");
+                    clientAdaptiveCappedAt1MiB = true;
+                    if ("ANDROID".equals(cName)) androidAdaptiveKnownCapped = true;
+                    lastErrorStatus = 403;
+                    continue;
+                }
+                int st = streamInnerTubeRange(resolvedUrl, resolvedMime, ua, clenHint, rangeHeader, out);
                 if (st == 0 || st == 1) {
                     if (INNERTUBE_STREAM_CACHE.size() > 120) INNERTUBE_STREAM_CACHE.clear();
                     INNERTUBE_STREAM_CACHE.put(cacheKey, new CachedInnerTubeStream(
-                        resolvedUrl, resolvedMime, ua, System.currentTimeMillis() + 90 * 60_000L
+                        resolvedUrl, resolvedMime, ua, clenHint, System.currentTimeMillis() + 90 * 60_000L
                     ));
                     return;
                 }
+                if (!isProgressive && (st == 403 || st == 416)) {
+                    clientAdaptiveCappedAt1MiB = true;
+                    if ("ANDROID".equals(cName)) androidAdaptiveKnownCapped = true;
+                }
                 lastErrorStatus = st;
-                Log.w(TAG, "InnerTube " + cName + " upstream status " + st + " for " + vid);
+                Log.w(TAG, "InnerTube " + cName + " upstream status " + st + " (itag=" + cand.optInt("itag", 0) + ") for " + vid);
             }
         }
 

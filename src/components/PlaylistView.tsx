@@ -8,7 +8,7 @@ import type { Playlist, Track } from '@/types/music';
 import {
   getAllPlaylists, getAllOfflineTracks, savePlaylist, deletePlaylist, renamePlaylist,
   deleteOfflineTrack, downloadPlaylist, getLikedPlaylist, LIKED_PLAYLIST_ID,
-  removeTrackFromPlaylist, addTrackToPlaylist,
+  removeTrackFromPlaylist, addTrackToPlaylist, getPlaylistNameError,
 } from '@/services/offlineStorage';
 import { CURATED_TRACKS, searchAll, buildTrack, type SearchResult } from '@/services/musicApi';
 import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
@@ -41,6 +41,8 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
   const [newDesc, setNewDesc] = useState('');
   const [renameTarget, setRenameTarget] = useState<Playlist | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
 
   // Add songs track picker modal state
@@ -120,14 +122,28 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
     hapticSelection();
     setRenameTarget(pl);
     setRenameTitle(pl.title);
+    setRenameError(null);
   };
 
   const handleRenameSubmit = async () => {
     if (!renameTarget || !renameTitle.trim()) return;
-    hapticSuccess();
-    await renamePlaylist(renameTarget.id, renameTitle.trim());
-    setRenameTarget(null);
-    await loadData();
+    const err = getPlaylistNameError(playlists, renameTitle, renameTarget.id);
+    if (err) {
+      setRenameError(err);
+      return;
+    }
+    try {
+      const updated = await renamePlaylist(renameTarget.id, renameTitle.trim());
+      hapticSuccess();
+      if (updated && selectedPlaylist?.id === updated.id) {
+        setSelectedPlaylist(updated);
+      }
+      setRenameTarget(null);
+      setRenameError(null);
+      await loadData();
+    } catch (e: any) {
+      setRenameError(e?.message || 'A playlist with this name already exists');
+    }
   };
 
   const renderRenameModal = () =>
@@ -147,14 +163,21 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
           className="relative z-10 veena-liquid-sheet veena-sheet-in rounded-3xl w-full max-w-sm p-5 space-y-4"
         >
           <h2 className="text-white font-bold text-sm">Rename Playlist</h2>
-          <input
-            type="text"
-            placeholder="Playlist Name"
-            value={renameTitle}
-            onChange={(e) => setRenameTitle(e.target.value)}
-            className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
-            autoFocus
-          />
+          <div className="space-y-1.5">
+            <input
+              type="text"
+              placeholder="Playlist Name"
+              value={renameTitle}
+              onChange={(e) => {
+                const v = e.target.value;
+                setRenameTitle(v);
+                setRenameError(getPlaylistNameError(playlists, v, renameTarget.id));
+              }}
+              className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
+              autoFocus
+            />
+            {renameError && <p className="text-xs text-rose-400 px-0.5">{renameError}</p>}
+          </div>
           <div className="flex gap-2">
             <button
               type="button"
@@ -165,7 +188,7 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
             </button>
             <button
               type="submit"
-              disabled={!renameTitle.trim()}
+              disabled={!renameTitle.trim() || Boolean(renameError)}
               className="flex-1 py-2.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-40 text-white font-semibold text-xs shadow-md"
             >
               Save
@@ -192,22 +215,32 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
 
   const handleCreatePlaylist = async () => {
     if (!newTitle.trim()) return;
-    hapticMedium();
-    const newPl: Playlist = {
-      id: 'pl_' + Date.now(),
-      title: newTitle.trim(),
-      description: newDesc.trim(),
-      artworkUrl: VEENA_DEFAULT_ARTWORK,
-      tracks: [],
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    await savePlaylist(newPl);
-    setNewTitle('');
-    setNewDesc('');
-    setShowCreateModal(false);
-    await loadData();
-    setSelectedPlaylist(newPl);
+    const err = getPlaylistNameError(playlists, newTitle);
+    if (err) {
+      setCreateError(err);
+      return;
+    }
+    try {
+      hapticMedium();
+      const newPl: Playlist = {
+        id: 'pl_' + Date.now(),
+        title: newTitle.trim().replace(/\s+/g, ' '),
+        description: newDesc.trim(),
+        artworkUrl: VEENA_DEFAULT_ARTWORK,
+        tracks: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const saved = await savePlaylist(newPl);
+      setNewTitle('');
+      setNewDesc('');
+      setCreateError(null);
+      setShowCreateModal(false);
+      await loadData();
+      setSelectedPlaylist(saved);
+    } catch (err: any) {
+      setCreateError(err?.message || 'A playlist with this name already exists');
+    }
   };
 
   const handleDeletePlaylist = async (id: string, e: React.MouseEvent) => {
@@ -918,14 +951,21 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
           >
             <h2 className="text-white font-bold text-sm">Create New Playlist</h2>
             <div className="space-y-3">
-              <input
-                type="text"
-                placeholder="Playlist Title"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
-                autoFocus
-              />
+              <div className="space-y-1.5">
+                <input
+                  type="text"
+                  placeholder="Playlist Title"
+                  value={newTitle}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setNewTitle(v);
+                    setCreateError(getPlaylistNameError(playlists, v));
+                  }}
+                  className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
+                  autoFocus
+                />
+                {createError && <p className="text-xs text-rose-400 px-0.5">{createError}</p>}
+              </div>
               <input
                 type="text"
                 placeholder="Description (optional)"
@@ -937,14 +977,17 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
+                onClick={() => {
+                  setCreateError(null);
+                  setShowCreateModal(false);
+                }}
                 className="flex-1 py-2.5 rounded-full bg-white/10 hover:bg-white/15 text-xs text-white/70 hover:text-white font-semibold"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={!newTitle.trim()}
+                disabled={!newTitle.trim() || Boolean(createError)}
                 className="flex-1 py-2.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-40 text-white font-semibold text-xs shadow-md"
               >
                 Create

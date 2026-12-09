@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Check, FolderPlus, Music } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Playlist, Track } from '@/types/music';
-import { getAllPlaylists, savePlaylist, addTrackToPlaylist } from '@/services/offlineStorage';
+import { getAllPlaylists, savePlaylist, addTrackToPlaylist, getPlaylistNameError } from '@/services/offlineStorage';
 import { hapticSelection, hapticSuccess } from '@/services/haptics';
 import { CachedImage, VEENA_DEFAULT_ARTWORK } from './ui/CachedImage';
 
@@ -16,6 +16,7 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
   const [addedMap, setAddedMap] = useState<Record<string, boolean>>({});
   const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -43,20 +44,29 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
 
   const handleCreateAndAdd = async () => {
     if (!newTitle.trim()) return;
-    hapticSelection();
-    const newPl: Playlist = {
-      id: 'pl_' + Date.now(),
-      title: newTitle.trim(),
-      description: 'Custom Playlist',
-      artworkUrl: track.artworkUrl || VEENA_DEFAULT_ARTWORK,
-      tracks: [track],
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    await savePlaylist(newPl);
-    hapticSuccess();
-    if (onAdded) onAdded(newPl.title);
-    onClose();
+    const conflictErr = getPlaylistNameError(playlists, newTitle);
+    if (conflictErr) {
+      setCreateError(conflictErr);
+      return;
+    }
+    try {
+      hapticSelection();
+      const newPl: Playlist = {
+        id: 'pl_' + Date.now(),
+        title: newTitle.trim().replace(/\s+/g, ' '),
+        description: 'Custom Playlist',
+        artworkUrl: track.artworkUrl || VEENA_DEFAULT_ARTWORK,
+        tracks: [track],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const saved = await savePlaylist(newPl);
+      hapticSuccess();
+      if (onAdded) onAdded(saved.title);
+      onClose();
+    } catch (err: any) {
+      setCreateError(err?.message || 'A playlist with this name already exists');
+    }
   };
 
   return (
@@ -153,33 +163,43 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
           </div>
         ) : (
           <div className="space-y-3 pt-2">
-            <input
-              type="text"
-              placeholder="Playlist name"
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && newTitle.trim()) {
-                  e.preventDefault();
-                  handleCreateAndAdd();
-                }
-              }}
-              className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
-              autoFocus
-            />
+            <div className="space-y-1.5">
+              <input
+                type="text"
+                placeholder="Playlist name"
+                value={newTitle}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setNewTitle(v);
+                  setCreateError(getPlaylistNameError(playlists, v));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && newTitle.trim() && !createError) {
+                    e.preventDefault();
+                    void handleCreateAndAdd();
+                  }
+                }}
+                className="w-full bg-white/[0.08] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 outline-none border border-white/15 focus:border-[#FA2D48]"
+                autoFocus
+              />
+              {createError && <p className="text-xs text-rose-400 px-0.5">{createError}</p>}
+            </div>
             <div className="flex gap-2">
               <button
-                onClick={() => setShowCreate(false)}
+                onClick={() => {
+                  setCreateError(null);
+                  setShowCreate(false);
+                }}
                 className="flex-1 py-2 rounded-xl bg-white/10 text-white/70 hover:text-white text-xs font-semibold"
               >
                 Back
               </button>
               <button
-                disabled={!newTitle.trim()}
-                onClick={handleCreateAndAdd}
+                disabled={!newTitle.trim() || Boolean(createError)}
+                onClick={() => { void handleCreateAndAdd(); }}
                 className={cn(
                   'flex-1 py-2 rounded-xl text-xs font-semibold text-white transition-all',
-                  newTitle.trim() ? 'bg-[#FA2D48] hover:bg-[#ff3b53]' : 'bg-white/10 opacity-40'
+                  newTitle.trim() && !createError ? 'bg-[#FA2D48] hover:bg-[#ff3b53]' : 'bg-white/10 opacity-40'
                 )}
               >
                 Create & Add

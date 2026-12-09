@@ -2469,7 +2469,7 @@ export default function App() {
                   createdAt: Date.now(),
                   updatedAt: Date.now(),
                 };
-                await savePlaylist(newPl);
+                await savePlaylist(newPl, { allowAutoSuffix: true });
                 setSavedQueuePlaylistId(newPlId);
                 hapticSuccess();
                 return true;

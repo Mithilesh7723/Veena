@@ -430,7 +430,7 @@ export default function ProfileModal({
 
       if (data.playlists && Array.isArray(data.playlists)) {
         for (const pl of data.playlists) {
-          await savePlaylist(pl);
+          await savePlaylist(pl, { allowAutoSuffix: true });
         }
       }
       if (data.settings) {
