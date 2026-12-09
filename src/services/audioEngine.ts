@@ -899,11 +899,9 @@ export class AudioEngine {
       }
       step++;
       const t = step / steps;
-      // Smooth ease-out when fading in, ease-in when fading out
-      const eased = toFrac >= fromFrac ? (1 - Math.pow(1 - t, 1.8)) : Math.pow(1 - t, 1.8);
-      const frac = toFrac >= fromFrac
-        ? fromFrac + (toFrac - fromFrac) * eased
-        : toFrac + (fromFrac - toFrac) * eased;
+      // Smooth S-curve (raised cosine) so fade-in and fade-out have zero abrupt knees or bumps
+      const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
+      const frac = fromFrac + (toFrac - fromFrac) * eased;
       this.setActiveOutputLevel(frac, el);
       if (step < steps) {
         this._rampTimer = window.setTimeout(tick, stepMs);
@@ -925,7 +923,7 @@ export class AudioEngine {
     } catch (_) {}
   }
 
-  private async fadeOutAndClearAll(reqId: number, durationMs = 100) {
+  private async fadeOutAndClearAll(reqId: number, durationMs = 180) {
     ++this._playPauseFadeId;
     this._activeFadeFrac = 1.0;
     this.cancelRampTimer();
@@ -933,15 +931,17 @@ export class AudioEngine {
     try {
       const active = this.audioEl;
       if (active && !active.paused && durationMs > 0) {
-        const startVol = active.volume;
-        const steps = 5;
-        const stepMs = Math.max(12, Math.floor(durationMs / steps));
+        const isWebAudio = active === this.corsAudio && this.gainNode && this.webAudioConnected;
+        const startVol = isWebAudio ? this.getEffectiveVolume() * this._activeFadeFrac : active.volume;
+        const steps = 9;
+        const stepMs = Math.max(14, Math.floor(durationMs / steps));
         for (let i = steps - 1; i >= 0; i--) {
           if (this._loadRequestId !== reqId) return;
-          const frac = i / steps;
+          const t = (steps - i) / steps;
+          const frac = 0.5 + 0.5 * Math.cos(Math.PI * t);
           try {
-            if (active === this.corsAudio && this.gainNode && this.webAudioConnected) {
-              this.setGainImmediate(this.getEffectiveVolume() * frac);
+            if (isWebAudio) {
+              this.setGainImmediate(startVol * frac);
             } else {
               active.volume = startVol * frac;
             }
@@ -952,8 +952,9 @@ export class AudioEngine {
       if (this._loadRequestId !== reqId) return;
       this.clearAudioElement(this.corsAudio);
       this.clearAudioElement(this.directAudio);
+      this._activeFadeFrac = 0;
       if (this.gainNode && this.webAudioConnected) {
-        this.setGainImmediate(this.getEffectiveVolume());
+        this.setGainImmediate(0);
       }
       this._isPlaying = false;
       this._lastEmittedPlaying = false;
@@ -1157,9 +1158,9 @@ export class AudioEngine {
     if (this._partySyncMode) {
       this.updatePartyDelayNode(false);
     }
-    if (targetEl === this.directAudio) {
-      targetEl.volume = this._muted ? 0 : this._volume;
-    } else if (!this.webAudioConnected) {
+    if (autoplay && !this._partySyncMode) {
+      this.setActiveOutputLevel(0, targetEl);
+    } else if (targetEl === this.directAudio || !this.webAudioConnected) {
       targetEl.volume = this._muted ? 0 : this._volume;
     } else {
       targetEl.volume = 1.0;
@@ -1171,9 +1172,6 @@ export class AudioEngine {
     // Never auto-play if a Party sync barrier paused this load request to synchronize all peers!
     if (autoplay && this._loadRequestId === reqId && this._pendingBarrierReqId !== reqId) {
       this.armStreamLoadWatchdog(reqId, targetEl, 8500);
-      if (switchingTracks && !this._partySyncMode) {
-        this.rampInActiveVolume(targetEl, reqId, 120);
-      }
       await this.play(origin, true);
     } else if (!autoplay && this._loadRequestId === reqId) {
       this.onBuffering?.(false);
@@ -1381,8 +1379,8 @@ export class AudioEngine {
 
     if (!shouldFadeOut) {
       this.cancelRampTimer();
+      this.setActiveOutputLevel(0, activeEl);
       activeEl.pause();
-      this.setActiveOutputLevel(1, activeEl);
       return;
     }
 
@@ -1395,9 +1393,8 @@ export class AudioEngine {
       () => this._playPauseFadeId === pauseFadeId && this._loadRequestId === reqId && this.audioEl === activeEl && !this._partySyncMode,
       () => {
         if (this._playPauseFadeId !== pauseFadeId || this._loadRequestId !== reqId || this.audioEl !== activeEl) return;
+        this.setActiveOutputLevel(0, activeEl);
         try { activeEl.pause(); } catch (_) {}
-        // Restore element volume/gain cleanly while paused so seek or volume changes remain ready
-        this.setActiveOutputLevel(1, activeEl);
       }
     );
   }
@@ -1878,6 +1875,24 @@ export class AudioEngine {
     }
 
     if (curSrc && curSrc !== window.location.href) {
+      if (curSrc.includes('/innertube-stream') && !curSrc.includes('nocache=1')) {
+        // First failure on cached loopback proxy: retry once with fresh InnerTube player resolution
+        const retryUrl = `${curSrc}${curSrc.includes('?') ? '&' : '?'}nocache=1`;
+        this._failedUrls.add(curSrc);
+        const targetEl = this.audioEl;
+        if (targetEl) {
+          targetEl.src = retryUrl;
+          targetEl.load();
+          this.armStreamLoadWatchdog(reqId, targetEl, 7000);
+          if (savedPos > 0.8) {
+            targetEl.addEventListener('loadedmetadata', () => {
+              try { if (this._loadRequestId === reqId) targetEl.currentTime = savedPos; } catch (_) {}
+            }, { once: true });
+          }
+          targetEl.play().catch(() => {});
+          return;
+        }
+      }
       this._failedUrls.add(curSrc);
     }
 

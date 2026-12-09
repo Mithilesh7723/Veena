@@ -507,10 +507,7 @@ public class PartyServer {
         }
 
         if (url.startsWith("/api/innertube/stream")) {
-            String idParam = getQueryParam(url, "id");
-            String playParam = getQueryParam(url, "play");
-            String qualityParam = getQueryParam(url, "quality");
-            handleInnerTubeStreamProxy(idParam, "1".equals(playParam), qualityParam, headers, out);
+            serveInnerTubeStream(url, headers, out);
             return;
         }
 
@@ -1702,26 +1699,202 @@ public class PartyServer {
         return null;
     }
 
+    private static final class CachedInnerTubeStream {
+        final String url;
+        final String mime;
+        final String ua;
+        final long expiresAt;
+        CachedInnerTubeStream(String url, String mime, String ua, long expiresAt) {
+            this.url = url;
+            this.mime = mime;
+            this.ua = ua;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    private static final ConcurrentHashMap<String, CachedInnerTubeStream> INNERTUBE_STREAM_CACHE = new ConcurrentHashMap<>();
+    private static volatile String sInnerTubeVisitorData = "";
+    private static volatile long sVisitorFetchedAt = 0L;
+
+    private static String getOrFetchVisitorData() {
+        long now = System.currentTimeMillis();
+        if (!sInnerTubeVisitorData.isEmpty() && now - sVisitorFetchedAt < 6 * 3600_000L) {
+            return sInnerTubeVisitorData;
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false");
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3500);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write("{\"context\":{\"client\":{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"hl\":\"en\",\"gl\":\"IN\"}}}".getBytes(StandardCharsets.UTF_8));
+            }
+            if (conn.getResponseCode() == 200) {
+                String raw = readStreamUtf8(conn.getInputStream(), 65536);
+                JSONObject j = new JSONObject(raw);
+                String vd = j.optJSONObject("responseContext") != null ? j.optJSONObject("responseContext").optString("visitorData", "") : "";
+                if (!vd.isEmpty()) {
+                    sInnerTubeVisitorData = vd;
+                    sVisitorFetchedAt = now;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return sInnerTubeVisitorData;
+    }
+
     public static void serveInnerTubeStream(String url, Map<String, String> headers, OutputStream out) {
         String videoId = getQueryParam(url, "id");
         String playParam = getQueryParam(url, "play");
         boolean playMode = !"0".equals(playParam) && !"false".equalsIgnoreCase(playParam);
         String quality = getQueryParam(url, "quality");
-        handleInnerTubeStreamProxy(videoId, playMode, quality != null ? quality : "high", headers, out);
+        boolean nocache = "1".equals(getQueryParam(url, "nocache"));
+        handleInnerTubeStreamProxy(videoId, playMode, quality != null ? quality : "high", nocache, headers, out);
     }
 
-    private static void handleInnerTubeStreamProxy(String videoId, boolean playMode, String quality, Map<String, String> headers, OutputStream out) {
+    private static int streamInnerTubeRange(String resolvedUrl, String resolvedMime, String ua, String rangeHeader, OutputStream out) {
+        long reqStart = 0;
+        long reqEnd = -1;
+        if (rangeHeader != null) {
+            java.util.regex.Matcher rm = java.util.regex.Pattern.compile("bytes=(\\d+)-(\\d*)").matcher(rangeHeader);
+            if (rm.find()) {
+                try {
+                    reqStart = Long.parseLong(rm.group(1));
+                    if (!rm.group(2).isEmpty()) reqEnd = Long.parseLong(rm.group(2));
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        final long CHUNK_SIZE = 1048576L;
+        long firstEnd = (reqEnd >= reqStart) ? Math.min(reqEnd, reqStart + CHUNK_SIZE - 1) : (reqStart + CHUNK_SIZE - 1);
+
+        HttpURLConnection streamConn = null;
+        boolean headersSent = false;
+        try {
+            streamConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + reqStart + "-" + firstEnd);
+            int st = streamConn.getResponseCode();
+            if (st >= 400) {
+                streamConn.disconnect();
+                return st;
+            }
+            String ctype = streamConn.getContentType();
+            if (ctype == null || ctype.isEmpty()) ctype = resolvedMime;
+            String crange = streamConn.getHeaderField("Content-Range");
+            long totalSize = -1;
+            if (crange != null) {
+                int slash = crange.lastIndexOf('/');
+                if (slash != -1) {
+                    String totStr = crange.substring(slash + 1).trim();
+                    if (!"*".equals(totStr)) {
+                        try { totalSize = Long.parseLong(totStr); } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+            if (totalSize <= 0) {
+                String clen = streamConn.getHeaderField("Content-Length");
+                if (clen != null) {
+                    try { totalSize = reqStart + Long.parseLong(clen.trim()); } catch (NumberFormatException ignored) {}
+                }
+            }
+            long finalEnd = (totalSize > 0)
+                ? ((reqEnd >= reqStart) ? Math.min(reqEnd, totalSize - 1) : (totalSize - 1))
+                : -1;
+            int outStatus = (rangeHeader != null && totalSize > 0) ? 206 : 200;
+            String reason = outStatus == 206 ? "Partial Content" : "OK";
+            StringBuilder hdr = new StringBuilder();
+            hdr.append("HTTP/1.1 ").append(outStatus).append(" ").append(reason).append("\r\n")
+               .append("Content-Type: ").append(ctype).append("\r\n")
+               .append("Accept-Ranges: bytes\r\n")
+               .append("Access-Control-Allow-Origin: *\r\n");
+            if (totalSize > 0) {
+                long respLen = (finalEnd >= reqStart) ? (finalEnd - reqStart + 1) : totalSize;
+                hdr.append("Content-Length: ").append(respLen).append("\r\n");
+                if (outStatus == 206) {
+                    hdr.append("Content-Range: bytes ").append(reqStart).append("-").append(finalEnd).append("/").append(totalSize).append("\r\n");
+                }
+            }
+            hdr.append("Connection: close\r\n\r\n");
+            out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+            headersSent = true;
+
+            long cursor = reqStart;
+            byte[] buf = new byte[32768];
+            try (InputStream sis = streamConn.getInputStream()) {
+                if (sis != null) {
+                    int r;
+                    while ((r = sis.read(buf)) != -1) {
+                        out.write(buf, 0, r);
+                        cursor += r;
+                    }
+                }
+            }
+            streamConn.disconnect();
+            streamConn = null;
+
+            while (totalSize > 0 && cursor <= finalEnd) {
+                long nextEnd = Math.min(finalEnd, cursor + CHUNK_SIZE - 1);
+                HttpURLConnection nextConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + cursor + "-" + nextEnd);
+                int nst = nextConn.getResponseCode();
+                if (nst >= 400) {
+                    nextConn.disconnect();
+                    break;
+                }
+                long chunkRead = 0;
+                try (InputStream nsis = nextConn.getInputStream()) {
+                    if (nsis != null) {
+                        int r;
+                        while ((r = nsis.read(buf)) != -1) {
+                            out.write(buf, 0, r);
+                            cursor += r;
+                            chunkRead += r;
+                        }
+                    }
+                } finally {
+                    nextConn.disconnect();
+                }
+                if (chunkRead <= 0) break;
+            }
+            out.flush();
+            return 0;
+        } catch (Exception ex) {
+            return headersSent ? 1 : 502;
+        } finally {
+            if (streamConn != null) streamConn.disconnect();
+        }
+    }
+
+    private static void handleInnerTubeStreamProxy(String videoId, boolean playMode, String quality, boolean nocache, Map<String, String> headers, OutputStream out) {
         if (videoId == null || videoId.trim().isEmpty()) {
             sendJsonResponse(out, 400, "{\"error\":\"Missing video id\"}");
             return;
         }
+        String vid = videoId.trim();
+        String qKey = quality != null ? quality.toLowerCase() : "high";
+        String cacheKey = vid + ":" + qKey;
+        String rangeHeader = headers.get("range");
+
+        if (!nocache && playMode) {
+            CachedInnerTubeStream cached = INNERTUBE_STREAM_CACHE.get(cacheKey);
+            if (cached != null && System.currentTimeMillis() < cached.expiresAt) {
+                int res = streamInnerTubeRange(cached.url, cached.mime, cached.ua, rangeHeader, out);
+                if (res == 0 || res == 1) return;
+                INNERTUBE_STREAM_CACHE.remove(cacheKey);
+            }
+        }
+
         // Prefer IOS first (131k AAC MP4), then ANDROID_VR (direct un-encrypted AAC/Opus), then ANDROID
         String[][] clients = new String[][] {
             { "IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" },
             { "ANDROID_VR", "1.60.19", "28", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip" },
             { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" }
         };
-        String rangeHeader = headers.get("range");
+        String visitorData = getOrFetchVisitorData();
         int lastErrorStatus = 404;
 
         for (String[] cfg : clients) {
@@ -1730,8 +1903,7 @@ public class PartyServer {
             String cId = cfg[2];
             String ua = cfg[3];
             HttpURLConnection playerConn = null;
-            String resolvedUrl = null;
-            String resolvedMime = "audio/mp4";
+            List<JSONObject> candidates = new ArrayList<>();
 
             try {
                 URL u = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
@@ -1744,12 +1916,18 @@ public class PartyServer {
                 playerConn.setRequestProperty("User-Agent", ua);
                 playerConn.setRequestProperty("X-YouTube-Client-Name", cId);
                 playerConn.setRequestProperty("X-YouTube-Client-Version", cVer);
+                if (!visitorData.isEmpty()) {
+                    playerConn.setRequestProperty("X-Goog-Visitor-Id", visitorData);
+                }
 
                 JSONObject client = new JSONObject();
                 client.put("clientName", cName);
                 client.put("clientVersion", cVer);
                 client.put("hl", "en");
                 client.put("gl", "IN");
+                if (!visitorData.isEmpty()) {
+                    client.put("visitorData", visitorData);
+                }
                 if ("IOS".equals(cName)) {
                     client.put("deviceModel", "iPhone16,2");
                 } else if ("ANDROID_VR".equals(cName)) {
@@ -1762,7 +1940,7 @@ public class PartyServer {
                 JSONObject ctx = new JSONObject();
                 ctx.put("client", client);
                 JSONObject payload = new JSONObject();
-                payload.put("videoId", videoId.trim());
+                payload.put("videoId", vid);
                 payload.put("contentCheckOk", true);
                 payload.put("racyCheckOk", true);
                 payload.put("context", ctx);
@@ -1773,6 +1951,11 @@ public class PartyServer {
                 if (playerConn.getResponseCode() == 200) {
                     String raw = readStreamUtf8(playerConn.getInputStream(), 2 * 1024 * 1024);
                     JSONObject json = new JSONObject(raw);
+                    JSONObject rc = json.optJSONObject("responseContext");
+                    if (rc != null && !rc.optString("visitorData", "").isEmpty()) {
+                        sInnerTubeVisitorData = rc.optString("visitorData");
+                        sVisitorFetchedAt = System.currentTimeMillis();
+                    }
                     JSONObject sd = json.optJSONObject("streamingData");
                     if (sd != null) {
                         List<JSONObject> audioFmts = new ArrayList<>();
@@ -1796,30 +1979,37 @@ public class PartyServer {
                         }
                         audioFmts.sort((a, b) -> Integer.compare(a.optInt("bitrate", 0), b.optInt("bitrate", 0)));
                         List<JSONObject> mp4Pool = new ArrayList<>();
+                        List<JSONObject> otherPool = new ArrayList<>();
                         for (JSONObject f : audioFmts) {
                             if (f.optString("mimeType", "").toLowerCase().contains("mp4")) {
                                 mp4Pool.add(f);
+                            } else {
+                                otherPool.add(f);
                             }
                         }
-                        List<JSONObject> pool = !mp4Pool.isEmpty() ? mp4Pool : audioFmts;
-                        if (!pool.isEmpty()) {
-                            String q = quality != null ? quality.toLowerCase() : "lossless";
+                        List<JSONObject> primary = !mp4Pool.isEmpty() ? mp4Pool : audioFmts;
+                        if (!primary.isEmpty()) {
                             JSONObject chosen;
-                            if ("low".equals(q)) {
-                                chosen = pool.get(0);
-                            } else if ("medium".equals(q)) {
-                                chosen = pool.get(pool.size() / 2);
-                                for (JSONObject f : pool) {
+                            if ("low".equals(qKey)) {
+                                chosen = primary.get(0);
+                            } else if ("medium".equals(qKey)) {
+                                chosen = primary.get(primary.size() / 2);
+                                for (JSONObject f : primary) {
                                     if (f.optInt("bitrate", 0) >= 96000) {
                                         chosen = f;
                                         break;
                                     }
                                 }
                             } else {
-                                chosen = pool.get(pool.size() - 1);
+                                chosen = primary.get(primary.size() - 1);
                             }
-                            resolvedUrl = chosen.optString("url", null);
-                            resolvedMime = chosen.optString("mimeType", "audio/mp4");
+                            candidates.add(chosen);
+                            for (int i = primary.size() - 1; i >= 0; i--) {
+                                if (primary.get(i) != chosen) candidates.add(primary.get(i));
+                            }
+                        }
+                        for (int i = otherPool.size() - 1; i >= 0; i--) {
+                            candidates.add(otherPool.get(i));
                         }
                     }
                 }
@@ -1828,13 +2018,14 @@ public class PartyServer {
                 if (playerConn != null) playerConn.disconnect();
             }
 
-            if (resolvedUrl == null || resolvedUrl.isEmpty()) continue;
+            if (candidates.isEmpty()) continue;
 
             if (!playMode) {
                 try {
+                    JSONObject first = candidates.get(0);
                     JSONObject res = new JSONObject();
-                    res.put("url", resolvedUrl);
-                    res.put("mime", resolvedMime);
+                    res.put("url", first.optString("url", ""));
+                    res.put("mime", first.optString("mimeType", "audio/mp4"));
                     sendJsonResponse(out, 200, res.toString());
                 } catch (Exception e) {
                     sendJsonResponse(out, 500, "{\"error\":\"JSON error\"}");
@@ -1842,116 +2033,20 @@ public class PartyServer {
                 return;
             }
 
-            // Bounded-chunk audio proxy pipe: YouTube adaptive DASH returns 403 on unbounded Range/GET,
-            // so fetch 512KB bounded chunks and stream seamlessly to the audio element.
-            long reqStart = 0;
-            long reqEnd = -1;
-            if (rangeHeader != null) {
-                java.util.regex.Matcher rm = java.util.regex.Pattern.compile("bytes=(\\d+)-(\\d*)").matcher(rangeHeader);
-                if (rm.find()) {
-                    try {
-                        reqStart = Long.parseLong(rm.group(1));
-                        if (!rm.group(2).isEmpty()) reqEnd = Long.parseLong(rm.group(2));
-                    } catch (NumberFormatException ignored) {}
+            for (JSONObject cand : candidates) {
+                String resolvedUrl = cand.optString("url", null);
+                String resolvedMime = cand.optString("mimeType", "audio/mp4");
+                if (resolvedUrl == null || resolvedUrl.isEmpty()) continue;
+                int st = streamInnerTubeRange(resolvedUrl, resolvedMime, ua, rangeHeader, out);
+                if (st == 0 || st == 1) {
+                    if (INNERTUBE_STREAM_CACHE.size() > 120) INNERTUBE_STREAM_CACHE.clear();
+                    INNERTUBE_STREAM_CACHE.put(cacheKey, new CachedInnerTubeStream(
+                        resolvedUrl, resolvedMime, ua, System.currentTimeMillis() + 90 * 60_000L
+                    ));
+                    return;
                 }
-            }
-            final long CHUNK_SIZE = 524288L;
-            long firstEnd = (reqEnd >= reqStart) ? Math.min(reqEnd, reqStart + CHUNK_SIZE - 1) : (reqStart + CHUNK_SIZE - 1);
-
-            HttpURLConnection streamConn = null;
-            boolean headersSent = false;
-            try {
-                streamConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + reqStart + "-" + firstEnd);
-                int st = streamConn.getResponseCode();
-                if (st >= 400) {
-                    lastErrorStatus = st;
-                    Log.w(TAG, "InnerTube " + cName + " upstream status " + st + " for " + videoId);
-                    streamConn.disconnect();
-                    continue;
-                }
-                String ctype = streamConn.getContentType();
-                if (ctype == null || ctype.isEmpty()) ctype = resolvedMime;
-                String crange = streamConn.getHeaderField("Content-Range");
-                long totalSize = -1;
-                if (crange != null) {
-                    int slash = crange.lastIndexOf('/');
-                    if (slash != -1) {
-                        String totStr = crange.substring(slash + 1).trim();
-                        if (!"*".equals(totStr)) {
-                            try { totalSize = Long.parseLong(totStr); } catch (NumberFormatException ignored) {}
-                        }
-                    }
-                }
-                if (totalSize <= 0) {
-                    String clen = streamConn.getHeaderField("Content-Length");
-                    if (clen != null) {
-                        try { totalSize = reqStart + Long.parseLong(clen.trim()); } catch (NumberFormatException ignored) {}
-                    }
-                }
-                long finalEnd = (totalSize > 0)
-                    ? ((reqEnd >= reqStart) ? Math.min(reqEnd, totalSize - 1) : (totalSize - 1))
-                    : -1;
-                int outStatus = (rangeHeader != null && totalSize > 0) ? 206 : 200;
-                String reason = outStatus == 206 ? "Partial Content" : "OK";
-                StringBuilder hdr = new StringBuilder();
-                hdr.append("HTTP/1.1 ").append(outStatus).append(" ").append(reason).append("\r\n")
-                   .append("Content-Type: ").append(ctype).append("\r\n")
-                   .append("Accept-Ranges: bytes\r\n")
-                   .append("Access-Control-Allow-Origin: *\r\n");
-                if (totalSize > 0) {
-                    long respLen = (finalEnd >= reqStart) ? (finalEnd - reqStart + 1) : totalSize;
-                    hdr.append("Content-Length: ").append(respLen).append("\r\n");
-                    if (outStatus == 206) {
-                        hdr.append("Content-Range: bytes ").append(reqStart).append("-").append(finalEnd).append("/").append(totalSize).append("\r\n");
-                    }
-                }
-                hdr.append("Connection: close\r\n\r\n");
-                out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
-                headersSent = true;
-
-                long cursor = reqStart;
-                byte[] buf = new byte[32768];
-                try (InputStream sis = streamConn.getInputStream()) {
-                    if (sis != null) {
-                        int r;
-                        while ((r = sis.read(buf)) != -1) {
-                            out.write(buf, 0, r);
-                            cursor += r;
-                        }
-                    }
-                }
-                streamConn.disconnect();
-                streamConn = null;
-
-                while (totalSize > 0 && cursor <= finalEnd) {
-                    long nextEnd = Math.min(finalEnd, cursor + CHUNK_SIZE - 1);
-                    HttpURLConnection nextConn = openInnerTubeStreamConn(resolvedUrl, ua, "bytes=" + cursor + "-" + nextEnd);
-                    int nst = nextConn.getResponseCode();
-                    if (nst >= 400) {
-                        nextConn.disconnect();
-                        break;
-                    }
-                    long chunkRead = 0;
-                    try (InputStream nsis = nextConn.getInputStream()) {
-                        if (nsis != null) {
-                            int r;
-                            while ((r = nsis.read(buf)) != -1) {
-                                out.write(buf, 0, r);
-                                cursor += r;
-                                chunkRead += r;
-                            }
-                        }
-                    } finally {
-                        nextConn.disconnect();
-                    }
-                    if (chunkRead <= 0) break;
-                }
-                out.flush();
-                return;
-            } catch (Exception ex) {
-                if (headersSent) return;
-            } finally {
-                if (streamConn != null) streamConn.disconnect();
+                lastErrorStatus = st;
+                Log.w(TAG, "InnerTube " + cName + " upstream status " + st + " for " + vid);
             }
         }
 
