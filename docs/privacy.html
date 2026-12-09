@@ -3,47 +3,69 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Privacy Policy &amp; Terms — VEENA</title>
-  <meta name="description" content="Official privacy policy, Android permissions summary, and copyright terms for VEENA by Horizon Flare India.">
-  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070709">
+  <title>Privacy Policy · Veena</title>
+  <meta name="description" content="Privacy Policy for the Veena Android music application by Horizon Flare India.">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand" href="./">
-        <img src="assets/icon-512.png" alt="" width="34" height="34">
-        <span>VEENA</span>
-      </a>
-      <nav aria-label="Primary navigation">
-        <ul class="nav-list">
-          <li><a href="./">Download</a></li>
-          <li><a href="privacy.html" aria-current="page">Privacy</a></li>
-          <li><a href="https://github.com/Mithilesh7723/Veena/releases">Releases</a></li>
-          <li><a href="https://github.com/Mithilesh7723/Veena">GitHub</a></li>
-        </ul>
-      </nav>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="header-sentinel" aria-hidden="true"></div>
+
+  <header class="site-header" id="site-header">
+    <div class="header-bar">
+      <div class="container nav-wrap">
+        <a class="brand-link" href="./" aria-label="Veena home">
+          <img class="brand-wordmark" src="assets/veena-gold-logo.png" alt="Veena" width="1024" height="349">
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="./#release-notes">What's New</a>
+          <a href="./#architecture">Architecture</a>
+          <a href="./#screenshots">Screens</a>
+          <a href="./#verify">Verify</a>
+          <a href="privacy.html" aria-current="page">Privacy</a>
+        </nav>
+      </div>
     </div>
   </header>
 
-  <main class="container section">
-    <div class="legal-section">
-      <div>
-        <p class="eyebrow">Horizon Flare India · Effective Dec 7, 2026</p>
-        <h1>Privacy Policy &amp; Terms</h1>
-        <p class="subtitle">Our commitment to on-device privacy, why Android permissions are requested, and content terms.</p>
+  <main>
+    <section class="legal-hero">
+      <div class="container">
+        <p class="hero-kicker">Legal · Horizon Flare India</p>
+        <h1 id="main-content" tabindex="-1">Privacy Policy</h1>
+        <p class="legal-meta">Effective Date: Dec 9, 2026 · Package: com.veena.music</p>
       </div>
+    </section>
 
-      <article class="legal-card">
-        <h2>1. On-Device Privacy</h2>
-        <p>VEENA operates without user accounts, advertising networks, or behavioral analytics trackers.</p>
-        <p>Listening history, favorites, playlists, offline saved music, and equalizer profiles stay strictly inside your phone's private app storage. Removing app data or uninstalling VEENA permanently deletes them. Exported library backups remain wherever you choose to save them.</p>
-      </article>
+    <div class="container legal-body">
+      <section class="legal-block">
+        <h2>1. Zero Data Collection</h2>
+        <p>
+          Veena does not collect, sell, rent, or transmit personal analytics, advertising identifiers,
+          usage telemetry, or listening history to Horizon Flare India or any third-party tracking server.
+        </p>
+      </section>
 
-      <article class="legal-card">
-        <h2>2. Permissions Overview</h2>
+      <section class="legal-block">
+        <h2>2. On-Device Storage</h2>
+        <p>
+          Your playlists, liked tracks, queue snapshots, custom equalizer presets, synced lyrics cache,
+          downloaded audio files, and StandBy Dock preferences are stored locally on your Android device
+          inside app-private storage. Uninstalling the app or clearing app storage removes that data.
+        </p>
+      </section>
+
+      <section class="legal-block">
+        <h2>3. Android Permissions &amp; Network Usage</h2>
+        <p>
+          Veena requests permissions only for the audio playback, dock, and local sync features you actively use:
+        </p>
         <div class="table-wrap">
-          <table class="perms">
+          <table class="perm-table">
+            <caption>Permissions requested by Veena on Android</caption>
             <thead>
               <tr>
                 <th scope="col">Permission</th>
@@ -52,53 +74,91 @@
             </thead>
             <tbody>
               <tr>
-                <td><strong>Camera</strong></td>
-                <td>Scans Veena Sync room QR codes when joining a session. Camera frames never leave your device.</td>
+                <td>Storage / Audio Files</td>
+                <td>Scans local folders on your device to list FLAC, WAV, AAC, and MP3 tracks for offline playback.</td>
               </tr>
               <tr>
-                <td><strong>Audio / Media Storage</strong></td>
-                <td>Discovers music files saved on your device for <strong>On This Device</strong> playback.</td>
+                <td>Internet &amp; Network State</td>
+                <td>Fetches stream metadata, cover artwork, public playlist links pasted into Import, and signed APK update manifests.</td>
               </tr>
               <tr>
-                <td><strong>Network &amp; Wi-Fi</strong></td>
-                <td>Loads online audio and lyrics, and connects friends in local <strong>Veena Sync</strong> sessions.</td>
+                <td>Local Wi-Fi / LAN Socket</td>
+                <td>Powers Veena Sync rooms so devices on your local network can connect via PIN or QR code without external servers.</td>
               </tr>
               <tr>
-                <td><strong>Media Playback &amp; Notifications</strong></td>
-                <td>Maintains uninterrupted background playback, lockscreen controls, and homescreen widget updates.</td>
+                <td>Foreground Audio &amp; Media</td>
+                <td>Maintains uninterrupted audio playback, notification controls, headset buttons, and homescreen widget state.</td>
               </tr>
               <tr>
-                <td><strong>Audio Output &amp; Haptics</strong></td>
-                <td>Applies hardware equalizer tuning, preserves sync stability, and supports battery-aware haptic feedback.</td>
+                <td>Screen WakeLock</td>
+                <td>Keeps the display active when StandBy Dock Always-On mode or active host sessions are running.</td>
               </tr>
             </tbody>
           </table>
         </div>
-      </article>
+      </section>
 
-      <article class="legal-card">
-        <h2>3. Third-Party Media &amp; Copyright</h2>
-        <blockquote class="disclaimer">
-          VEENA does not host, upload, store, modify, or claim ownership over any music, albums, lyrics, or artwork accessed through external services. All media belongs exclusively to its respective artists, labels, and copyright owners.
-        </blockquote>
-      </article>
+      <section class="legal-block">
+        <h2>4. Update Verification</h2>
+        <p>
+          When checking for updates, Veena fetches release metadata directly from GitHub
+          (<code>api.github.com/repos/Mithilesh7723/Veena</code>) over HTTPS. No personal tokens,
+          phone numbers, or device identifiers are included in update requests.
+        </p>
+      </section>
 
-      <article class="legal-card">
-        <h2>4. Ownership &amp; Contact</h2>
-        <p>VEENA functions solely as a personal, non-commercial client player. End users remain responsible for complying with applicable copyright laws when accessing external content.</p>
-        <p>VEENA and Flare Acoustic Engine™ are proprietary software of Horizon Flare India (Copyright © 2026, governed by the laws of India). Legal inquiries: <strong>support@horizonflare.in</strong>.</p>
-      </article>
+      <section class="legal-block notice-box">
+        <h2>5. Third-Party Media &amp; Copyright</h2>
+        <p>
+          Veena is an independent playback utility developed by Horizon Flare India and is not affiliated with
+          Apple Inc., Spotify AB, YouTube / Google LLC, JioSaavn, or any record label. All artist names,
+          album artwork, metadata, and audio streams retrieved from public third-party APIs or pasted playlist
+          links remain the property of their respective copyright holders.
+        </p>
+        <p>
+          Offline caching in Veena is strictly intended for personal, non-commercial use in compliance with
+          applicable local copyright laws.
+        </p>
+      </section>
+
+      <section class="legal-block">
+        <h2>6. Contact</h2>
+        <p>
+          Questions or takedown inquiries can be sent to
+          <a class="inline-link" href="mailto:support@horizonflare.in">support@horizonflare.in</a>.
+        </p>
+      </section>
     </div>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Copyright © 2026 Horizon Flare India · support@horizonflare.in</span>
-      <div class="footer-links">
-        <a href="./">Back to Download</a>
-        <a href="https://github.com/Mithilesh7723/Veena">GitHub</a>
-      </div>
+      <p>&copy; 2026 Veena by Horizon Flare India</p>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="./">Home</a>
+        <a href="https://github.com/Mithilesh7723/Veena">GitHub Repository</a>
+        <a href="https://github.com/Mithilesh7723/Veena/releases">All Releases</a>
+        <a href="mailto:support@horizonflare.in">support@horizonflare.in</a>
+      </nav>
     </div>
   </footer>
+
+  <script>
+    (function () {
+      var sentinel = document.querySelector(".header-sentinel");
+      var header = document.getElementById("site-header");
+      if (sentinel && header && "IntersectionObserver" in window) {
+        var obs = new IntersectionObserver(
+          function (entries) {
+            if (entries[0]) {
+              header.classList.toggle("is-stuck", !entries[0].isIntersecting);
+            }
+          },
+          { threshold: [0] }
+        );
+        obs.observe(sentinel);
+      }
+    })();
+  </script>
 </body>
 </html>

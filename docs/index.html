@@ -3,191 +3,482 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VEENA — Sound beyond the soul.</title>
-  <meta name="description" content="Download VEENA for Android: Flare Acoustic Engine 6-band EQ, Bass Boost +, Spatial soundstage, offline music library, and multi-device Veena Sync rooms.">
-  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070709">
+  <title>Veena · Android Studio Music Player</title>
+  <meta name="description" content="Official release page for Veena on Android. 6-band graphic equalizer, local lossless playback, synced lyrics, StandBy Orbit dock, and Veena Sync multi-device rooms.">
+  <meta property="og:title" content="Veena · Android Studio Music Player">
+  <meta property="og:description" content="Download signed Android builds of Veena with 6-band acoustic EQ, StandBy Orbit dock, synced lyrics, and Veena Sync local streaming.">
+  <meta property="og:image" content="https://mithilesh7723.github.io/Veena/assets/icon-512.png">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon-512.png">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand" href="./">
-        <img src="assets/icon-512.png" alt="" width="34" height="34">
-        <span>VEENA</span>
-      </a>
-      <nav aria-label="Primary navigation">
-        <ul class="nav-list">
-          <li><a href="./" aria-current="page">Download</a></li>
-          <li><a href="#features">Experience</a></li>
-          <li><a href="#screenshots">Gallery</a></li>
-          <li><a href="#verify">Verify</a></li>
-          <li><a href="privacy.html">Privacy</a></li>
-        </ul>
-      </nav>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="header-sentinel" aria-hidden="true"></div>
+
+  <header class="site-header" id="site-header">
+    <div class="header-bar">
+      <div class="container nav-wrap">
+        <a class="brand-link" href="./" aria-label="Veena home">
+          <img class="brand-wordmark" src="assets/veena-gold-logo.png" alt="Veena" width="1024" height="349">
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#release-notes">What's New</a>
+          <a href="#architecture">Architecture</a>
+          <a href="#screenshots">Screens</a>
+          <a href="#verify">Verify</a>
+          <a href="privacy.html">Privacy</a>
+        </nav>
+      </div>
     </div>
   </header>
 
-  <main class="container">
-    <section class="hero" aria-labelledby="hero-title">
-      <img
-        class="hero-icon"
-        src="assets/icon-512.png"
-        alt="VEENA app icon"
-        width="112"
-        height="112"
-        fetchpriority="high"
-      >
-      <p id="release-eyebrow" class="eyebrow">Horizon Flare India · v1.1.4</p>
-      <h1 id="hero-title">Sound beyond the soul.</h1>
-      <p class="subtitle">
-        A high-fidelity music player and shared listening experience for Android—driven by the Flare Acoustic Engine for precision tuning, spatial depth, and real-time multi-device sync.
-      </p>
-      <div class="cta-row">
-        <a id="download-apk-btn" class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.1.4/Veena-v1.1.4-release.apk">
-          Download APK (v1.1.4)
-        </a>
-        <a id="release-notes-btn" class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.1.4">
-          Release Notes
-        </a>
-      </div>
-      <div class="meta-pills">
-        <span id="release-size-pill" class="pill pill-emerald">Signed Android Release · 3.8 MB</span>
-        <span class="pill">Android 6.0+</span>
-        <span class="pill">Zero Ads · Zero Tracking</span>
-      </div>
-    </section>
+  <main>
+    <section class="hero">
+      <div class="container hero-layout">
+        <div>
+          <p id="release-eyebrow" class="hero-kicker">Horizon Flare India · v1.1.11</p>
+          <h1 id="main-content" tabindex="-1">Lossless playback, tuned for Android.</h1>
+          <p class="hero-lead">
+            A dedicated music player built around a 6-band acoustic equalizer, low-latency local playback,
+            LAN multi-device Veena Sync rooms, and an Always-On StandBy dock. Zero accounts, zero ads, zero telemetry.
+          </p>
 
-    <section id="features" class="section" aria-labelledby="features-heading">
-      <h2 id="features-heading">Powered by Flare Acoustic Engine</h2>
-      <div class="grid">
-        <article class="card">
-          <h3>Studio Sound Shaping</h3>
-          <p class="subtitle">Tune every detail with a 6-band equalizer (32 Hz – 16 kHz), Bass Boost +, Spatial soundstage, and built-in peak protection across Studio Lossless modes.</p>
-        </article>
-        <article class="card">
-          <h3>Veena Sync</h3>
-          <p class="subtitle">Listen together across devices over Wi-Fi or hotspot with QR or 6-digit PIN entry. Fine-tune your own speaker or Bluetooth delay without disrupting the room.</p>
-        </article>
-        <article class="card">
-          <h3>Your Music, Private</h3>
-          <p class="subtitle">Play local FLAC, WAV, AAC, and MP3 tracks alongside online search, lyrics, and portable backups. No account required—everything stays on your phone.</p>
-        </article>
-      </div>
-    </section>
+          <div class="cta-row">
+            <a id="download-apk-btn" class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.1.11/Veena-v1.1.11.apk">
+              Download APK (v1.1.11)
+            </a>
+            <a id="release-notes-btn" class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.1.11">
+              GitHub Release
+            </a>
+          </div>
 
-    <section id="screenshots" class="section" aria-labelledby="screenshots-heading">
-      <h2 id="screenshots-heading">Gallery</h2>
-      <div class="shot-grid">
-        <figure class="shot">
-          <img src="screenshots/fullscreen-player.png" alt="VEENA Fullscreen Now Playing UI" width="540" height="1140" loading="lazy">
-          <figcaption>
-            <strong>Fullscreen Player</strong>
-            Vinyl view, lossless badge &amp; switchable timelines.
-          </figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="screenshots/graphic-equalizer.png" alt="Flare Acoustic Engine 6-band equalizer" width="540" height="1140" loading="lazy">
-          <figcaption>
-            <strong>Flare Equalizer</strong>
-            6-band tuning, Bass Boost +, Spatial stage &amp; presets.
-          </figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="screenshots/veena-sync.png" alt="Veena Sync multi-device room UI" width="540" height="1140" loading="lazy">
-          <figcaption>
-            <strong>Veena Sync</strong>
-            QR &amp; PIN room joining, peer status &amp; per-device timing trim.
-          </figcaption>
-        </figure>
-        <figure class="shot wide">
-          <img src="screenshots/homescreen-widget.png" alt="VEENA Android homescreen widget" width="960" height="540" loading="lazy">
-          <figcaption>
-            <strong>Android Widgets</strong>
-            4×2 and 2×2 homescreen widgets with live artwork &amp; controls.
-          </figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <section id="verify" class="section" aria-labelledby="verify-heading">
-      <div class="card verify-box">
-        <h2 id="verify-heading">Authenticity &amp; Verification</h2>
-        <p class="subtitle">Official Android releases carry a consistent cryptographic signature so you can verify downloads and upgrade in place without losing your library.</p>
-        <div class="copy-row">
-          <strong>Certificate SHA-256 Digest:</strong>
-          <div>
-            <button id="copy-sha-btn" type="button" class="btn btn-secondary btn-compact">Copy SHA-256</button>
-            <span id="copy-sha-status" class="copy-status" aria-live="polite"></span>
+          <div class="spec-strip" aria-label="Release specifications">
+            <div class="spec-cell">
+              <span class="spec-label">Current Build</span>
+              <span id="spec-version" class="spec-value">v1.1.11</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-label">Package Size</span>
+              <span id="spec-size" class="spec-value">3.7 MB APK</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-label">Minimum OS</span>
+              <span class="spec-value">Android 6.0+</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-label">Signing Key</span>
+              <span class="spec-value">Horizon Flare APK</span>
+            </div>
           </div>
         </div>
-        <pre role="region" aria-label="Signing certificate SHA-256 digest" tabindex="0"><code id="sha-digest">1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe</code></pre>
+
+        <figure class="hero-device">
+          <img
+            src="screenshots/fullscreen-player.png"
+            alt="Veena full-screen music player showing Lossless badge, playback scrubber, sleep timer, and up next controls"
+            width="1080"
+            height="2400"
+            fetchpriority="high"
+            decoding="async"
+          >
+        </figure>
+      </div>
+    </section>
+
+    <section id="release-notes" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Changelog</p>
+            <h2 id="notes-heading">Latest Release · v1.1.11</h2>
+          </div>
+          <p class="section-note">Signed releases distribute directly via GitHub and in-app updates.</p>
+        </div>
+
+        <div class="release-card">
+          <div class="release-top">
+            <span id="release-badge" class="release-tag">Veena v1.1.11</span>
+            <span id="release-date" class="release-date">Published Dec 9, 2026</span>
+          </div>
+          <ul id="release-notes-list" class="release-notes-list">
+            <li><strong>Uninterrupted YouTube Playback &amp; Seeking:</strong> Detects adaptive stream caps before playback starts, falls back cleanly to progressive AAC/MP4, and eliminates 403/416 failures when seeking late into tracks.</li>
+            <li><strong>Unique Playlist Names:</strong> Prevents creating, renaming, or importing duplicate or reserved playlist titles with inline checks and auto-numbered queue snapshots.</li>
+            <li><strong>Fast IPv4-First Stream Handshake:</strong> Bypasses blackholed IPv6 stalls on dual-stack Android networks so streams initialize immediately.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Engineering</p>
+            <h2>Built for listening without clutter</h2>
+          </div>
+          <p class="section-note">Hardware-inspired controls paired with deterministic local storage.</p>
+        </div>
+
+        <div class="arch-grid">
+          <article class="arch-item">
+            <span class="arch-index">01 · DSP &amp; EQUALIZER</span>
+            <h3>6-Band Parametric Curve</h3>
+            <p>
+              Tune 32 Hz, 64 Hz, 250 Hz, 1 kHz, 4 kHz, and 16 kHz bands alongside rotary Bass Boost+ and
+              Spatial Audio controls, backed by saveable user profiles.
+            </p>
+          </article>
+          <article class="arch-item">
+            <span class="arch-index">02 · PLAYBACK &amp; IMPORT</span>
+            <h3>Local Library &amp; Link Import</h3>
+            <p>
+              Scan FLAC, WAV, AAC, and MP3 files on device, import public Spotify or YouTube Music
+              playlists, trim synced lyrics in 0.5s steps, and enable smooth fade-in and fade-out transitions.
+            </p>
+          </article>
+          <article class="arch-item">
+            <span class="arch-index">03 · VEENA SYNC</span>
+            <h3>Multi-Device LAN Rooms</h3>
+            <p>
+              Host an active local room from the phone, invite listeners over QR code or a 6-digit PIN,
+              and trim playback latency per client directly from any browser.
+            </p>
+          </article>
+          <article class="arch-item">
+            <span class="arch-index">04 · STANDBY DOCK</span>
+            <h3>Orbit Clock &amp; Desk Mode</h3>
+            <p>
+              Switch into landscape desk dock with an Orbit 12H/24H clock, optional Always-On wake lock,
+              auto/manual brightness adjustment, and a 4x2 vinyl home-screen widget.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Interface</p>
+            <h2>Captured on Android</h2>
+          </div>
+          <p class="section-note">Actual app surfaces from recent builds.</p>
+        </div>
+
+        <div class="portrait-gallery">
+          <figure class="shot-frame">
+            <img
+              src="screenshots/listen-now.png"
+              alt="Veena Listen Now screen featuring curated premiere poster, OG Indian Mixtapes, and compact mini-player"
+              width="570"
+              height="1230"
+              loading="lazy"
+              decoding="async"
+            >
+            <figcaption>
+              <span class="shot-title">Listen Now</span>
+              <span class="shot-desc">Premiere poster, OG Indian Mixtapes, and persistent bar.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-frame">
+            <img
+              src="screenshots/graphic-equalizer.png"
+              alt="Veena 6-band Graphic Equalizer sheet with Bass Boost+, Spatial Audio rotary dials, and presets"
+              width="1080"
+              height="2400"
+              loading="lazy"
+              decoding="async"
+            >
+            <figcaption>
+              <span class="shot-title">Graphic Equalizer</span>
+              <span class="shot-desc">32 Hz to 16 kHz sliders with Bass Boost+ and Spatial dials.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-frame">
+            <img
+              src="screenshots/veena-sync.png"
+              alt="Veena Sync host overlay displaying 6-digit join PIN, LAN IP address, QR code, and active listener count"
+              width="1080"
+              height="2400"
+              loading="lazy"
+              decoding="async"
+            >
+            <figcaption>
+              <span class="shot-title">Veena Sync</span>
+              <span class="shot-desc">Local room broadcast with 6-digit PIN and QR join link.</span>
+            </figcaption>
+          </figure>
+        </div>
+
+        <div class="wide-gallery">
+          <figure class="shot-frame">
+            <img
+              src="screenshots/standby-dock.png"
+              alt="Veena landscape StandBy Dock displaying Orbit 24H clock dial, Always On switch, Auto brightness, and playback controls"
+              width="1230"
+              height="570"
+              loading="lazy"
+              decoding="async"
+            >
+            <figcaption>
+              <span class="shot-title">StandBy Orbit Dock</span>
+              <span class="shot-desc">Landscape desk clock with 12H/24H mode, Always-On lock, and brightness control.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-frame">
+            <img
+              src="screenshots/homescreen-widget.png"
+              alt="Veena 4x2 Android homescreen widget showing album art, vinyl disc, progress bar, and transport controls"
+              width="936"
+              height="402"
+              loading="lazy"
+              decoding="async"
+            >
+            <figcaption>
+              <span class="shot-title">Homescreen Vinyl Widget</span>
+              <span class="shot-desc">Resizable 4x2 widget synced to active system playback.</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="verify" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Authenticity</p>
+            <h2>Verify APK Signing Certificate</h2>
+          </div>
+          <p class="section-note">Compare the Android APK signing key fingerprint before installing.</p>
+        </div>
+
+        <div class="verify-panel">
+          <div class="verify-header">
+            <div>
+              <h3>Signing Certificate SHA-256 Digest</h3>
+              <p>Issued for Veena signed releases by Horizon Flare India.</p>
+            </div>
+            <div class="copy-controls">
+              <button
+                type="button"
+                id="copy-sha-btn"
+                class="copy-btn"
+                command="--copy"
+                commandfor="sha-digest"
+              >
+                Copy SHA-256
+              </button>
+              <span
+                id="copy-status"
+                class="copy-status"
+                role="status"
+                aria-live="polite"
+                data-copied="false"
+                data-failed="false"
+              ></span>
+            </div>
+          </div>
+
+          <code id="sha-digest" class="sha-code">1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe</code>
+          <p class="verify-hint">
+            Run <code>apksigner verify --print-certs Veena-v1.1.11.apk</code> locally to confirm the signer SHA-256 digest matches exactly.
+          </p>
+        </div>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Copyright © 2026 Horizon Flare India · support@horizonflare.in</span>
-      <div class="footer-links">
-        <a href="https://github.com/Mithilesh7723/Veena/releases">Releases</a>
+      <p>&copy; 2026 Veena by Horizon Flare India</p>
+      <nav class="footer-links" aria-label="Footer">
         <a href="privacy.html">Privacy Policy</a>
-        <a href="https://github.com/Mithilesh7723/Veena">GitHub</a>
-      </div>
+        <a href="https://github.com/Mithilesh7723/Veena">GitHub Repository</a>
+        <a href="https://github.com/Mithilesh7723/Veena/releases">All Releases</a>
+        <a href="mailto:support@horizonflare.in">support@horizonflare.in</a>
+      </nav>
     </div>
   </footer>
 
   <script>
-    const copyBtn = document.getElementById('copy-sha-btn');
-    const copyStatus = document.getElementById('copy-sha-status');
-    const digestEl = document.getElementById('sha-digest');
-    if (copyBtn && digestEl) {
-      copyBtn.addEventListener('click', async () => {
+    (function () {
+      var sentinel = document.querySelector(".header-sentinel");
+      var header = document.getElementById("site-header");
+      if (sentinel && header && "IntersectionObserver" in window) {
+        var obs = new IntersectionObserver(
+          function (entries) {
+            if (entries[0]) {
+              header.classList.toggle("is-stuck", !entries[0].isIntersecting);
+            }
+          },
+          { threshold: [0] }
+        );
+        obs.observe(sentinel);
+      }
+    })();
+
+    (function () {
+      var copyBtn = document.getElementById("copy-sha-btn");
+      var shaTarget = document.getElementById("sha-digest");
+      var statusEl = document.getElementById("copy-status");
+      var resetTimer = null;
+      var toggleBit = false;
+
+      function announce(msg, isError) {
+        if (!statusEl) return;
+        toggleBit = !toggleBit;
+        statusEl.textContent = msg + (toggleBit ? "\u00A0" : "");
+        statusEl.dataset.copied = isError ? "false" : "true";
+        statusEl.dataset.failed = isError ? "true" : "false";
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(function () {
+          statusEl.dataset.copied = "false";
+          statusEl.dataset.failed = "false";
+          statusEl.textContent = "";
+        }, 2400);
+      }
+
+      async function performCopy() {
+        var text = shaTarget ? shaTarget.textContent.trim() : "";
+        if (!text) return;
         try {
-          await navigator.clipboard.writeText(digestEl.textContent.trim());
-          if (copyStatus) copyStatus.textContent = 'Copied';
-          setTimeout(() => { if (copyStatus) copyStatus.textContent = ''; }, 2000);
-        } catch {
-          if (copyStatus) copyStatus.textContent = 'Select text to copy';
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            announce("Copied!", false);
+            return;
+          }
+          throw new Error("Clipboard API unavailable");
+        } catch (_err) {
+          try {
+            var ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            var ok = document.execCommand("copy");
+            document.body.removeChild(ta);
+            if (ok) {
+              announce("Copied!", false);
+              return;
+            }
+          } catch (_inner) {
+            // Fall through to error status
+          }
+          announce("Copy failed", true);
         }
-      });
-    }
+      }
+
+      if (shaTarget && copyBtn) {
+        shaTarget.addEventListener("command", function (e) {
+          if (e.command === "--copy") {
+            performCopy();
+          }
+        });
+        if (!("CommandEvent" in window)) {
+          copyBtn.addEventListener("click", performCopy);
+        }
+      }
+    })();
 
     (async function syncLatestRelease() {
       try {
-        const res = await fetch('https://api.github.com/repos/Mithilesh7723/Veena/releases/latest', {
-          headers: { Accept: 'application/vnd.github+json' }
+        var res = await fetch("https://api.github.com/repos/Mithilesh7723/Veena/releases/latest", {
+          headers: { Accept: "application/vnd.github+json" }
         });
         if (!res.ok) return;
-        const rel = await res.json();
-        const tag = String(rel.tag_name || '').trim();
-        if (!tag) return;
-        const apks = Array.isArray(rel.assets)
-          ? rel.assets.filter((a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk') && a.browser_download_url)
-          : [];
-        const asset =
-          apks.find((a) => a.name === `Veena-${tag}-release.apk`) ||
-          apks.find((a) => a.name.toLowerCase().startsWith('veena-')) ||
-          apks[0];
+        var rel = await res.json();
+        if (!rel || !rel.tag_name) return;
 
-        const eyebrow = document.getElementById('release-eyebrow');
-        const dlBtn = document.getElementById('download-apk-btn');
-        const notesBtn = document.getElementById('release-notes-btn');
-        const sizePill = document.getElementById('release-size-pill');
+        var tag = rel.tag_name;
+        var assets = Array.isArray(rel.assets) ? rel.assets : [];
+        var apk =
+          assets.find(function (a) {
+            return a.name === "Veena-" + tag + ".apk" || a.name === "Veena-" + tag + "-release.apk";
+          }) ||
+          assets.find(function (a) {
+            return typeof a.name === "string" && a.name.endsWith(".apk");
+          });
 
-        if (eyebrow) eyebrow.textContent = `Horizon Flare India · ${tag}`;
-        if (notesBtn && rel.html_url) notesBtn.href = rel.html_url;
-        if (dlBtn && asset) {
-          dlBtn.href = asset.browser_download_url;
-          dlBtn.textContent = `Download APK (${tag})`;
-        } else if (dlBtn) {
-          dlBtn.textContent = `Download APK (${tag})`;
+        var eyebrow = document.getElementById("release-eyebrow");
+        var downloadBtn = document.getElementById("download-apk-btn");
+        var notesBtn = document.getElementById("release-notes-btn");
+        var specVersion = document.getElementById("spec-version");
+        var specSize = document.getElementById("spec-size");
+        var notesHeading = document.getElementById("notes-heading");
+        var releaseBadge = document.getElementById("release-badge");
+        var releaseDate = document.getElementById("release-date");
+        var notesList = document.getElementById("release-notes-list");
+
+        if (eyebrow) eyebrow.textContent = "Horizon Flare India · " + tag;
+        if (specVersion) specVersion.textContent = tag;
+        if (notesHeading) notesHeading.textContent = "Latest Release · " + tag;
+        if (releaseBadge) releaseBadge.textContent = "Veena " + tag;
+
+        if (rel.published_at && releaseDate) {
+          var d = new Date(rel.published_at);
+          if (!isNaN(d.getTime())) {
+            releaseDate.textContent = "Published " + d.toLocaleDateString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric"
+            });
+          }
         }
-        if (sizePill && typeof asset?.size === 'number' && asset.size > 0) {
-          const mb = (asset.size / (1024 * 1024)).toFixed(1);
-          sizePill.textContent = `Signed Android Release · ${mb} MB`;
+
+        if (rel.html_url && notesBtn) {
+          notesBtn.href = rel.html_url;
         }
-      } catch {
-        // Static fallback already points to signed release
+
+        if (apk && apk.browser_download_url && downloadBtn) {
+          downloadBtn.href = apk.browser_download_url;
+          downloadBtn.textContent = "Download APK (" + tag + ")";
+          if (specSize && typeof apk.size === "number" && apk.size > 0) {
+            specSize.textContent = (apk.size / (1024 * 1024)).toFixed(1) + " MB APK";
+          }
+        }
+
+        if (typeof rel.body === "string" && notesList) {
+          var bullets = rel.body
+            .split(/\r?\n/)
+            .map(function (line) {
+              return line.trim();
+            })
+            .filter(function (line) {
+              return line.startsWith("- ");
+            })
+            .slice(0, 6);
+
+          if (bullets.length > 0) {
+            notesList.textContent = "";
+            bullets.forEach(function (raw) {
+              var text = raw.slice(2).trim();
+              var li = document.createElement("li");
+              var match = text.match(/^\*\*(.+?)\*\*\s*(.*)$/);
+              if (match) {
+                var strong = document.createElement("strong");
+                strong.textContent = match[1] + " ";
+                li.appendChild(strong);
+                li.appendChild(document.createTextNode(match[2]));
+              } else {
+                li.textContent = text;
+              }
+              notesList.appendChild(li);
+            });
+          }
+        }
+      } catch (_err) {
+        // Retain static v1.1.11 fallback cleanly on offline or rate-limited loads.
       }
     })();
   </script>
