@@ -27,7 +27,7 @@
         </a>
         <nav class="nav-links" aria-label="Primary">
           <a href="#release-notes">What's New</a>
-          <a href="#architecture">Architecture</a>
+          <a href="#features">Features</a>
           <a href="#screenshots">Screens</a>
           <a href="#verify">Verify</a>
           <a href="privacy.html">Privacy</a>
@@ -70,8 +70,8 @@
               <span class="spec-value">Android 6.0+</span>
             </div>
             <div class="spec-cell">
-              <span class="spec-label">Signing Key</span>
-              <span class="spec-value">Horizon Flare APK</span>
+              <span class="spec-label">Signer</span>
+              <span class="spec-value">Horizon Flare India</span>
             </div>
           </div>
         </div>
@@ -105,22 +105,22 @@
             <span id="release-date" class="release-date">Published Dec 9, 2026</span>
           </div>
           <ul id="release-notes-list" class="release-notes-list">
-            <li><strong>Instant YouTube Mobile Startup:</strong> Parallel client racing, single-connection inline MP4 patching, 6 MB chunking, and buffered watchdog protection eliminate 20+s stalls.</li>
-            <li><strong>Seamless Veena Media Notification:</strong> Preserves the full MediaStyle notification card with artwork and transport buttons across buffering transitions without falling back to bare banners.</li>
-            <li><strong>Tap-to-Play &amp; Restart:</strong> Removes duplicate track-load races and stale pause events when tapping songs in Home or Search, cleanly restarting the active song from 0:00 if tapped again.</li>
+            <li><strong>Faster Stream Startup &amp; Stability:</strong> Stream loading and buffering have been overhauled for faster mobile playback initiation and fewer stalls on unstable connections.</li>
+            <li><strong>Seamless Media Notification:</strong> Preserves the full media notification card with artwork, scrubber, and transport controls smoothly during buffering transitions.</li>
+            <li><strong>Tap-to-Play &amp; Restart:</strong> Fixes track selection races in Home and Search lists so tapping any song plays immediately and tapping the active track restarts it cleanly from 0:00.</li>
           </ul>
         </div>
       </div>
     </section>
 
-    <section id="architecture" class="section">
+    <section id="features" class="section">
       <div class="container">
         <div class="section-header">
           <div>
-            <p class="section-kicker">Engineering</p>
+            <p class="section-kicker">Capabilities</p>
             <h2>Built for listening without clutter</h2>
           </div>
-          <p class="section-note">Hardware-inspired controls paired with deterministic local storage.</p>
+          <p class="section-note">Hardware-inspired acoustic controls with private on-device storage.</p>
         </div>
 
         <div class="arch-grid">
@@ -136,8 +136,8 @@
             <span class="arch-index">02 · PLAYBACK &amp; IMPORT</span>
             <h3>Local Library &amp; Link Import</h3>
             <p>
-              Scan FLAC, WAV, AAC, and MP3 files on device, import public Spotify or YouTube Music
-              playlists, trim synced lyrics in 0.5s steps, and enable smooth fade-in and fade-out transitions.
+              Scan FLAC, WAV, AAC, and MP3 files on device, import shared playlist links,
+              adjust synced lyrics timing in 0.5s steps, and enjoy smooth fade-in and fade-out transitions.
             </p>
           </article>
           <article class="arch-item">
@@ -145,14 +145,14 @@
             <h3>Multi-Device LAN Rooms</h3>
             <p>
               Host an active local room from the phone, invite listeners over QR code or a 6-digit PIN,
-              and trim playback latency per client directly from any browser.
+              and trim playback timing per listener directly from any browser.
             </p>
           </article>
           <article class="arch-item">
             <span class="arch-index">04 · STANDBY DOCK</span>
             <h3>Orbit Clock &amp; Desk Mode</h3>
             <p>
-              Switch into landscape desk dock with an Orbit 12H/24H clock, optional Always-On wake lock,
+              Switch into landscape desk dock with an Orbit 12H/24H clock, optional Always-On display mode,
               auto/manual brightness adjustment, and a 4x2 vinyl home-screen widget.
             </p>
           </article>

@@ -22,7 +22,7 @@
 
 ## Download
 
-Get the signed Android release (`3.8 MB`, Android 6.0+) from **[Releases](https://github.com/Mithilesh7723/Veena/releases/latest)** or **[mithilesh7723.github.io/Veena](https://mithilesh7723.github.io/Veena/)**.
+Get the signed Android release (`3.7 MB`, Android 6.0+) from **[Releases](https://github.com/Mithilesh7723/Veena/releases/latest)** or **[mithilesh7723.github.io/Veena](https://mithilesh7723.github.io/Veena/)**.
 
 - Verify authenticity before installing via our [signing certificate fingerprint](SECURITY.md).
 - Track automatic updates in **[Obtainium](https://obtainium.imranr.dev/)** using `https://github.com/Mithilesh7723/Veena`.
