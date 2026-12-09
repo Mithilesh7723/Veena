@@ -658,6 +658,10 @@ export async function resolveTrackQualityVariant(
         formatBadge: ytVariant.formatBadge,
       };
     }
+    const ytFallback = await resolveFallbackStreamForTrack(track, quality);
+    if (ytFallback?.streamUrl) {
+      return ytFallback;
+    }
   }
 
   // 5. Direct JioSaavn song details decryption at exact quality tier
@@ -764,12 +768,12 @@ export async function resolveFallbackStreamForTrack(
       }
     } catch {}
   }
-  if (track.ytVideoId && failedGooglevideoCount >= 1) {
+  if (track.ytVideoId && failedGooglevideoCount >= 2) {
     failedYtIds.add(track.ytVideoId);
   }
 
   const isFresh = (url?: string): url is string => {
-    if (!url || failedUrls.has(url) || url.includes('audio-ssl.itunes.apple.com')) return false;
+    if (!url || failedUrls.has(url) || url.includes('audio-ssl.itunes.apple.com') || url.includes('/preview/')) return false;
     try {
       const parsed = new URL(url, 'http://localhost');
       if (normalizedFailedPaths.has(parsed.pathname + parsed.search)) return false;
@@ -867,6 +871,7 @@ export async function resolveFallbackStreamForTrack(
   for (const q of Array.from(new Set(searchQueries)).filter(Boolean)) {
     const altSongs = await saavnSearchSongs(q, saavnQ, 6);
     for (const cand of altSongs) {
+      if (cand.duration && cand.duration <= 45) continue;
       if ((matchesTitle(targetMatchTitle, cand.title) || matchesTitle(track.title, cand.title)) && isFresh(cand.streamUrl)) {
         return { streamUrl: cand.streamUrl, isTrueLossless: false, formatBadge: saavnQ === 'low' ? '96k AAC' : '160k AAC' };
       }
@@ -1322,6 +1327,11 @@ export async function resolveNativeInnerTubeVariant(
       client: { clientName: 'IOS', clientVersion: '20.10.4', deviceModel: 'iPhone16,2', hl: 'en', gl: 'IN' },
     },
     {
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip',
+      headers: { 'X-YouTube-Client-Name': '28', 'X-YouTube-Client-Version': '1.60.19' },
+      client: { clientName: 'ANDROID_VR', clientVersion: '1.60.19', deviceMake: 'Oculus', deviceModel: 'Quest 3', androidSdkVersion: 32, hl: 'en', gl: 'IN' },
+    },
+    {
       ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
       headers: { 'X-YouTube-Client-Name': '3', 'X-YouTube-Client-Version': '20.10.38' },
       client: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'en', gl: 'IN' },
@@ -1343,7 +1353,7 @@ export async function resolveNativeInnerTubeVariant(
           racyCheckOk: true,
           context: { client: cfg.client },
         }),
-        signal: getTimeoutSignal(4500),
+        signal: getTimeoutSignal(3800),
       });
       if (!res.ok) continue;
       const json = await res.json();

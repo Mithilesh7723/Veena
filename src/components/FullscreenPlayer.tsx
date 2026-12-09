@@ -867,9 +867,9 @@ export default function FullscreenPlayer({
                   hapticSelection();
                   onOpenQuality();
                 }}
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#FA2D48]/15 hover:bg-[#FA2D48]/25 text-[#FA2D48] text-[9px] font-extrabold border border-[#FA2D48]/30 tracking-wider uppercase transition-all active:scale-95 flex-shrink-0"
+                className="inline-flex items-center text-[#FA2D48] hover:text-[#ff4f66] text-[10px] font-bold tracking-[0.14em] uppercase transition-colors active:opacity-70 flex-shrink-0"
               >
-                <span>{getQualityPillLabel(quality, currentTrack.formatBadge)}</span>
+                <span className="mr-1.5">{getQualityPillLabel(quality, currentTrack.formatBadge)}</span>
                 {isPlaying && (
                   <MusicalWaves isPlaying={isPlaying} size="xs" color="#FA2D48" barCount={3} />
                 )}

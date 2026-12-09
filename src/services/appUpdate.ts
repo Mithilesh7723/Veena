@@ -15,7 +15,7 @@ export const RELEASE_SIGNING_FINGERPRINT_SHA256 =
   '1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe';
 
 export const APP_VERSION_RAW =
-  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.4').replace(/^v/i, '');
+  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.5').replace(/^v/i, '');
 export const APP_VERSION = `v${APP_VERSION_RAW}`;
 export const APP_BUILD =
   typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 'Build 2026.12.08';

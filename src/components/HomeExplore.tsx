@@ -19,7 +19,7 @@ import {
   type SaavnCollectionItem,
   type SaavnLaunchData,
 } from '@/services/musicApi';
-import { getSelectedMusicLanguages } from '@/services/saavnApi';
+import { getSelectedMusicLanguages, saavnSearchSongs } from '@/services/saavnApi';
 import {
   buildPersonalizedHomeFeed,
   getDynamicTopTracks,
@@ -30,6 +30,58 @@ import { CachedImage } from './ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
 import MarqueeText from '@/components/ui/MarqueeText';
 import CollectionDetailModal from './CollectionDetailModal';
+
+interface OgVinylCrate {
+  id: string;
+  title: string;
+  curator: string;
+  sideA: string;
+  src: string;
+  queries: string[];
+}
+
+const OG_INDIAN_VINYL_CRATES: OgVinylCrate[] = [
+  {
+    id: 'og-barber-shop-90s',
+    title: 'Ustad Barber Shop 90s',
+    curator: 'Kumar Sanu · Udit Narayan · Alka Yagnik',
+    sideA: '90s Cut & Shave Classics',
+    src: 'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?w=1000&h=1000&fit=crop&q=90',
+    queries: ['Kumar Sanu 90s hits', 'Udit Narayan Alka Yagnik 90s hits'],
+  },
+  {
+    id: 'og-night-bus-driver',
+    title: 'Night Bus Driver FM',
+    curator: 'Kishore · Rafi · 90s Sadabahar',
+    sideA: 'Highway Night Shift',
+    src: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=1000&h=1000&fit=crop&q=90',
+    queries: ['Kishore Kumar Rafi sadabahar hits', '90s Bollywood sadabahar night drive'],
+  },
+  {
+    id: 'og-chai-tapri-80s',
+    title: 'Chai Tapri 80s',
+    curator: 'RD Burman · Bappi Lahiri · Asha Bhosle',
+    sideA: 'Cutting Chai Retro',
+    src: 'https://images.unsplash.com/photo-1561336313-0bd5e0b27ec8?w=1000&h=1000&fit=crop&q=90',
+    queries: ['RD Burman 80s hits', 'Bappi Lahiri Asha Bhosle 80s retro'],
+  },
+  {
+    id: 'og-golden-70s-vinyl',
+    title: 'Golden 70s Vinyl',
+    curator: 'Lata Mangeshkar · Mukesh · Kishore',
+    sideA: 'Analog 70s Master',
+    src: 'https://images.unsplash.com/photo-1461784121038-f088ca1e7714?w=1000&h=1000&fit=crop&q=90',
+    queries: ['70s Bollywood evergreen hits', 'Lata Mangeshkar Mukesh Kishore Kumar 70s'],
+  },
+  {
+    id: 'og-highway-dhaba-dhol',
+    title: 'Highway Dhaba Dhol',
+    curator: 'Gurdas Maan · Daler Mehndi · 2000s Desi',
+    sideA: 'Full Volume Bhangra',
+    src: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1000&h=1000&fit=crop&q=90',
+    queries: ['Daler Mehndi Gurdas Maan Punjabi hits', '2000s Bollywood Punjabi party'],
+  },
+];
 
 // Curated 3D Vinyl Collection for Apple Music Showcase
 const VINYL_PRESENTS: Array<DiscCascadeItem & { tracks: Track[] }> = [
@@ -457,6 +509,24 @@ export default function HomeExplore({
   const currentHero = heroItems[activeHeroIdx % heroItems.length] || heroItems[0];
 
   const vinylPresents = React.useMemo(() => {
+    const ogCrates = OG_INDIAN_VINYL_CRATES.map((og, idx) => {
+      const preset = VINYL_PRESENTS[idx % VINYL_PRESENTS.length];
+      return {
+        ...preset,
+        id: og.id,
+        title: og.title,
+        src: og.src,
+        tracks: [] as Track[],
+        collection: undefined as SaavnCollectionItem | undefined,
+        ogQueries: og.queries,
+        credits: [
+          { label: 'Curator', value: og.curator },
+          { label: 'Tracks', value: '20 Songs' },
+          { label: 'Side A', value: og.sideA },
+        ],
+      };
+    });
+
     const allPools = [
       ...(personalizedFeed?.forYouCollections || []),
       ...(launchData?.albums || []),
@@ -468,25 +538,25 @@ export default function HomeExplore({
       ...allPools.filter((c) => isWatermarkedEditorialArt(c.artworkUrl)),
     ];
 
-    if (livePools.length >= 3) {
-      return livePools.slice(0, 6).map((col, idx) => {
-        const preset = VINYL_PRESENTS[idx % VINYL_PRESENTS.length];
-        return {
-          ...preset,
-          id: `live-vinyl-${col.id}`,
-          title: col.title,
-          src: col.artworkUrl || preset.src,
-          tracks: [] as Track[],
-          collection: col,
-          credits: [
-            { label: 'Curator', value: col.subtitle || 'Veena Editorial' },
-            { label: 'Tracks', value: col.songCount ? `${col.songCount} Songs` : 'Live Mix' },
-            { label: 'Side A', value: 'Fresh Cuts • Top Rotation • Studio Master' },
-          ],
-        };
-      });
-    }
-    return VINYL_PRESENTS.map(p => ({ ...p, collection: undefined as SaavnCollectionItem | undefined }));
+    const liveCrates = livePools.slice(0, 3).map((col, idx) => {
+      const preset = VINYL_PRESENTS[idx % VINYL_PRESENTS.length];
+      return {
+        ...preset,
+        id: `live-vinyl-${col.id}`,
+        title: col.title,
+        src: col.artworkUrl || preset.src,
+        tracks: [] as Track[],
+        collection: col,
+        ogQueries: undefined as string[] | undefined,
+        credits: [
+          { label: 'Curator', value: col.subtitle || 'Veena Editorial' },
+          { label: 'Tracks', value: col.songCount ? `${col.songCount} Songs` : 'Live Mix' },
+          { label: 'Side A', value: 'Fresh Cuts • Top Rotation • Studio Master' },
+        ],
+      };
+    });
+
+    return [...ogCrates, ...liveCrates];
   }, [launchData, personalizedFeed]);
 
   const fetchCollectionTracks = React.useCallback(async (col: SaavnCollectionItem): Promise<Track[]> => {
@@ -517,8 +587,38 @@ export default function HomeExplore({
     fallbackTracks?: Track[],
     title?: string,
     art?: string,
-    kind: 'hero' | 'vinyl' = 'hero'
+    kind: 'hero' | 'vinyl' = 'hero',
+    ogQueries?: string[]
   ) => {
+    if (ogQueries && ogQueries.length > 0) {
+      const cacheKey = `og:${ogQueries.join('|')}`;
+      const cached = collectionTracksRef.current.get(cacheKey);
+      if (cached && cached.length > 0) {
+        onPlayAlbum(cached, title || 'OG Indian Classics', art || '');
+        return;
+      }
+      kind === 'hero' ? setLoadingHero(true) : setLoadingVinyl(true);
+      try {
+        const batches = await Promise.all(ogQueries.map((q) => saavnSearchSongs(q, 'lossless', 12)));
+        const seen = new Set<string>();
+        const rawSongs = batches.flat().filter((s) => {
+          if (!s?.id || seen.has(s.id)) return false;
+          if (s.duration && s.duration <= 45) return false;
+          seen.add(s.id);
+          return true;
+        });
+        const mapped = await Promise.all(rawSongs.slice(0, 20).map((r) => buildTrack(r, 'lossless')));
+        if (mapped.length > 0) {
+          collectionTracksRef.current.set(cacheKey, mapped);
+          onPlayAlbum(mapped, title || 'OG Indian Classics', art || mapped[0]?.artworkUrl || '');
+          return;
+        }
+      } catch {
+        // Fallback below
+      } finally {
+        kind === 'hero' ? setLoadingHero(false) : setLoadingVinyl(false);
+      }
+    }
     if (col) {
       kind === 'hero' ? setLoadingHero(true) : setLoadingVinyl(true);
       try {
@@ -740,7 +840,7 @@ export default function HomeExplore({
             onClick={() => {
               const rec = vinylPresents[activeVinylIdx % vinylPresents.length] || vinylPresents[0];
               if (rec) {
-                void handlePlayCollectionImmediate(rec.collection, rec.tracks, rec.title, rec.src, 'vinyl');
+                void handlePlayCollectionImmediate(rec.collection, rec.tracks, rec.title, rec.src, 'vinyl', rec.ogQueries);
               }
             }}
             disabled={loadingVinyl}
@@ -807,7 +907,7 @@ export default function HomeExplore({
               onSelect={(_item, index) => {
                 const rec = vinylPresents[index % vinylPresents.length];
                 if (rec) {
-                  void handlePlayCollectionImmediate(rec.collection, rec.tracks, rec.title, rec.src, 'vinyl');
+                  void handlePlayCollectionImmediate(rec.collection, rec.tracks, rec.title, rec.src, 'vinyl', rec.ogQueries);
                 }
               }}
               details={false}

@@ -179,6 +179,7 @@ export class AudioEngine {
   private armStreamLoadWatchdog(reqId: number, el: HTMLAudioElement | null, timeoutMs = 8500) {
     this.clearStreamLoadWatchdog();
     if (!el || this._currentTrack?.source === 'local') return;
+    const effectiveTimeout = el.src?.includes('googlevideo.com') ? Math.min(timeoutMs, 5500) : timeoutMs;
     this._streamLoadWatchdog = window.setTimeout(() => {
       this._streamLoadWatchdog = null;
       if (this._loadRequestId !== reqId || this.audioEl !== el) return;
@@ -188,7 +189,7 @@ export class AudioEngine {
       } else if (el.readyState < 2 && el.paused) {
         this.onBuffering?.(false);
       }
-    }, timeoutMs);
+    }, effectiveTimeout);
   }
 
   private bindAudioListeners(el: HTMLAudioElement) {
@@ -1847,13 +1848,14 @@ export class AudioEngine {
     this._lastHandledErrorAt = now;
     const savedPos = this.audioEl?.currentTime || 0;
 
-    // 1. If cross-origin CORS element failed, retry directly without CORS (skip same-origin /api/ proxies)
+    // 1. If cross-origin CORS element failed, retry directly without CORS (skip same-origin /api/ proxies and stalled googlevideo watchdogs)
     if (
       this.audioEl === this.corsAudio &&
       !this._retriedDirect &&
       this.directAudio &&
       this._currentTrack.streamUrl &&
-      !curSrc.includes('/api/innertube/stream')
+      !curSrc.includes('/api/innertube/stream') &&
+      !(fromWatchdog && curSrc.includes('googlevideo.com'))
     ) {
       this._retriedDirect = true;
       this._lastStreamErrorTime = now;

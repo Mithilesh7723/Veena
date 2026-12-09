@@ -1699,9 +1699,10 @@ public class PartyServer {
             sendJsonResponse(out, 400, "{\"error\":\"Missing video id\"}");
             return;
         }
-        // Prefer IOS first (131k AAC MP4) over ANDROID WebM/Opus, matching native WebView preference
+        // Prefer IOS first (131k AAC MP4), then ANDROID_VR (direct un-encrypted AAC/Opus), then ANDROID
         String[][] clients = new String[][] {
             { "IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)" },
+            { "ANDROID_VR", "1.60.19", "28", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip" },
             { "ANDROID", "20.10.38", "3", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip" }
         };
         String rangeHeader = headers.get("range");
@@ -1735,6 +1736,10 @@ public class PartyServer {
                 client.put("gl", "IN");
                 if ("IOS".equals(cName)) {
                     client.put("deviceModel", "iPhone16,2");
+                } else if ("ANDROID_VR".equals(cName)) {
+                    client.put("deviceMake", "Oculus");
+                    client.put("deviceModel", "Quest 3");
+                    client.put("androidSdkVersion", 32);
                 } else {
                     client.put("androidSdkVersion", 34);
                 }

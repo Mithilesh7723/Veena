@@ -492,9 +492,9 @@ export default function StandByDock({
                 </div>
 
                 <div className="flex-1 min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-[#FA2D48]/20 border border-[#FA2D48]/40 text-[#FA2D48]">
-                      <span>{getQualityPillLabel(playerState.quality, currentTrack.formatBadge)}</span>
+                  <div className="flex items-center">
+                    <span className="inline-flex items-center mr-2.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[#FA2D48]">
+                      <span className="mr-1.5">{getQualityPillLabel(playerState.quality, currentTrack.formatBadge)}</span>
                       {isPlaying && (
                         <MusicalWaves isPlaying={isPlaying} size="xs" color="#FA2D48" barCount={3} />
                       )}
