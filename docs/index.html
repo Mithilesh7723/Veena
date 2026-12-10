@@ -40,7 +40,7 @@
     <section class="hero">
       <div class="container hero-layout">
         <div>
-          <p id="release-eyebrow" class="hero-kicker">Horizon Flare India · v1.1.16</p>
+          <p id="release-eyebrow" class="hero-kicker">Horizon Flare India · v1.1.17</p>
           <h1 id="main-content" tabindex="-1">Lossless playback, tuned for Android.</h1>
           <p class="hero-lead">
             A dedicated music player built around a 6-band acoustic equalizer, low-latency local playback,
@@ -48,10 +48,10 @@
           </p>
 
           <div class="cta-row">
-            <a id="download-apk-btn" class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.1.16/Veena-v1.1.16.apk">
-              Download APK (v1.1.16)
+            <a id="download-apk-btn" class="btn btn-primary" href="https://github.com/Mithilesh7723/Veena/releases/download/v1.1.17/Veena-v1.1.17.apk">
+              Download APK (v1.1.17)
             </a>
-            <a id="release-notes-btn" class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.1.16">
+            <a id="release-notes-btn" class="btn btn-secondary" href="https://github.com/Mithilesh7723/Veena/releases/tag/v1.1.17">
               GitHub Release
             </a>
           </div>
@@ -59,7 +59,7 @@
           <div class="spec-strip" aria-label="Release specifications">
             <div class="spec-cell">
               <span class="spec-label">Current Build</span>
-              <span id="spec-version" class="spec-value">v1.1.16</span>
+              <span id="spec-version" class="spec-value">v1.1.17</span>
             </div>
             <div class="spec-cell">
               <span class="spec-label">Package Size</span>
@@ -118,22 +118,20 @@
         <div class="section-header">
           <div>
             <p class="section-kicker">Changelog</p>
-            <h2 id="notes-heading">Latest Release · v1.1.16</h2>
+            <h2 id="notes-heading">Latest Release · v1.1.17</h2>
           </div>
           <p class="section-note">Signed releases distribute directly via GitHub and in-app updates.</p>
         </div>
 
         <div class="release-card">
           <div class="release-top">
-            <span id="release-badge" class="release-tag">Veena v1.1.16</span>
+            <span id="release-badge" class="release-tag">Veena v1.1.17</span>
             <span id="release-date" class="release-date">Published Dec 10, 2026</span>
           </div>
           <ul id="release-notes-list" class="release-notes-list">
-            <li><strong>Instant Lock Screen &amp; Control Panel Resume:</strong> Kept the playback service active while paused in background (releasing CPU &amp; Wi-Fi locks for battery) so Android 13+ Control Panel and lock screen Play resume immediately without reopening Veena.</li>
-            <li><strong>Instant Veena Sync Guest Audio:</strong> Pre-unlocks audio on Sync join gestures with seamless direct playback fallback so joined listeners hear Host playback immediately without needing a manual Play/Pause tap.</li>
-            <li><strong>Fullscreen Player and Artist Profiles:</strong> Improved the layout on narrow phones. Tap an artist credit to browse songs and albums, play a song while keeping Up Next in order, or use Play Next and Add to Queue.</li>
-            <li><strong>Web QR Scanning:</strong> Improved camera activation and added a QR photo fallback.</li>
-            <li><strong>Background Audio &amp; Splash Polish:</strong> Bypassed hidden-tab timer stalls on background pause/resume alongside the pitch-black AMOLED startup splash.</li>
+            <li><strong>Compact Listener Counts:</strong> Artist profiles show counts such as 9.1m.</li>
+            <li><strong>Undo Play Next:</strong> Tap the checked Play Next button again to remove the song from Up Next.</li>
+            <li><strong>Fullscreen Controls:</strong> Now Playing stays centered. On narrow screens, StandBy moves below Sync and Equalizer.</li>
           </ul>
         </div>
       </div>
@@ -368,7 +366,7 @@
 
           <code id="sha-digest" class="sha-code">1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe</code>
           <p class="verify-hint">
-            Run <code>apksigner verify --print-certs Veena-v1.1.16.apk</code> locally to confirm the signer SHA-256 digest matches exactly.
+            Run <code>apksigner verify --print-certs Veena-v1.1.17.apk</code> locally to confirm the signer SHA-256 digest matches exactly.
           </p>
         </div>
       </div>
@@ -556,7 +554,7 @@
           }
         }
       } catch (_err) {
-        // Retain static v1.1.16 fallback cleanly on offline or rate-limited loads.
+        // Retain static v1.1.17 fallback cleanly on offline or rate-limited loads.
       }
     })();
   </script>

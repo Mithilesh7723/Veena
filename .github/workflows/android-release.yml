@@ -10,9 +10,11 @@ on:
 
 jobs:
   build-android:
-    # v1.1.16 is published with the exact signed APK tested on Android.
-    if: github.event_name != 'push' || github.ref != 'refs/tags/v1.1.16'
+    # These tags are published with the signed APK tested on Android.
+    if: github.event_name != 'push' || !contains(fromJSON('["refs/tags/v1.1.16","refs/tags/v1.1.17"]'), github.ref)
     runs-on: ubuntu-latest
+    env:
+      HAS_RELEASE_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
     permissions:
       contents: write
     steps:
@@ -38,13 +40,13 @@ jobs:
           npx cap sync android
 
       - name: Build Debug Verification APK (PRs / unsigned fallback)
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') && secrets.KEYSTORE_BASE64 == '' }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_KEYSTORE != 'true' }}
         run: |
           cd android
           ./gradlew assembleDebug
 
       - name: Build & Verify Signed Release APK
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        if: ${{ env.HAS_RELEASE_KEYSTORE == 'true' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           VEENA_STORE_FILE: veena-release.jks
@@ -64,7 +66,7 @@ jobs:
           sha256sum "$APK_OUT" > "${APK_OUT}.sha256"
 
       - name: Upload Release APK Artifact
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        if: ${{ env.HAS_RELEASE_KEYSTORE == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: veena-android-release
@@ -73,7 +75,7 @@ jobs:
             Veena-*-release.apk.sha256
 
       - name: Publish GitHub Release on Tag
-        if: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.KEYSTORE_BASE64 != '' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_KEYSTORE == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
           files: |

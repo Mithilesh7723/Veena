@@ -471,7 +471,11 @@ export default function FullscreenPlayer({
         </button>
 
         {/* Top Right Quick Actions */}
-        <div className="flex flex-wrap items-center justify-center gap-2 justify-self-end [@media(max-width:439px)]:gap-1.5 [@media(max-width:359px)]:max-w-20 [&>button]:shrink-0">
+        <div className={cn(
+          'grid grid-flow-col place-items-center gap-2 justify-self-end [@media(max-width:439px)]:gap-1.5',
+          onOpenParty && onOpenEqualizer && onOpenStandBy &&
+            '[@media(max-width:359px)]:grid-flow-row [@media(max-width:359px)]:grid-cols-[repeat(2,2.25rem)] [@media(max-width:359px)]:[&>button:last-child]:col-span-2',
+        )}>
           {onOpenParty && (
             <button
               onClick={() => {
