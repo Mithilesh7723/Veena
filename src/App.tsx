@@ -1917,6 +1917,26 @@ export default function App() {
     } catch (e) { console.error(e); }
   }, [showPartyToast]);
 
+  const pendingArtistPlayNext = useRef(new Set<string>());
+  const handleArtistPlayNext = useCallback(async (result: SearchResult) => {
+    const canEditQueue = !partyCodeRef.current || isPartyHostRef.current || partyClient.djDemocracy;
+    const queuedIndex = engine.queue.findIndex((track, index) =>
+      index > engine.queueIndex && track.id === result.id && track.queueOrigin === 'play_next',
+    );
+    if (canEditQueue && queuedIndex !== -1) {
+      engine.removeFromQueue(queuedIndex);
+      showPartyToast('Removed from Play Next', 'info');
+      return;
+    }
+    if (pendingArtistPlayNext.current.has(result.id)) return;
+    pendingArtistPlayNext.current.add(result.id);
+    try {
+      await handlePlayNextResult(result);
+    } finally {
+      pendingArtistPlayNext.current.delete(result.id);
+    }
+  }, [handlePlayNextResult, showPartyToast]);
+
   const handleAddResultToLiked = useCallback(async (result: SearchResult) => {
     try {
       const t = await buildTrack(result, engine.getActiveAudioTelemetry().quality);
@@ -2300,7 +2320,12 @@ export default function App() {
                 result, undefined, 'smart_insert', result.id === artistTrack.id ? artistTrack : undefined,
               );
             }}
-            onPlayNext={handlePlayNextResult}
+            onPlayNext={handleArtistPlayNext}
+            playNextTrackIds={new Set(
+              (!partyCode || isPartyHost || partyClient.djDemocracy ? playerState.queue.slice(playerState.queueIndex + 1) : [])
+                .filter((track) => track.queueOrigin === 'play_next')
+                .map((track) => track.id),
+            )}
             onAddToQueue={handleAddResultToQueue}
             onClose={closeArtist}
           />

@@ -25,6 +25,7 @@ interface CollectionDetailModalProps {
   artistSource?: Track;
   onPlayTrack?: (track: SearchResult) => void;
   onPlayNext?: (track: SearchResult) => void;
+  playNextTrackIds?: ReadonlySet<string>;
   onAddToQueue?: (track: SearchResult) => void;
   quality: AudioQuality;
   currentTrackId?: string;
@@ -34,6 +35,8 @@ interface CollectionDetailModalProps {
 
 const artistKey = (name: string) =>
   name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+
+const compactListenerCount = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
 function getArtistChoices(track?: Track | SearchResult): SaavnCollectionItem[] {
   if (!track) return [];
@@ -94,6 +97,7 @@ export default function CollectionDetailModal({
   artistSource,
   onPlayTrack,
   onPlayNext,
+  playNextTrackIds,
   onAddToQueue,
   quality,
   currentTrackId,
@@ -206,7 +210,12 @@ export default function CollectionDetailModal({
 
   const tracks = details?.tracks || [];
   const title = details?.title || activeCollection.title;
-  const subtitle = details?.subtitle || activeCollection.subtitle;
+  const rawSubtitle = details?.subtitle || activeCollection.subtitle;
+  const subtitle = activeCollection.type === 'artist'
+    ? rawSubtitle.replace(/\b(\d{1,3}(?:,\d{3})+|\d+)(?=\s+listeners?\b)/gi, (count) =>
+        compactListenerCount.format(Number(count.replace(/,/g, ''))).toLowerCase(),
+      )
+    : rawSubtitle;
   const firstTrackArt = tracks.find((t) => t.artworkUrl)?.artworkUrl || '';
   const artwork = details?.artworkUrl || firstTrackArt || activeCollection.artworkUrl;
 
@@ -380,6 +389,7 @@ export default function CollectionDetailModal({
               <>
                 {tracks.map((tr, idx) => {
                   const isCurrent = currentTrackId === tr.id;
+                  const isPlayingNext = playNextTrackIds?.has(tr.id) ?? false;
                   return (
                   <div
                     key={`${tr.id}_${idx}`}
@@ -434,8 +444,15 @@ export default function CollectionDetailModal({
                       {Math.floor(tr.duration / 60)}:{(tr.duration % 60).toString().padStart(2, '0')}
                     </span>
                     {onPlayNext && (
-                      <button type="button" onClick={() => onPlayNext(tr)} aria-label={`Play next: ${tr.title}`} title="Play Next" className="shrink-0 p-2 rounded-full text-white/60 hover:bg-white/10 hover:text-white">
-                        <ListStart size={16} />
+                      <button
+                        type="button"
+                        onClick={() => onPlayNext(tr)}
+                        aria-label={`Play next: ${tr.title}`}
+                        aria-pressed={isPlayingNext}
+                        title={isPlayingNext ? 'Undo Play Next' : 'Play Next'}
+                        className={cn('shrink-0 p-2 rounded-full hover:bg-white/10', isPlayingNext ? 'bg-[#FA2D48]/15 text-[#FA2D48]' : 'text-white/60 hover:text-white')}
+                      >
+                        {isPlayingNext ? <Check size={16} /> : <ListStart size={16} />}
                       </button>
                     )}
                     {onAddToQueue && (

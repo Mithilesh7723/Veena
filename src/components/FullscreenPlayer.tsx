@@ -433,7 +433,7 @@ export default function FullscreenPlayer({
       {/* 2. TOP LUXURY NAVIGATION BAR */}
       {/* ========================================================= */}
       <div
-        className="relative z-20 flex items-center justify-between [--player-header-gutter:1.25rem] [@media(max-width:439px)]:[--player-header-gutter:0.75rem] pb-2 short-land:pb-1 flex-shrink-0 [@media(max-width:439px)]:grid [@media(max-width:439px)]:grid-cols-[auto_minmax(0,1fr)_auto]"
+        className="relative z-20 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start [--player-header-gutter:1.25rem] [@media(max-width:439px)]:[--player-header-gutter:0.75rem] pb-2 short-land:pb-1 flex-shrink-0"
         style={{
           paddingTop: 'max(1.25rem, env(safe-area-inset-top, 20px))',
           paddingLeft: 'max(var(--player-header-gutter), env(safe-area-inset-left, 0px))',
@@ -445,7 +445,7 @@ export default function FullscreenPlayer({
             hapticLight();
             onClose();
           }}
-          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white/80 hover:text-white transition-all border border-white/10 [@media(max-width:439px)]:w-11 [@media(max-width:439px)]:h-11"
+          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white/80 hover:text-white transition-all border border-white/10"
           aria-label="Dismiss player"
         >
           <ChevronDown size={20} />
@@ -454,22 +454,24 @@ export default function FullscreenPlayer({
         {/* Center Drag Handle (Tactile Swipe Down Indicator) */}
         <button
           onClick={onClose}
-          className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center cursor-pointer py-1 px-6 pointer-events-auto active:opacity-60 transition-opacity [@media(max-width:439px)]:static [@media(max-width:439px)]:translate-x-0 [@media(max-width:439px)]:px-1 [@media(max-width:439px)]:min-h-11 [@media(max-width:439px)]:justify-center"
+          className="flex min-h-9 flex-col items-center justify-center cursor-pointer py-1 pointer-events-auto active:opacity-60 transition-opacity"
           aria-label="Swipe down to dismiss"
         >
           <span className="w-12 h-1.5 rounded-full bg-white/30 mb-1 shadow-sm" />
-          <span className="flex items-center gap-1.5 [@media(max-width:379px)]:hidden">
-            <span className="text-[9px] font-bold tracking-widest text-white/40 uppercase">
+          <span className="relative flex items-center">
+            <span className="whitespace-nowrap text-[9px] font-bold tracking-widest text-white/40 uppercase">
               NOW PLAYING
             </span>
             {isPlaying && (
-              <MusicalWaves isPlaying={isPlaying} size="xs" color="#FA2D48" barCount={3} />
+              <span className="absolute left-full ml-1.5 [@media(max-width:399px)]:hidden">
+                <MusicalWaves isPlaying={isPlaying} size="xs" color="#FA2D48" barCount={3} />
+              </span>
             )}
           </span>
         </button>
 
         {/* Top Right Quick Actions */}
-        <div className="flex items-center gap-2 [@media(max-width:439px)]:gap-0 [&>button]:[@media(max-width:439px)]:w-11 [&>button]:[@media(max-width:439px)]:h-11">
+        <div className="flex flex-wrap items-center justify-center gap-2 justify-self-end [@media(max-width:439px)]:gap-1.5 [@media(max-width:359px)]:max-w-20 [&>button]:shrink-0">
           {onOpenParty && (
             <button
               onClick={() => {
