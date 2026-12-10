@@ -76,7 +76,7 @@ public class MainActivity extends BridgeActivity {
             // Direct Compositor. An offscreen View layer forces full-screen bitmap copying,
             // which degrades 120 FPS performance to 30-40 FPS.
             getBridge().getWebView().setLayerType(android.view.View.LAYER_TYPE_NONE, null);
-            getBridge().getWebView().setBackgroundColor(android.graphics.Color.parseColor("#050507"));
+            getBridge().getWebView().setBackgroundColor(android.graphics.Color.BLACK);
             getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
             getBridge().getWebView().getSettings().setOffscreenPreRaster(true);
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {

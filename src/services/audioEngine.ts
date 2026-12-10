@@ -128,6 +128,7 @@ export class AudioEngine {
   private _resolvingFallbackReqId = 0;
   private _streamLoadWatchdog: number | null = null;
   private _playInFlight = false;
+  private _playInFlightSince = 0;
 
   public isPartyGuest = false;
   public queue: Track[] = [];
@@ -536,10 +537,13 @@ export class AudioEngine {
     }
   }
 
-  private async resumeCtx() {
+  private async resumeCtx(timeoutMs = 180) {
     try {
       if (this.ctx && this.ctx.state === 'suspended') {
-        await this.ctx.resume();
+        await Promise.race([
+          this.ctx.resume().catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+        ]);
       }
     } catch (_) {}
   }
@@ -1415,9 +1419,12 @@ export class AudioEngine {
 
   async play(origin: 'local' | 'remote' = 'local', fromLoadTrack = false) {
     if (this._playInFlight && !fromLoadTrack) {
-      return;
+      if (Date.now() - this._playInFlightSince < 5000) {
+        return;
+      }
     }
     this._playInFlight = true;
+    this._playInFlightSince = Date.now();
     try {
       await this.init();
       if (!this.audioEl || !this.corsAudio || !this.directAudio) return;
@@ -1446,10 +1453,8 @@ export class AudioEngine {
       }
 
       await this.ensureActiveAudioReady();
-      if (this.ctx && this.ctx.state === 'suspended') {
-        try {
-          await this.ctx.resume();
-        } catch (_) {}
+      if (this.audioEl === this.corsAudio && this.ctx && this.ctx.state === 'suspended') {
+        await this.resumeCtx(180);
       }
 
       if (this.audioEl.readyState < 2) {
@@ -1545,6 +1550,12 @@ export class AudioEngine {
     const fadeOutMs = startFrac < 0.95
       ? Math.max(45, Math.round(AudioEngine.PAUSE_FADE_OUT_MS * startFrac))
       : AudioEngine.PAUSE_FADE_OUT_MS;
+    const forcePauseFallback = window.setTimeout(() => {
+      if (this._playPauseFadeId !== pauseFadeId || this._loadRequestId !== reqId || this.audioEl !== activeEl) return;
+      this.cancelRampTimer();
+      this.setActiveOutputLevel(0, activeEl);
+      try { activeEl.pause(); } catch (_) {}
+    }, fadeOutMs + 90);
     this.runVolumeRamp(
       activeEl,
       startFrac,
@@ -1552,6 +1563,7 @@ export class AudioEngine {
       fadeOutMs,
       () => this._playPauseFadeId === pauseFadeId && this._loadRequestId === reqId && this.audioEl === activeEl && !this._partySyncMode,
       () => {
+        clearTimeout(forcePauseFallback);
         if (this._playPauseFadeId !== pauseFadeId || this._loadRequestId !== reqId || this.audioEl !== activeEl) return;
         this.setActiveOutputLevel(0, activeEl);
         try { activeEl.pause(); } catch (_) {}

@@ -31,6 +31,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 
 import android.net.Uri;
 import java.io.File;
@@ -74,12 +75,14 @@ import com.veena.music.widget.VeenaWidgetProvider2x2;
     permissions = {
         @Permission(strings = { Manifest.permission.CAMERA }, alias = "camera"),
         @Permission(strings = { Manifest.permission.READ_MEDIA_AUDIO }, alias = "audio"),
-        @Permission(strings = { Manifest.permission.READ_EXTERNAL_STORAGE }, alias = "storage")
+        @Permission(strings = { Manifest.permission.READ_EXTERNAL_STORAGE }, alias = "storage"),
+        @Permission(strings = { Manifest.permission.POST_NOTIFICATIONS }, alias = "notifications")
     }
 )
 public class MediaNotificationPlugin extends Plugin {
 
-    public static final String CHANNEL_ID = "veena_music_playback_v3";
+    public static final String CHANNEL_ID = "veena_music_playback_v4";
+    private static final String LEGACY_CHANNEL_ID = "veena_music_playback_v3";
     private static final int NOTIFICATION_ID = 1001;
     private static final String TAG = "VeenaMediaNotification";
 
@@ -230,15 +233,6 @@ public class MediaNotificationPlugin extends Plugin {
             Log.w(TAG, "Veena LocalMediaServer start warning: " + e.getMessage());
         }
 
-        // Request POST_NOTIFICATIONS on Android 13+
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                if (getActivity() != null) {
-                    ActivityCompat.requestPermissions(getActivity(), new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
-                }
-            }
-        }
-
         notificationManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         try {
             android.os.PowerManager pm = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
@@ -368,20 +362,22 @@ public class MediaNotificationPlugin extends Plugin {
     }
 
     private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notificationManager != null) {
+            try {
+                notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_ID);
+            } catch (Exception ignored) {}
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
                     "VEENA Music Playback",
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_DEFAULT
             );
             channel.setDescription("Controls and Now Playing artwork on lock screen and notification shade");
             channel.setShowBadge(false);
             channel.setSound(null, null);
             channel.enableVibration(false);
+            channel.enableLights(false);
             channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-            if (notificationManager != null) {
-                notificationManager.createNotificationChannel(channel);
-            }
+            notificationManager.createNotificationChannel(channel);
         }
     }
 
@@ -587,14 +583,15 @@ public class MediaNotificationPlugin extends Plugin {
         mediaSession.setPlaybackState(stateBuilder.build());
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setSmallIcon(R.drawable.ic_veena_notif)
                 .setContentTitle(title)
                 .setContentText(artist)
                 .setSubText(album)
                 .setContentIntent(contentPendingIntent)
                 .setDeleteIntent(dismissPendingIntent)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setOnlyAlertOnce(true)
                 .setOngoing(isPlaying || isLoadingKeepAliveActive())
                 .setAutoCancel(false)
@@ -613,24 +610,27 @@ public class MediaNotificationPlugin extends Plugin {
 
         Notification notification = builder.build();
         boolean keepForeground = isPlaying || isLoadingKeepAliveActive();
-        if (!keepForeground) {
-            releaseTransientWakeLock();
-        }
 
         if (notificationManager != null) {
             MediaPlaybackService.setNotification(notification);
             if (keepForeground) {
+                if (!MediaPlaybackService.reattachOrStart(notification)) {
+                    try {
+                        Intent serviceIntent = new Intent(context, MediaPlaybackService.class);
+                        serviceIntent.setAction(MediaPlaybackService.ACTION_START_OR_UPDATE);
+                        ContextCompat.startForegroundService(context, serviceIntent);
+                    } catch (Exception ignored) {}
+                }
                 try {
-                    Intent serviceIntent = new Intent(context, MediaPlaybackService.class);
-                    serviceIntent.setAction(MediaPlaybackService.ACTION_START_OR_UPDATE);
-                    ContextCompat.startForegroundService(context, serviceIntent);
+                    notificationManager.notify(NOTIFICATION_ID, notification);
                 } catch (Exception ignored) {}
-                notificationManager.notify(NOTIFICATION_ID, notification);
             } else {
                 // Paused & not loading: detach foreground service so the
                 // notification stays swipe-dismissible and releases locks cleanly.
                 MediaPlaybackService.detachOnPause();
-                notificationManager.notify(NOTIFICATION_ID, notification);
+                try {
+                    notificationManager.notify(NOTIFICATION_ID, notification);
+                } catch (Exception ignored) {}
             }
         }
     }
@@ -1417,6 +1417,78 @@ public class MediaNotificationPlugin extends Plugin {
             }
         } else {
             call.reject("Activity unavailable");
+        }
+    }
+
+    private JSObject buildNotificationStatus(Context ctx) {
+        boolean systemEnabled = ctx != null && NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+        boolean runtimeGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                (ctx != null && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED);
+        JSObject ret = new JSObject();
+        ret.put("granted", systemEnabled && runtimeGranted);
+        ret.put("systemEnabled", systemEnabled);
+        ret.put("runtimeGranted", runtimeGranted);
+        ret.put("sdkInt", Build.VERSION.SDK_INT);
+        return ret;
+    }
+
+    @PluginMethod
+    public void hasNotificationPermission(PluginCall call) {
+        call.resolve(buildNotificationStatus(getContext()));
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        Context ctx = getContext();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            call.resolve(buildNotificationStatus(ctx));
+            return;
+        }
+        if (ctx != null && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            call.resolve(buildNotificationStatus(ctx));
+            return;
+        }
+        try {
+            if (getPermissionState("notifications") == PermissionState.GRANTED) {
+                call.resolve(buildNotificationStatus(ctx));
+                return;
+            }
+            requestPermissionForAlias("notifications", call, "notificationPermissionCallback");
+        } catch (Exception e) {
+            Log.e(TAG, "requestNotificationPermission failed", e);
+            call.resolve(buildNotificationStatus(ctx));
+        }
+    }
+
+    @PermissionCallback
+    private void notificationPermissionCallback(PluginCall call) {
+        if (call == null) return;
+        call.resolve(buildNotificationStatus(getContext()));
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        Context ctx = getActivity() != null ? getActivity() : getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.getPackageName());
+            } else {
+                intent = new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", ctx.getPackageName(), null)
+                );
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            openAppSettings(call);
         }
     }
 

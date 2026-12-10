@@ -85,6 +85,7 @@ export default function ProfileModal({
       return true;
     }
   });
+  const [notifPermission, setNotifPermission] = useState<{ granted: boolean; systemEnabled: boolean; runtimeGranted: boolean; sdkInt: number } | null>(null);
 
   const [musicLangs, setMusicLangs] = useState<string[]>(() => getSelectedMusicLanguages());
 
@@ -167,8 +168,10 @@ export default function ProfileModal({
     if (isNative) {
       refreshWidgetStatus();
       mediaNotificationService.isBatteryOptimizationIgnored().then(setBatteryStatus).catch(() => {});
+      mediaNotificationService.hasNotificationPermission().then(setNotifPermission).catch(() => {});
       const onFocusRefresh = () => {
         mediaNotificationService.isBatteryOptimizationIgnored().then(setBatteryStatus).catch(() => {});
+        mediaNotificationService.hasNotificationPermission().then(setNotifPermission).catch(() => {});
       };
       window.addEventListener('focus', onFocusRefresh);
       document.addEventListener('visibilitychange', onFocusRefresh);
@@ -293,6 +296,11 @@ export default function ProfileModal({
     setNotificationsEnabled((prev) => {
       const next = !prev;
       mediaNotificationService.setNotificationsEnabled(next);
+      if (next && isNative) {
+        void mediaNotificationService.ensureNotificationPermission(true).then(() => {
+          mediaNotificationService.hasNotificationPermission().then(setNotifPermission).catch(() => {});
+        });
+      }
       return next;
     });
   };
@@ -695,32 +703,57 @@ export default function ProfileModal({
 
             <div className="rounded-2xl veena-liquid-panel overflow-hidden divide-y divide-white/[0.06]">
               {/* Notifications */}
-              <div className="flex items-center justify-between p-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-7 h-7 rounded-lg bg-white/[0.04] flex items-center justify-center text-white/70">
+              <div className="flex items-center justify-between gap-2 p-3">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="w-7 h-7 rounded-lg bg-white/[0.04] flex items-center justify-center text-white/70 flex-shrink-0">
                     <Bell size={13} />
                   </div>
-                  <div>
-                    <p className="text-white font-semibold text-xs">Media Notifications</p>
-                    <p className="text-white/40 text-[10px]">Lock screen transport controls</p>
+                  <div className="min-w-0">
+                    <p className="text-white font-semibold text-xs truncate">Media Notifications</p>
+                    <p className={cn(
+                      'text-[10px] truncate',
+                      isNative && notificationsEnabled && notifPermission && !notifPermission.granted
+                        ? 'text-amber-300/80'
+                        : 'text-white/40'
+                    )}>
+                      {isNative && notificationsEnabled && notifPermission && !notifPermission.granted
+                        ? 'Blocked by system — enable to show player'
+                        : 'Lock screen transport controls'}
+                    </p>
                   </div>
                 </div>
 
-                <button
-                  onClick={handleToggleNotifications}
-                  className={cn(
-                    'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
-                    notificationsEnabled ? 'bg-white' : 'bg-white/20'
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {isNative && notificationsEnabled && notifPermission && !notifPermission.granted && (
+                    <button
+                      onClick={() => {
+                        hapticSelection();
+                        void mediaNotificationService.ensureNotificationPermission(true).then(() => {
+                          mediaNotificationService.hasNotificationPermission().then(setNotifPermission).catch(() => {});
+                        });
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-medium text-white/90 whitespace-nowrap active:scale-95 transition-all"
+                    >
+                      Enable
+                    </button>
                   )}
-                  aria-label="Toggle media notifications"
-                >
-                  <div
+
+                  <button
+                    onClick={handleToggleNotifications}
                     className={cn(
-                      'w-4 h-4 rounded-full transition-transform',
-                      notificationsEnabled ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                      'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
+                      notificationsEnabled ? 'bg-white' : 'bg-white/20'
                     )}
-                  />
-                </button>
+                    aria-label="Toggle media notifications"
+                  >
+                    <div
+                      className={cn(
+                        'w-4 h-4 rounded-full transition-transform',
+                        notificationsEnabled ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                      )}
+                    />
+                  </button>
+                </div>
               </div>
 
               {/* Haptics & Vibration */}

@@ -33,6 +33,9 @@ interface MediaNotificationPluginType {
   openWifiSettings(): Promise<void>;
   openHotspotSettings(): Promise<void>;
   openAppSettings(): Promise<void>;
+  hasNotificationPermission(): Promise<{ granted: boolean; systemEnabled?: boolean; runtimeGranted?: boolean; sdkInt?: number }>;
+  requestNotificationPermission(): Promise<{ granted: boolean; systemEnabled?: boolean; runtimeGranted?: boolean; sdkInt?: number }>;
+  openNotificationSettings(): Promise<void>;
   getDeviceIp(): Promise<{ ip: string; wifiIp?: string; hotspotIp?: string; networkType?: string; isWifiOrHotspotActive?: boolean }>;
   findPartyHost(options: { code: string }): Promise<{ found: boolean; hostIp: string; hostName: string }>;
   startPartyServer(options?: { port?: number }): Promise<{ started: boolean; port: number }>;
@@ -145,6 +148,7 @@ class MediaNotificationService {
   private chargingListenerHandle: { remove?: () => Promise<void> } | null = null;
   private chargingListeners = new Set<(charging: boolean) => void>();
   private lastDurationSyncMs = 0;
+  private notifPromptInFlight = false;
 
   private dispatchNativeAction(action: 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'duck' | 'unduck', positionMs?: number) {
     if (action === 'duck') {
@@ -409,6 +413,7 @@ class MediaNotificationService {
 
     // 1. Post to native Android media notification (MediaStyle in notification shade & lockscreen)
     if (Capacitor.isNativePlatform()) {
+      void this.ensureNotificationPermissionOnFirstPlay();
       NativeMediaNotification.show({
         title: track.title,
         artist: track.artist,
@@ -579,6 +584,90 @@ class MediaNotificationService {
       } catch (e) {
         console.warn('[VEENA Notifications] Could not open app settings:', e);
       }
+    }
+  }
+
+  async hasNotificationPermission(): Promise<{ granted: boolean; systemEnabled: boolean; runtimeGranted: boolean; sdkInt: number }> {
+    if (!Capacitor.isNativePlatform()) {
+      return { granted: true, systemEnabled: true, runtimeGranted: true, sdkInt: 0 };
+    }
+    try {
+      const res = await NativeMediaNotification.hasNotificationPermission();
+      return {
+        granted: !!res?.granted,
+        systemEnabled: res?.systemEnabled !== false,
+        runtimeGranted: res?.runtimeGranted !== false,
+        sdkInt: Number(res?.sdkInt) || 0,
+      };
+    } catch {
+      return { granted: true, systemEnabled: true, runtimeGranted: true, sdkInt: 0 };
+    }
+  }
+
+  async openNotificationSettings(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      await NativeMediaNotification.openNotificationSettings();
+    } catch {
+      await this.openAppSettings();
+    }
+  }
+
+  async ensureNotificationPermission(openSettingsIfBlocked = true): Promise<boolean> {
+    if (!Capacitor.isNativePlatform()) return true;
+    const current = await this.hasNotificationPermission();
+    if (current.granted) return true;
+
+    try {
+      localStorage.setItem('veena_notif_perm_prompted', '1');
+    } catch {}
+
+    if (!current.runtimeGranted && current.sdkInt >= 33) {
+      try {
+        const requested = await NativeMediaNotification.requestNotificationPermission();
+        if (requested?.granted) {
+          if (this.currentTrackInfo) {
+            this.setNotificationsEnabled(true);
+          }
+          return true;
+        }
+      } catch {}
+    }
+
+    if (openSettingsIfBlocked) {
+      await this.openNotificationSettings();
+    }
+    return false;
+  }
+
+  private async ensureNotificationPermissionOnFirstPlay(): Promise<void> {
+    if (!Capacitor.isNativePlatform() || this.notifPromptInFlight) return;
+    try {
+      if (localStorage.getItem('veena_notif_perm_prompted') === '1') return;
+    } catch {}
+
+    this.notifPromptInFlight = true;
+    try {
+      const status = await this.hasNotificationPermission();
+      if (status.granted || status.sdkInt < 33 || status.runtimeGranted) return;
+      try {
+        localStorage.setItem('veena_notif_perm_prompted', '1');
+      } catch {}
+      const requested = await NativeMediaNotification.requestNotificationPermission();
+      if (requested?.granted && this.currentTrackInfo) {
+        NativeMediaNotification.show({
+          title: this.currentTrackInfo.title,
+          artist: this.currentTrackInfo.artist,
+          album: this.currentTrackInfo.album || 'VEENA Music',
+          artworkUrl: this.currentTrackInfo.artworkUrl,
+          isPlaying: engine.isPlaying,
+          positionMs: Math.round((engine.currentTime || 0) * 1000),
+          durationMs: this.currentTrackInfo.durationMs,
+        }).catch(() => {});
+      }
+    } catch {
+    } finally {
+      this.notifPromptInFlight = false;
     }
   }
 

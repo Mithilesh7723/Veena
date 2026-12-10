@@ -36,6 +36,27 @@ public class MediaPlaybackService extends Service {
     }
 
     /**
+     * Re-attaches foreground service state directly on the live service instance
+     * without hitting Android 12+ background startForegroundService restrictions.
+     */
+    public static boolean reattachOrStart(Notification notification) {
+        MediaPlaybackService svc = sInstance;
+        if (svc == null || notification == null) return false;
+        activeNotification = notification;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                svc.startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                svc.startForeground(NOTIFICATION_ID, notification);
+            }
+            svc.acquireWakeLock(4 * 60 * 60 * 1000L);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /**
      * Releases CPU wake lock and detaches foreground state directly when paused,
      * avoiding redundant startForegroundService calls that re-pin the notification.
      */

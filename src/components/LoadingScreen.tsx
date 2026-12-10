@@ -40,11 +40,11 @@ export default function LoadingScreen({ onLoaded, minDuration = 800 }: LoadingSc
   return (
     <div
       className={cn(
-        'fixed inset-0 z-[9999] flex items-center justify-center bg-[#050507] select-none pointer-events-none transition-opacity duration-300 ease-out',
+        'fixed inset-0 z-[9999] flex items-center justify-center bg-black select-none pointer-events-none transition-opacity duration-300 ease-out',
         stage === 'exiting' ? 'opacity-0' : 'opacity-100'
       )}
       style={{
-        backgroundColor: '#050507',
+        backgroundColor: '#000000',
         willChange: 'opacity',
       }}
     >
