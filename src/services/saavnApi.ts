@@ -309,6 +309,7 @@ export interface SaavnCollectionDetails {
   subtitle: string;
   artworkUrl: string;
   tracks: SearchResult[];
+  artistImageUrl?: string;
   topAlbums?: SaavnCollectionItem[];
 }
 
@@ -872,13 +873,14 @@ export async function saavnGetArtistDetails(artistId: string, quality: AudioQual
         artworkUrl: upgradeSaavnImage(a.image),
       }));
 
-      const artistArt = upgradeSaavnImage(data?.image) || tracks.find((t) => t.artworkUrl)?.artworkUrl || '';
+      const artistImageUrl = upgradeSaavnImage(data?.image);
       const result: SaavnCollectionDetails = {
         id: String(data?.artistId || cleanId),
         type: 'artist',
         title: decodeHtml(data?.name || 'Artist'),
         subtitle: decodeHtml(data?.subtitle || `${tracks.length} Top Tracks`),
-        artworkUrl: artistArt,
+        artworkUrl: artistImageUrl || tracks.find((t) => t.artworkUrl)?.artworkUrl || '',
+        artistImageUrl,
         tracks,
         topAlbums,
       };

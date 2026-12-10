@@ -2,22 +2,24 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Check, FolderPlus, Music } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Playlist, Track } from '@/types/music';
-import { getAllPlaylists, savePlaylist, addTrackToPlaylist, getPlaylistNameError } from '@/services/offlineStorage';
+import { getAllPlaylists, savePlaylist, addTracksToPlaylist, emitPlaylistsUpdated, getPlaylistNameError } from '@/services/offlineStorage';
 import { hapticSelection, hapticSuccess } from '@/services/haptics';
 import { CachedImage, VEENA_DEFAULT_ARTWORK } from './ui/CachedImage';
 
 interface AddToPlaylistModalProps {
-  track: Track | null;
+  track?: Track | null;
+  collection?: { title: string; tracks: Track[]; artworkUrl?: string };
   onClose: () => void;
   onAdded?: (playlistTitle: string) => void;
 }
 
-export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPlaylistModalProps) {
+export default function AddToPlaylistModal({ track, collection, onClose, onAdded }: AddToPlaylistModalProps) {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [addedMap, setAddedMap] = useState<Record<string, boolean>>({});
+  const [addError, setAddError] = useState<string | null>(null);
   const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -27,12 +29,21 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
     };
   }, []);
 
-  if (!track) return null;
+  const tracks = collection?.tracks ?? (track ? [track] : []);
+  if (!tracks.length) return null;
+  const artwork = collection?.artworkUrl || tracks[0].artworkUrl;
 
   const handleAdd = async (pl: Playlist) => {
     if (addedMap[pl.id]) return;
     hapticSelection();
-    await addTrackToPlaylist(pl.id, track);
+    setAddError(null);
+    try {
+      await addTracksToPlaylist(pl.id, tracks);
+    } catch {
+      setAddError('Could not add songs. Try again.');
+      return;
+    }
+    emitPlaylistsUpdated();
     setAddedMap((prev) => ({ ...prev, [pl.id]: true }));
     hapticSuccess();
     if (onAdded) onAdded(pl.title);
@@ -55,8 +66,8 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
         id: 'pl_' + Date.now(),
         title: newTitle.trim().replace(/\s+/g, ' '),
         description: 'Custom Playlist',
-        artworkUrl: track.artworkUrl || VEENA_DEFAULT_ARTWORK,
-        tracks: [track],
+        artworkUrl: artwork || VEENA_DEFAULT_ARTWORK,
+        tracks,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
@@ -94,7 +105,9 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
             </div>
             <div className="truncate max-w-[200px]">
               <h3 className="text-white font-bold text-base tracking-tight truncate">Add to Playlist</h3>
-              <p className="text-white/50 text-xs truncate">{track.title} • {track.artist}</p>
+              <p className="text-white/50 text-xs truncate">
+                {collection ? `${collection.title} • ${tracks.length} songs` : `${track?.title} • ${track?.artist}`}
+              </p>
             </div>
           </div>
           <button
@@ -120,8 +133,10 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
             </button>
 
             <div className="space-y-1.5">
+              {addError && <p role="alert" className="text-xs text-[#FA2D48]">{addError}</p>}
               {playlists.map((pl) => {
-                const isAlreadyIn = pl.tracks.some((t) => t.id === track.id) || addedMap[pl.id];
+                const ids = new Set(pl.tracks.map((song) => song.id));
+                const isAlreadyIn = tracks.every((song) => ids.has(song.id)) || addedMap[pl.id];
                 return (
                   <button
                     key={pl.id}
@@ -146,8 +161,8 @@ export default function AddToPlaylistModal({ track, onClose, onAdded }: AddToPla
 
                     <div className="flex-shrink-0 pl-2">
                       {isAlreadyIn ? (
-                        <div className="flex items-center gap-1 text-emerald-400 text-[11px] font-semibold">
-                          <Check size={14} />
+                        <div className={cn('flex items-center gap-1 text-[11px] font-semibold', collection ? 'text-[#FA2D48]' : 'text-emerald-400')}>
+                          {collection ? <Plus size={14} /> : <Check size={14} />}
                           <span>Added</span>
                         </div>
                       ) : (

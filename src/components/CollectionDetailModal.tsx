@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { X, Play, Shuffle, FolderPlus, Check, Loader2, Music, Disc3, ChevronLeft, ListPlus, ListStart } from 'lucide-react';
+import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
+import { X, Play, Shuffle, FolderPlus, Check, Loader2, Music, Disc3, ChevronLeft, ListStart, UserRound } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AudioQuality, Track, Playlist } from '@/types/music';
 import {
@@ -10,15 +10,20 @@ import {
   expandSparseCollectionDetails,
   saavnSearchArtists,
   searchAll,
+  resolveFullTrackStream,
   type SaavnCollectionItem,
   type SaavnCollectionDetails,
   type SearchResult,
 } from '@/services/musicApi';
-import { savePlaylist } from '@/services/offlineStorage';
+import { getAllOfflineTracks, isTrackDownloaded, savePlaylist, subscribeToDownloads, toggleDownloadTrack, type DownloadProgress } from '@/services/offlineStorage';
+import { isSaavnPlaceholderImage } from '@/services/saavnApi';
 import { hapticMedium, hapticSelection, hapticSuccess, hapticLight } from '@/services/haptics';
 import { registerBackHandler } from '@/services/backHandler';
 import { CachedImage } from '@/components/ui/CachedImage';
 import MarqueeText from '@/components/ui/MarqueeText';
+import DownloadIndicator from '@/components/ui/DownloadIndicator';
+
+const AddToPlaylistModal = lazy(() => import('@/components/AddToPlaylistModal'));
 
 interface CollectionDetailModalProps {
   collection: SaavnCollectionItem | null;
@@ -26,7 +31,6 @@ interface CollectionDetailModalProps {
   onPlayTrack?: (track: SearchResult) => void;
   onPlayNext?: (track: SearchResult) => void;
   playNextTrackIds?: ReadonlySet<string>;
-  onAddToQueue?: (track: SearchResult) => void;
   quality: AudioQuality;
   currentTrackId?: string;
   onPlayTracks: (tracks: Track[], title: string, artworkUrl?: string) => void;
@@ -53,7 +57,7 @@ function getArtistChoices(track?: Track | SearchResult): SaavnCollectionItem[] {
       title: name,
       type: 'artist',
       subtitle: '',
-      artworkUrl: credit.image || track.artworkUrl,
+      artworkUrl: credit.image && !isSaavnPlaceholderImage(credit.image) ? credit.image : '',
     });
   }
   return [...choices.values()];
@@ -98,7 +102,6 @@ export default function CollectionDetailModal({
   onPlayTrack,
   onPlayNext,
   playNextTrackIds,
-  onAddToQueue,
   quality,
   currentTrackId,
   onPlayTracks,
@@ -111,6 +114,64 @@ export default function CollectionDetailModal({
   const [details, setDetails] = useState<SaavnCollectionDetails | null>(null);
   const [loading, setLoading] = useState(false);
   const [savedToLib, setSavedToLib] = useState(false);
+  const [playlistSelection, setPlaylistSelection] = useState<{ title: string; tracks: Track[]; artworkUrl: string } | null>(null);
+  const [artistPortraits, setArtistPortraits] = useState<Record<string, string>>({});
+  const [downloadedIds, setDownloadedIds] = useState<ReadonlySet<string>>(new Set());
+  const pendingDownloads = useRef(new Set<string>());
+  const [busyDownloads, setBusyDownloads] = useState<ReadonlySet<string>>(new Set());
+  const [streamingDownloads, setStreamingDownloads] = useState<ReadonlyMap<string, DownloadProgress>>(new Map());
+  const [downloadError, setDownloadError] = useState('');
+
+  useEffect(() => {
+    if (choices.length < 2) return;
+    const controller = new AbortController();
+    for (const choice of choices) {
+      if (choice.artworkUrl) continue;
+      const key = artistKey(choice.title);
+      void (async () => {
+        const matches = await saavnSearchArtists(choice.title, 10, controller.signal);
+        const exact = matches.filter((artist) => artistKey(artist.title) === key);
+        const match = choice.id
+          ? matches.find((artist) => artist.id === choice.id.replace(/^art_/, ''))
+          : exact.length === 1 ? exact[0] : undefined;
+        if (controller.signal.aborted) return;
+        const id = choice.id || match?.id;
+        let portrait = match?.artworkUrl;
+        if ((!portrait || isSaavnPlaceholderImage(portrait)) && id) {
+          portrait = (await saavnGetArtistDetails(id, quality))?.artistImageUrl;
+        }
+        const resolvedPortrait = portrait;
+        if (!controller.signal.aborted && resolvedPortrait && !isSaavnPlaceholderImage(resolvedPortrait)) {
+          setArtistPortraits((previous) => ({ ...previous, [key]: resolvedPortrait }));
+        }
+      })();
+    }
+    return () => controller.abort();
+  }, [choices, quality]);
+
+  useEffect(() => {
+    if (!artistSource) return;
+    let cancelled = false;
+    let lastActiveIds = new Set<string>();
+    void getAllOfflineTracks().then((tracks) => {
+      if (!cancelled) setDownloadedIds(new Set(tracks.map((track) => track.id)));
+    }).catch(() => {});
+    const unsubscribe = subscribeToDownloads((downloads) => {
+      setStreamingDownloads(downloads);
+      for (const id of lastActiveIds) {
+        if (downloads.has(id) || pendingDownloads.current.has(id)) continue;
+        void isTrackDownloaded(id).then((downloaded) => {
+          if (cancelled || !downloaded || pendingDownloads.current.has(id)) return;
+          setDownloadedIds((previous) => new Set(previous).add(id));
+        }).catch(() => {});
+      }
+      lastActiveIds = new Set(downloads.keys());
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [artistSource]);
 
   useEffect(() => {
     setActiveCollection(initialCollection);
@@ -119,7 +180,9 @@ export default function CollectionDetailModal({
   }, [initialCollection]);
 
   const goBack = () => {
-    if (artistProfile) {
+    if (playlistSelection) {
+      setPlaylistSelection(null);
+    } else if (artistProfile) {
       selectCollection(artistProfile);
       setArtistProfile(null);
     } else if (artistSource && activeCollection && choices.length > 1) {
@@ -143,7 +206,7 @@ export default function CollectionDetailModal({
       goBack();
       return true;
     }, 220);
-  }, [isOpen, activeCollection, artistProfile, choices.length, artistSource, onClose]);
+  }, [isOpen, activeCollection, artistProfile, choices.length, artistSource, onClose, playlistSelection]);
 
   useEffect(() => {
     if (!activeCollection) return;
@@ -192,17 +255,27 @@ export default function CollectionDetailModal({
               <X size={16} />
             </button>
           </div>
-          {choices.map((artist) => (
+          {choices.map((artist) => {
+            const key = artistKey(artist.title);
+            const portrait = artist.artworkUrl || artistPortraits[key];
+            return (
             <button
-              key={artistKey(artist.title)}
+              key={key}
               type="button"
               className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left hover:bg-white/10"
-              onClick={() => { hapticSelection(); selectCollection(artist); }}
+              onClick={() => { hapticSelection(); selectCollection({ ...artist, artworkUrl: portrait || '' }); }}
             >
-              <CachedImage src={artist.artworkUrl} alt="" className="w-9 h-9 shrink-0 rounded-full object-cover" />
+              {portrait ? (
+                <CachedImage src={portrait} alt="" className="w-9 h-9 shrink-0 rounded-full object-cover" />
+              ) : (
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white/50">
+                  <UserRound size={18} aria-hidden="true" />
+                </span>
+              )}
               <span className="text-sm font-medium break-words min-w-0">{artist.title}</span>
             </button>
-          ))}
+            );
+          })}
         </div>
       </div>
     );
@@ -217,7 +290,9 @@ export default function CollectionDetailModal({
       )
     : rawSubtitle;
   const firstTrackArt = tracks.find((t) => t.artworkUrl)?.artworkUrl || '';
-  const artwork = details?.artworkUrl || firstTrackArt || activeCollection.artworkUrl;
+  const artwork = artistSource && activeCollection.type === 'artist'
+    ? details?.artistImageUrl || activeCollection.artworkUrl
+    : details?.artworkUrl || firstTrackArt || activeCollection.artworkUrl;
 
   const handlePlayAll = async (shuffle = false, startIndex = 0) => {
     if (tracks.length === 0) return;
@@ -236,9 +311,13 @@ export default function CollectionDetailModal({
   };
 
   const handleSaveCollection = async () => {
-    if (tracks.length === 0 || savedToLib) return;
-    hapticSuccess();
+    if (tracks.length === 0 || (!artistSource && savedToLib)) return;
+    hapticSelection();
     const built = await Promise.all(tracks.map((r) => artistSource?.id === r.id ? artistSource : buildTrack(r, quality)));
+    if (artistSource) {
+      setPlaylistSelection({ title, tracks: built, artworkUrl: artwork });
+      return;
+    }
     const newPl: Playlist = {
       id: `pl_saved_${activeCollection.id}`,
       title,
@@ -250,6 +329,33 @@ export default function CollectionDetailModal({
     };
     await savePlaylist(newPl, { allowAutoSuffix: true });
     setSavedToLib(true);
+    hapticSuccess();
+  };
+
+  const handleOffline = async (result: SearchResult) => {
+    if (pendingDownloads.current.has(result.id)) return;
+    pendingDownloads.current.add(result.id);
+    setBusyDownloads(new Set(pendingDownloads.current));
+    setDownloadError('');
+    hapticSelection();
+    try {
+      const track = await buildTrack(result, quality);
+      if (!track.streamUrl && !await isTrackDownloaded(track.id)) {
+        track.streamUrl = await resolveFullTrackStream(track, quality);
+      }
+      const downloaded = await toggleDownloadTrack(track);
+      setDownloadedIds((previous) => {
+        const next = new Set(previous);
+        if (downloaded) next.add(track.id);
+        else next.delete(track.id);
+        return next;
+      });
+    } catch {
+      setDownloadError(`Could not update the offline copy of ${result.title}. Try again.`);
+    } finally {
+      pendingDownloads.current.delete(result.id);
+      setBusyDownloads(new Set(pendingDownloads.current));
+    }
   };
 
   const canGoBack = !!artistProfile || (!!artistSource && choices.length > 1);
@@ -264,6 +370,7 @@ export default function CollectionDetailModal({
   };
 
   return (
+    <>
     <div
       className="fixed inset-0 z-[220] flex items-end landscape:items-center md:items-center justify-center p-0 landscape:p-3 short-land:p-2 md:p-4 bg-black/75 veena-fade-in select-none"
       role="dialog"
@@ -339,11 +446,11 @@ export default function CollectionDetailModal({
                 </p>
               )}
 
-              <div className="flex flex-wrap items-center gap-2 pt-2 short-land:pt-1">
+              <div className="-mb-1 -mr-1.5 flex flex-wrap items-center pt-2 short-land:pt-1 [&>button]:mb-1 [&>button]:mr-1.5 [&>button]:h-8 short-land:[&>button]:h-7">
                 <button
                   disabled={loading || tracks.length === 0}
                   onClick={() => handlePlayAll(false)}
-                  className="flex items-center gap-1.5 px-4 py-2 short-land:py-1.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-40 text-white text-xs font-bold shadow-[0_4px_16px_rgba(250,45,72,0.4)] active:scale-95 transition-all whitespace-nowrap shrink-0"
+                  className="flex items-center gap-1.5 px-4 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-40 text-white text-xs font-bold shadow-[0_4px_16px_rgba(250,45,72,0.4)] active:scale-95 transition-all whitespace-nowrap shrink-0"
                 >
                   <Play size={13} fill="currentColor" className="shrink-0" />
                   <span>{activeCollection.type === 'artist' && !artistSource ? 'Play Mix' : 'Play All'}</span>
@@ -351,23 +458,26 @@ export default function CollectionDetailModal({
                 <button
                   disabled={loading || tracks.length === 0}
                   onClick={() => handlePlayAll(true)}
-                  className="flex items-center gap-1.5 px-3.5 py-2 short-land:py-1.5 rounded-full bg-white/10 hover:bg-white/15 disabled:opacity-40 border border-white/15 text-white text-xs font-semibold active:scale-95 transition-all whitespace-nowrap shrink-0"
+                  className="flex items-center gap-1.5 px-3.5 rounded-full bg-white/10 hover:bg-white/15 disabled:opacity-40 border border-white/15 text-white text-xs font-semibold active:scale-95 transition-all whitespace-nowrap shrink-0"
                 >
                   <Shuffle size={13} className="shrink-0" />
                   <span>Shuffle</span>
                 </button>
                 <button
-                  disabled={loading || tracks.length === 0 || savedToLib}
+                  disabled={loading || tracks.length === 0 || (!artistSource && savedToLib)}
                   onClick={handleSaveCollection}
                   className={cn(
-                    'p-2 short-land:p-1.5 rounded-full border transition-all active:scale-95',
+                    'grid w-8 short-land:w-7 shrink-0 place-items-center rounded-full border transition-all active:scale-95',
                     savedToLib
-                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
+                      ? artistSource
+                        ? 'bg-[#FA2D48]/15 border-[#FA2D48]/40 text-[#FA2D48]'
+                        : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
                       : 'bg-white/10 hover:bg-white/15 border-white/15 text-white/75 hover:text-white'
                   )}
-                  title={savedToLib ? 'Saved to Library' : 'Save to Library'}
+                  aria-label={artistSource ? 'Add to Playlist' : undefined}
+                  title={artistSource ? 'Add to Playlist' : savedToLib ? 'Saved to Library' : 'Save to Library'}
                 >
-                  {savedToLib ? <Check size={14} /> : <FolderPlus size={14} />}
+                  {savedToLib && !artistSource ? <Check size={14} /> : <FolderPlus size={14} />}
                 </button>
               </div>
             </div>
@@ -375,6 +485,7 @@ export default function CollectionDetailModal({
 
           {/* Right Pane: Tracks & Artist Albums */}
           <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-1.5">
+            {downloadError && <p role="alert" className="text-xs text-[#FA2D48]">{downloadError}</p>}
             {loading ? (
               <div className="flex flex-col items-center justify-center h-44 gap-2 text-white/50">
                 <Loader2 size={24} className="animate-spin text-[#FA2D48]" />
@@ -390,20 +501,25 @@ export default function CollectionDetailModal({
                 {tracks.map((tr, idx) => {
                   const isCurrent = currentTrackId === tr.id;
                   const isPlayingNext = playNextTrackIds?.has(tr.id) ?? false;
+                  const isDownloaded = downloadedIds.has(tr.id);
+                  const progress = streamingDownloads.get(tr.id);
+                  const downloadBusy = busyDownloads.has(tr.id) || !!progress;
                   return (
                   <div
                     key={`${tr.id}_${idx}`}
                     onClick={!onPlayTrack ? () => playRow(tr, idx) : undefined}
                     className={cn(
-                      'veena-list-row flex items-center justify-between gap-3 p-2 rounded-xl border cursor-pointer transition-colors active:scale-[0.99] group',
+                      'veena-list-row flex items-center justify-between gap-3 p-2 rounded-xl border transition-colors',
+                      !onPlayTrack && 'cursor-pointer active:scale-[0.99] group',
                       isCurrent
                         ? 'bg-[#FA2D48]/10 border-[#FA2D48]/35'
-                        : 'bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.06]'
+                        : 'bg-white/[0.04] border-white/[0.06]',
+                      !onPlayTrack && !isCurrent && 'hover:bg-white/[0.09]'
                     )}
                   >
                     <div className="relative flex items-center gap-3 min-w-0 flex-1">
                       {onPlayTrack && (
-                        <button type="button" className="absolute inset-0 w-full h-full rounded-md" onClick={() => playRow(tr, idx)} aria-label={`Play ${tr.title}`} />
+                        <button type="button" className="absolute inset-0 w-full h-full rounded-md hover:bg-white/5 active:bg-white/10" onClick={() => playRow(tr, idx)} aria-label={`Play ${tr.title}`} />
                       )}
                       <span className="text-xs font-mono text-white/35 w-5 text-center shrink-0">
                         {idx + 1}
@@ -450,14 +566,31 @@ export default function CollectionDetailModal({
                         aria-label={`Play next: ${tr.title}`}
                         aria-pressed={isPlayingNext}
                         title={isPlayingNext ? 'Undo Play Next' : 'Play Next'}
-                        className={cn('shrink-0 p-2 rounded-full hover:bg-white/10', isPlayingNext ? 'bg-[#FA2D48]/15 text-[#FA2D48]' : 'text-white/60 hover:text-white')}
+                        className={cn('shrink-0 p-2 rounded-full hover:bg-white/10 active:scale-90', isPlayingNext ? 'bg-[#FA2D48]/15 text-[#FA2D48]' : 'text-white/60 hover:text-white')}
                       >
-                        {isPlayingNext ? <Check size={16} /> : <ListStart size={16} />}
+                        <ListStart size={16} />
                       </button>
                     )}
-                    {onAddToQueue && (
-                      <button type="button" onClick={() => onAddToQueue(tr)} aria-label={`Add to queue: ${tr.title}`} title="Add to Queue" className="shrink-0 p-2 rounded-full text-white/60 hover:bg-white/10 hover:text-white">
-                        <ListPlus size={16} />
+                    {artistSource && (
+                      <button
+                        type="button"
+                        disabled={downloadBusy}
+                        onClick={(event) => {
+                          if (event.detail > 0) event.currentTarget.blur();
+                          void handleOffline(tr);
+                        }}
+                        aria-label={`Download offline: ${tr.title}`}
+                        aria-pressed={isDownloaded}
+                        aria-busy={downloadBusy}
+                        title={downloadBusy
+                          ? progress?.percent ? `Downloading: ${progress.percent}%` : isDownloaded ? 'Removing offline download…' : 'Downloading…'
+                          : isDownloaded ? 'Saved Offline · Remove Download' : 'Download Offline'}
+                        className={cn(
+                          'shrink-0 rounded-full p-2 transition-colors enabled:active:scale-90 focus:outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/70',
+                          downloadBusy ? 'text-[#FA2D48]' : isDownloaded ? 'text-emerald-300/75' : 'text-white/60',
+                        )}
+                      >
+                        <DownloadIndicator busy={downloadBusy} downloaded={isDownloaded} percent={progress?.percent} />
                       </button>
                     )}
                   </div>
@@ -497,5 +630,15 @@ export default function CollectionDetailModal({
         </div>
       </div>
     </div>
+    {playlistSelection && (
+      <Suspense fallback={null}>
+        <AddToPlaylistModal
+          collection={playlistSelection}
+          onClose={() => setPlaylistSelection(null)}
+          onAdded={() => setSavedToLib(true)}
+        />
+      </Suspense>
+    )}
+    </>
   );
 }

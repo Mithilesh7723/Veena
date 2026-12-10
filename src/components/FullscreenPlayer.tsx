@@ -3,7 +3,7 @@ import {
   ChevronDown, ChevronUp, Play, Pause, SkipBack, SkipForward,
   Shuffle, Repeat, Repeat1, Volume2, VolumeX, Heart,
   ListMusic, Quote, Radio, SlidersHorizontal, Sparkles, X,
-  Disc3, Layers, Download, CheckCircle2, Moon, FolderPlus,
+  Disc3, Layers, Moon, FolderPlus,
   Clock, Loader2, Search,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -15,6 +15,7 @@ import { usePlaybackProgress } from '@/services/playbackProgress';
 import CachedImage from '@/components/ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
 import MarqueeText from '@/components/ui/MarqueeText';
+import DownloadIndicator from '@/components/ui/DownloadIndicator';
 
 interface FullscreenPlayerProps {
   state: PlayerState;
@@ -1233,9 +1234,9 @@ export default function FullscreenPlayer({
               }}
               className={cn(
                 'p-1.5 rounded-full transition-all active:scale-90 relative flex items-center justify-center',
-                isDownloaded
-                  ? 'text-emerald-400'
-                  : 'text-white/50 active:text-white'
+                downloadProgress?.isDownloading
+                  ? 'text-[#FA2D48]'
+                  : isDownloaded ? 'text-emerald-400' : 'text-white/50 active:text-white'
               )}
               title={
                 downloadProgress?.isDownloading
@@ -1245,31 +1246,11 @@ export default function FullscreenPlayer({
                     : 'Download Song'
               }
             >
-              {downloadProgress?.isDownloading ? (
-                <div className="relative w-4 h-4 flex items-center justify-center">
-                  <svg className="w-4 h-4 -rotate-90">
-                    <circle cx="8" cy="8" r="6" stroke="rgba(255,255,255,0.2)" strokeWidth="1.5" fill="none" />
-                    <circle
-                      cx="8"
-                      cy="8"
-                      r="6"
-                      stroke="#FA2D48"
-                      strokeWidth="1.5"
-                      fill="none"
-                      strokeDasharray="37.7"
-                      strokeDashoffset={37.7 - (37.7 * ((downloadProgress.percent || 1) / 100))}
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                  <span className="absolute text-[6px] font-mono font-bold text-white leading-none">
-                    {downloadProgress.percent > 0 ? downloadProgress.percent : ''}
-                  </span>
-                </div>
-              ) : isDownloaded ? (
-                <CheckCircle2 size={15} />
-              ) : (
-                <Download size={15} />
-              )}
+              <DownloadIndicator
+                busy={downloadProgress?.isDownloading ?? false}
+                downloaded={isDownloaded}
+                percent={downloadProgress?.percent}
+              />
             </button>
           )}
 

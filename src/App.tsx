@@ -2326,7 +2326,6 @@ export default function App() {
                 .filter((track) => track.queueOrigin === 'play_next')
                 .map((track) => track.id),
             )}
-            onAddToQueue={handleAddResultToQueue}
             onClose={closeArtist}
           />
         )}

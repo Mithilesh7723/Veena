@@ -607,6 +607,10 @@ export async function getAllLikedTrackIds(): Promise<Set<string>> {
 }
 
 export async function addTrackToPlaylist(playlistId: string, track: Track): Promise<void> {
+  await addTracksToPlaylist(playlistId, [track]);
+}
+
+export async function addTracksToPlaylist(playlistId: string, tracks: Track[]): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const t = db.transaction(STORES.PLAYLISTS, 'readwrite');
@@ -614,10 +618,17 @@ export async function addTrackToPlaylist(playlistId: string, track: Track): Prom
     const req = store.get(playlistId);
     req.onsuccess = () => {
       const pl = req.result as Playlist | undefined;
-      if (!pl || pl.tracks.some(x => x.id === track.id)) return;
+      if (!pl) return;
+      const ids = new Set(pl.tracks.map((track) => track.id));
+      const newTracks = tracks.filter((track) => {
+        if (ids.has(track.id)) return false;
+        ids.add(track.id);
+        return true;
+      });
+      if (!newTracks.length) return;
       store.put({
         ...pl,
-        tracks: [...pl.tracks, track],
+        tracks: [...pl.tracks, ...newTracks],
         updatedAt: Date.now(),
       });
     };
