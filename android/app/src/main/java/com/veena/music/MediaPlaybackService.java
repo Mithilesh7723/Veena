@@ -57,16 +57,26 @@ public class MediaPlaybackService extends Service {
     }
 
     /**
-     * Releases CPU wake lock and detaches foreground state directly when paused,
-     * avoiding redundant startForegroundService calls that re-pin the notification.
+     * Releases CPU wake lock and Wi-Fi lock when paused while keeping the foreground service
+     * active (using the paused non-ongoing notification) so Android 13+/OxygenOS App Freezer
+     * does not freeze the app process and resume from Control Panel stays instant.
      */
-    public static void detachOnPause() {
+    public static boolean pauseKeepForeground(Notification notification) {
         MediaPlaybackService svc = sInstance;
-        if (svc == null) return;
+        if (svc == null) return false;
         svc.releaseWakeLock();
-        try {
-            svc.stopForeground(STOP_FOREGROUND_DETACH);
-        } catch (Exception ignored) {}
+        if (notification != null) {
+            activeNotification = notification;
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    svc.startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                } else {
+                    svc.startForeground(NOTIFICATION_ID, notification);
+                }
+                return true;
+            } catch (Exception ignored) {}
+        }
+        return false;
     }
 
     @Override
@@ -114,9 +124,14 @@ public class MediaPlaybackService extends Service {
         }
 
         if (ACTION_PAUSE_KEEP_ALIVE.equals(action)) {
-            // Release Partial WakeLock immediately on Pause and detach foreground so the user can swipe away.
             releaseWakeLock();
-            try { stopForeground(STOP_FOREGROUND_DETACH); } catch (Exception ignored) {}
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                } else {
+                    startForeground(NOTIFICATION_ID, notif);
+                }
+            } catch (Exception ignored) {}
             return START_NOT_STICKY;
         }
 

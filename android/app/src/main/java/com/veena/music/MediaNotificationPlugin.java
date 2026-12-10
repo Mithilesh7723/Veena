@@ -625,9 +625,15 @@ public class MediaNotificationPlugin extends Plugin {
                     notificationManager.notify(NOTIFICATION_ID, notification);
                 } catch (Exception ignored) {}
             } else {
-                // Paused & not loading: detach foreground service so the
-                // notification stays swipe-dismissible and releases locks cleanly.
-                MediaPlaybackService.detachOnPause();
+                // Paused & not loading: release wake/wifi locks for battery while keeping
+                // the foreground service active so Control Panel/lockscreen Play isn't frozen.
+                if (!MediaPlaybackService.pauseKeepForeground(notification)) {
+                    try {
+                        Intent pauseIntent = new Intent(context, MediaPlaybackService.class);
+                        pauseIntent.setAction(MediaPlaybackService.ACTION_PAUSE_KEEP_ALIVE);
+                        ContextCompat.startForegroundService(context, pauseIntent);
+                    } catch (Exception ignored) {}
+                }
                 try {
                     notificationManager.notify(NOTIFICATION_ID, notification);
                 } catch (Exception ignored) {}
@@ -1129,7 +1135,14 @@ public class MediaNotificationPlugin extends Plugin {
                 });
             } else {
                 if (!cachedIsPlaying) {
-                    MediaPlaybackService.detachOnPause();
+                    if (cachedTitle != null && !cachedTitle.isEmpty()) {
+                        mainHandler.post(() -> {
+                            if (!cachedIsPlaying && !isLoadingKeepAliveActive()) {
+                                Bitmap art = cachedArtBitmap != null ? cachedArtBitmap : getDefaultArtBitmap();
+                                postNotificationInternal(cachedTitle, cachedArtist, cachedAlbum, art, false, estimateCurrentPositionMs(), cachedDurationMs, false);
+                            }
+                        });
+                    }
                 } else if (wasLoading && cachedTitle != null && !cachedTitle.isEmpty()) {
                     mainHandler.post(() -> {
                         if (cachedIsPlaying && mediaSession != null) {

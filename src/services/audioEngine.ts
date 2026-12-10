@@ -1467,7 +1467,8 @@ export class AudioEngine {
       this._expectedStreamSrc = attemptSrc;
       const wasPaused = activeEl.paused;
       const baseTime = activeEl.currentTime || 0;
-      const shouldFadeIn = origin === 'local' && !this._partySyncMode && !this._muted && this.getEffectiveVolume() > 0;
+      const isBgHidden = typeof document !== 'undefined' && document.hidden;
+      const shouldFadeIn = !isBgHidden && origin === 'local' && !this._partySyncMode && !this._muted && this.getEffectiveVolume() > 0;
       const playFadeId = ++this._playPauseFadeId;
       const reqId = this._loadRequestId;
       const startFrac = wasPaused ? 0 : Math.min(1, Math.max(0, this._activeFadeFrac));
@@ -1527,8 +1528,10 @@ export class AudioEngine {
 
     const pauseFadeId = ++this._playPauseFadeId;
     const reqId = this._loadRequestId;
+    const isBgHidden = typeof document !== 'undefined' && document.hidden;
     const shouldFadeOut =
       !immediate &&
+      !isBgHidden &&
       origin === 'local' &&
       !this._partySyncMode &&
       !activeEl.paused &&
