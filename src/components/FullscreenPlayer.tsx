@@ -474,7 +474,7 @@ export default function FullscreenPlayer({
         <div className={cn(
           'grid grid-flow-col place-items-center gap-2 justify-self-end [@media(max-width:439px)]:gap-1.5',
           onOpenParty && onOpenEqualizer && onOpenStandBy &&
-            '[@media(max-width:359px)]:grid-flow-row [@media(max-width:359px)]:grid-cols-[repeat(2,2.25rem)] [@media(max-width:359px)]:[&>button:last-child]:col-span-2',
+            '[@media(max-width:359px)]:grid-flow-row [@media(max-width:359px)]:grid-cols-[repeat(2,2.25rem)] [@media(max-width:359px)]:[&>button:last-child]:col-start-2',
         )}>
           {onOpenParty && (
             <button
@@ -496,7 +496,7 @@ export default function FullscreenPlayer({
                 hapticSelection();
                 onOpenEqualizer();
               }}
-              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 active:scale-95 transition-all"
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 active:scale-95 transition-all"
               title="Graphic Equalizer"
             >
               <SlidersHorizontal size={14} />
@@ -509,7 +509,7 @@ export default function FullscreenPlayer({
                 hapticSelection();
                 onOpenStandBy();
               }}
-              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 active:scale-95 transition-all shadow-sm"
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-white/80 hover:text-white border border-white/10 active:scale-95 transition-all shadow-sm"
               title="StandBy Clock Mode"
               aria-label="StandBy Clock Mode"
             >
