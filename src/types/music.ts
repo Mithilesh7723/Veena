@@ -85,10 +85,18 @@ export interface LosslessSpec {
 
 export type RepeatMode = 'none' | 'one' | 'all';
 
+export interface ArtistRef {
+  id?: string;
+  name: string;
+  image?: string;
+}
+
 export interface Track {
   id: string;
   title: string;
   artist: string;
+  artistId?: string;
+  artists?: ArtistRef[];
   album: string;
   duration: number; // seconds
   artworkUrl: string;

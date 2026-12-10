@@ -10,6 +10,8 @@ on:
 
 jobs:
   build-android:
+    # v1.1.16 is published with the exact signed APK tested on Android.
+    if: github.event_name != 'push' || github.ref != 'refs/tags/v1.1.16'
     runs-on: ubuntu-latest
     permissions:
       contents: write

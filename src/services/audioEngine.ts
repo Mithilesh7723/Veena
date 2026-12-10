@@ -414,6 +414,20 @@ export class AudioEngine {
     return this.ctx;
   }
 
+  /**
+   * Unlocks Web Audio synchronously inside a user tap/click before async network sync
+   * so newly joining Party Sync guests never pipe audio into a suspended AudioContext.
+   */
+  public unlockFromUserGesture(): void {
+    try {
+      void this.init();
+      this.connectWebAudio();
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+    } catch (_) {}
+  }
+
   private connectWebAudio() {
     if (this.webAudioConnected || !this.corsAudio) return;
 
@@ -1391,28 +1405,35 @@ export class AudioEngine {
       this.connectWebAudio();
       await this.resumeCtx();
       if (!this.webAudioConnected || (this.ctx && this.ctx.state !== 'running')) {
-        const src = this.corsAudio.src;
-        const pos = this.corsAudio.currentTime || 0;
-        const reqId = this._loadRequestId;
-        this._switchingTracks = true;
-        try {
-          this.clearAudioElement(this.corsAudio);
-          this.audioEl = this.directAudio;
-          this.directAudio.muted = this._muted;
-          this.directAudio.volume = this._muted ? 0 : this._volume;
-          this.directAudio.src = src;
-          this.directAudio.load();
-        } finally {
-          this._switchingTracks = false;
-        }
-        this.syncNativeHardwareEq();
-        this.updatePartyDelayNode(false);
-        if (pos > 0.2) {
-          await this.waitForSeekable(this.directAudio, 1500);
-          if (this._loadRequestId === reqId && this.audioEl === this.directAudio) {
-            try { this.directAudio.currentTime = pos; } catch (_) {}
-          }
-        }
+        await this.fallbackCorsToDirect(this._loadRequestId);
+      }
+    }
+  }
+
+  /** Swaps active element cleanly from corsAudio to directAudio when Web Audio stays suspended or unavailable. */
+  private async fallbackCorsToDirect(reqId: number): Promise<void> {
+    if (!this.corsAudio || !this.directAudio || this.audioEl !== this.corsAudio) return;
+    const src = this.corsAudio.src;
+    const pos = this.corsAudio.currentTime || 0;
+    this._switchingTracks = true;
+    try {
+      this.clearAudioElement(this.corsAudio);
+      this.audioEl = this.directAudio;
+      this.directAudio.muted = this._muted;
+      this.directAudio.volume = this._muted ? 0 : this._volume;
+      if (src && src !== window.location.href) {
+        this.directAudio.src = src;
+        this.directAudio.load();
+      }
+    } finally {
+      this._switchingTracks = false;
+    }
+    this.syncNativeHardwareEq();
+    this.updatePartyDelayNode(false);
+    if (pos > 0.2 && this.directAudio.src) {
+      await this.waitForSeekable(this.directAudio, 1500);
+      if (this._loadRequestId === reqId && this.audioEl === this.directAudio) {
+        try { this.directAudio.currentTime = pos; } catch (_) {}
       }
     }
   }
@@ -1772,9 +1793,13 @@ export class AudioEngine {
     if (this.audioEl === this.corsAudio) {
       this.connectWebAudio();
       this.updatePartyDelayNode(false);
-      await this.resumeCtx();
+      await this.resumeCtx(180);
     }
     if (!this.audioEl || this._loadRequestId !== reqId || this._syncPlayId !== syncId) return;
+    if (this.audioEl === this.corsAudio && (!this.webAudioConnected || (this.ctx && this.ctx.state !== 'running'))) {
+      await this.fallbackCorsToDirect(reqId);
+      if (!this.audioEl || this._loadRequestId !== reqId || this._syncPlayId !== syncId) return;
+    }
 
     this.resolvePendingSyncPlay();
     if (this.audioEl === this.corsAudio && this.webAudioConnected) {
@@ -1882,6 +1907,7 @@ export class AudioEngine {
           return;
         }
         this.emitPlayState(true, 'remote');
+        this.syncMediaSessionState(true);
         const postTarget =
           trackPosition + (serverNow() - scheduledServerTime) / 1000 + getCompensationSeconds();
         if (postTarget >= 0 && Math.abs(this.audioEl.currentTime - postTarget) > 0.045) {

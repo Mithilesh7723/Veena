@@ -487,9 +487,19 @@ export function normalizeSaavnSong(item: any, quality: AudioQuality = 'high'): S
 
   if (!streamUrl) return null;
 
+  const artistRefs = Array.isArray(mi.artistMap?.primary_artists) && mi.artistMap.primary_artists.length > 0
+    ? mi.artistMap.primary_artists
+        .map((a: any) => ({
+          id: a?.id ? String(a.id) : undefined,
+          name: decodeHtml(a?.name || '').trim(),
+          image: a?.image ? upgradeSaavnImage(a.image) : undefined,
+        }))
+        .filter((a: { name: string }) => !!a.name)
+    : undefined;
+
   const primaryArtists =
-    Array.isArray(mi.artistMap?.primary_artists) && mi.artistMap.primary_artists.length > 0
-      ? mi.artistMap.primary_artists.map((a: any) => decodeHtml(a.name)).join(', ')
+    artistRefs && artistRefs.length > 0
+      ? artistRefs.map((a: { name: string }) => a.name).join(', ')
       : decodeHtml(item.primary_artists || mi.music || mi.singers || item.subtitle?.split(' - ')?.[0] || 'Unknown Artist');
 
   return {
@@ -509,7 +519,8 @@ export function normalizeSaavnSong(item: any, quality: AudioQuality = 'high'): S
     genre: decodeHtml(item.language || ''),
     year: item.year ? Number(item.year) : undefined,
     albumId: mi.album_id || item.albumid || undefined,
-    artistId: mi.artistMap?.primary_artists?.[0]?.id || undefined,
+    artistId: artistRefs?.[0]?.id || undefined,
+    artists: artistRefs,
   };
 }
 

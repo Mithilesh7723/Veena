@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { X, Play, Shuffle, FolderPlus, Check, Loader2, Music, Disc3 } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { X, Play, Shuffle, FolderPlus, Check, Loader2, Music, Disc3, ChevronLeft, ListPlus, ListStart } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AudioQuality, Track, Playlist } from '@/types/music';
 import {
@@ -8,6 +8,8 @@ import {
   saavnGetPlaylistDetails,
   saavnGetArtistDetails,
   expandSparseCollectionDetails,
+  saavnSearchArtists,
+  searchAll,
   type SaavnCollectionItem,
   type SaavnCollectionDetails,
   type SearchResult,
@@ -20,40 +22,128 @@ import MarqueeText from '@/components/ui/MarqueeText';
 
 interface CollectionDetailModalProps {
   collection: SaavnCollectionItem | null;
+  artistSource?: Track;
+  onPlayTrack?: (track: SearchResult) => void;
+  onPlayNext?: (track: SearchResult) => void;
+  onAddToQueue?: (track: SearchResult) => void;
   quality: AudioQuality;
   currentTrackId?: string;
   onPlayTracks: (tracks: Track[], title: string, artworkUrl?: string) => void;
   onClose: () => void;
 }
 
+const artistKey = (name: string) =>
+  name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+
+function getArtistChoices(track?: Track | SearchResult): SaavnCollectionItem[] {
+  if (!track) return [];
+  const credits = track.artists?.length ? track.artists : (track.artist.trim() || 'Unknown Artist').split(',').map(
+    (name, index) => ({ name, id: index === 0 ? track.artistId : undefined, image: undefined }),
+  );
+  const choices = new Map<string, SaavnCollectionItem>();
+  for (const credit of credits) {
+    const name = credit.name.trim();
+    const key = artistKey(name);
+    if (!key || choices.has(key)) continue;
+    choices.set(key, {
+      id: credit.id || '',
+      title: name,
+      type: 'artist',
+      subtitle: '',
+      artworkUrl: credit.image || track.artworkUrl,
+    });
+  }
+  return [...choices.values()];
+}
+
+async function loadArtistProfile(
+  artist: SaavnCollectionItem,
+  source: Track,
+  quality: AudioQuality,
+  signal: AbortSignal,
+): Promise<SaavnCollectionDetails | null> {
+  let id = artist.id;
+  const name = artistKey(artist.title);
+  if (!id && name !== 'unknown artist') {
+    const matches = (await saavnSearchArtists(artist.title, 10, signal))
+      .filter((candidate) => candidate.id && artistKey(candidate.title) === name);
+    if (matches.length === 1) id = matches[0].id;
+  }
+  if (signal.aborted) return null;
+  if (id) {
+    const details = await saavnGetArtistDetails(id, quality);
+    if (details?.tracks.length || details?.topAlbums?.length) return details;
+  }
+  if (signal.aborted) return null;
+  const candidates = name === 'unknown artist' ? [] : await searchAll(artist.title, quality, signal);
+  const matches = candidates.filter((track) =>
+    getArtistChoices(track).some((credit) => artistKey(credit.title) === name),
+  );
+  return {
+    id: id || name,
+    type: 'artist',
+    title: artist.title,
+    subtitle: '',
+    artworkUrl: artist.artworkUrl,
+    tracks: matches.length ? matches : [source],
+  };
+}
+
 export default function CollectionDetailModal({
   collection,
+  artistSource,
+  onPlayTrack,
+  onPlayNext,
+  onAddToQueue,
   quality,
   currentTrackId,
   onPlayTracks,
   onClose,
 }: CollectionDetailModalProps) {
-  const [activeCollection, setActiveCollection] = useState<SaavnCollectionItem | null>(collection);
+  const choices = useMemo(() => getArtistChoices(artistSource), [artistSource]);
+  const initialCollection = collection ?? (choices.length === 1 ? choices[0] : null);
+  const [activeCollection, setActiveCollection] = useState(initialCollection);
+  const [artistProfile, setArtistProfile] = useState<SaavnCollectionItem | null>(null);
   const [details, setDetails] = useState<SaavnCollectionDetails | null>(null);
   const [loading, setLoading] = useState(false);
   const [savedToLib, setSavedToLib] = useState(false);
 
   useEffect(() => {
-    setActiveCollection(collection);
+    setActiveCollection(initialCollection);
+    setArtistProfile(null);
     setSavedToLib(false);
-  }, [collection]);
+  }, [initialCollection]);
 
-  useEffect(() => {
-    if (!activeCollection) return;
-    return registerBackHandler(() => {
+  const goBack = () => {
+    if (artistProfile) {
+      selectCollection(artistProfile);
+      setArtistProfile(null);
+    } else if (artistSource && activeCollection && choices.length > 1) {
+      selectCollection(null);
+    } else {
       onClose();
+    }
+  };
+
+  const selectCollection = (next: SaavnCollectionItem | null) => {
+    setDetails(null);
+    setLoading(!!next);
+    setSavedToLib(false);
+    setActiveCollection(next);
+  };
+
+  const isOpen = !!activeCollection || !!artistSource;
+  useEffect(() => {
+    if (!isOpen) return;
+    return registerBackHandler(() => {
+      goBack();
       return true;
     }, 220);
-  }, [activeCollection, onClose]);
+  }, [isOpen, activeCollection, artistProfile, choices.length, artistSource, onClose]);
 
   useEffect(() => {
     if (!activeCollection) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setDetails(null);
 
@@ -63,23 +153,56 @@ export default function CollectionDetailModal({
         res = await saavnGetAlbumDetails(activeCollection.id, quality);
         res = await expandSparseCollectionDetails(res, activeCollection, quality);
       } else if (activeCollection.type === 'artist') {
-        res = await saavnGetArtistDetails(activeCollection.id, quality);
+        res = artistSource
+          ? await loadArtistProfile(activeCollection, artistSource, quality, controller.signal)
+          : await saavnGetArtistDetails(activeCollection.id, quality);
       } else {
         res = await saavnGetPlaylistDetails(activeCollection.id, quality);
         res = await expandSparseCollectionDetails(res, activeCollection, quality);
       }
-      if (!cancelled) {
+      if (!controller.signal.aborted) {
         setDetails(res);
         setLoading(false);
       }
     };
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeCollection, quality]);
+    void load().catch(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [activeCollection, artistSource, quality]);
 
-  if (!activeCollection) return null;
+  if (!activeCollection) {
+    if (!artistSource) return null;
+    return (
+      <div
+        className="fixed inset-0 z-[220] flex items-end sm:items-center justify-center bg-black/75"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Choose artist"
+        onClick={onClose}
+      >
+        <div className="veena-liquid-sheet w-full max-w-sm rounded-t-3xl sm:rounded-3xl p-4 max-h-[80dvh] overflow-y-auto" onClick={(event) => event.stopPropagation()}>
+          <div className="flex items-center justify-between gap-3 pb-3">
+            <h2 className="text-base font-semibold">Choose artist</h2>
+            <button type="button" className="p-2 rounded-full bg-white/10" onClick={onClose} aria-label="Close">
+              <X size={16} />
+            </button>
+          </div>
+          {choices.map((artist) => (
+            <button
+              key={artistKey(artist.title)}
+              type="button"
+              className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left hover:bg-white/10"
+              onClick={() => { hapticSelection(); selectCollection(artist); }}
+            >
+              <CachedImage src={artist.artworkUrl} alt="" className="w-9 h-9 shrink-0 rounded-full object-cover" />
+              <span className="text-sm font-medium break-words min-w-0">{artist.title}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   const tracks = details?.tracks || [];
   const title = details?.title || activeCollection.title;
@@ -99,14 +222,14 @@ export default function CollectionDetailModal({
     } else if (startIndex > 0) {
       ordered = [...ordered.slice(startIndex), ...ordered.slice(0, startIndex)];
     }
-    const built = await Promise.all(ordered.map((r) => buildTrack(r, quality)));
+    const built = await Promise.all(ordered.map((r) => artistSource?.id === r.id ? artistSource : buildTrack(r, quality)));
     onPlayTracks(built, title, artwork);
   };
 
   const handleSaveCollection = async () => {
     if (tracks.length === 0 || savedToLib) return;
     hapticSuccess();
-    const built = await Promise.all(tracks.map((r) => buildTrack(r, quality)));
+    const built = await Promise.all(tracks.map((r) => artistSource?.id === r.id ? artistSource : buildTrack(r, quality)));
     const newPl: Playlist = {
       id: `pl_saved_${activeCollection.id}`,
       title,
@@ -118,6 +241,17 @@ export default function CollectionDetailModal({
     };
     await savePlaylist(newPl, { allowAutoSuffix: true });
     setSavedToLib(true);
+  };
+
+  const canGoBack = !!artistProfile || (!!artistSource && choices.length > 1);
+  const artistHeading = artistSource ? 'Artist' : 'Artist Mix & Top Songs';
+  const playRow = (track: SearchResult, index: number) => {
+    if (onPlayTrack) {
+      hapticSelection();
+      onPlayTrack(track);
+    } else {
+      void handlePlayAll(false, index);
+    }
   };
 
   return (
@@ -140,10 +274,14 @@ export default function CollectionDetailModal({
         {/* Top bar */}
         <div className="flex items-center justify-between px-5 py-3.5 short-land:py-2 border-b border-white/[0.08] flex-shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <Disc3 size={15} className="text-[#FA2D48] shrink-0" />
+            {canGoBack ? (
+              <button type="button" onClick={goBack} aria-label="Back" className="shrink-0 p-1.5 rounded-full hover:bg-white/10">
+                <ChevronLeft size={16} />
+              </button>
+            ) : <Disc3 size={15} className="text-[#FA2D48] shrink-0" />}
             <span className="text-xs font-bold tracking-wider uppercase text-white/60 truncate">
               {activeCollection.type === 'artist'
-                ? 'Artist Mix & Top Songs'
+                ? artistHeading
                 : activeCollection.type === 'album'
                 ? 'Album Details'
                 : 'Curated Playlist'}
@@ -167,7 +305,8 @@ export default function CollectionDetailModal({
           <div className="p-4 sm:p-5 short-land:p-3 landscape:w-[38%] md:w-[38%] flex landscape:flex-col md:flex-col items-center landscape:items-start md:items-start gap-4 short-land:gap-3 border-b landscape:border-b-0 md:border-b-0 landscape:border-r md:border-r border-white/[0.08] flex-shrink-0">
             <div className={cn(
               'w-24 h-24 sm:w-32 sm:h-32 landscape:w-40 landscape:h-40 short-land:w-24 short-land:h-24 overflow-hidden bg-white/5 border border-white/15 shadow-2xl flex-shrink-0',
-              activeCollection.type === 'artist' ? 'rounded-full' : 'rounded-2xl'
+              activeCollection.type === 'artist' ? 'rounded-full' : 'rounded-2xl',
+              artistSource && '[@media(max-width:379px)]:w-14 [@media(max-width:379px)]:h-14'
             )}>
               <CachedImage src={artwork} alt={title} className="w-full h-full object-cover" />
             </div>
@@ -198,7 +337,7 @@ export default function CollectionDetailModal({
                   className="flex items-center gap-1.5 px-4 py-2 short-land:py-1.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] disabled:opacity-40 text-white text-xs font-bold shadow-[0_4px_16px_rgba(250,45,72,0.4)] active:scale-95 transition-all whitespace-nowrap shrink-0"
                 >
                   <Play size={13} fill="currentColor" className="shrink-0" />
-                  <span>{activeCollection.type === 'artist' ? 'Play Mix' : 'Play All'}</span>
+                  <span>{activeCollection.type === 'artist' && !artistSource ? 'Play Mix' : 'Play All'}</span>
                 </button>
                 <button
                   disabled={loading || tracks.length === 0}
@@ -244,7 +383,7 @@ export default function CollectionDetailModal({
                   return (
                   <div
                     key={`${tr.id}_${idx}`}
-                    onClick={() => handlePlayAll(false, idx)}
+                    onClick={!onPlayTrack ? () => playRow(tr, idx) : undefined}
                     className={cn(
                       'veena-list-row flex items-center justify-between gap-3 p-2 rounded-xl border cursor-pointer transition-colors active:scale-[0.99] group',
                       isCurrent
@@ -252,7 +391,10 @@ export default function CollectionDetailModal({
                         : 'bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.06]'
                     )}
                   >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="relative flex items-center gap-3 min-w-0 flex-1">
+                      {onPlayTrack && (
+                        <button type="button" className="absolute inset-0 w-full h-full rounded-md" onClick={() => playRow(tr, idx)} aria-label={`Play ${tr.title}`} />
+                      )}
                       <span className="text-xs font-mono text-white/35 w-5 text-center shrink-0">
                         {idx + 1}
                       </span>
@@ -288,14 +430,25 @@ export default function CollectionDetailModal({
                         )}
                       </div>
                     </div>
-                    <span className="w-11 text-right text-[11px] font-mono tabular-nums text-white/40 shrink-0 pr-1">
+                    <span className={cn('w-11 text-right text-[11px] font-mono tabular-nums text-white/40 shrink-0 pr-1', artistSource && '[@media(max-width:379px)]:hidden')}>
                       {Math.floor(tr.duration / 60)}:{(tr.duration % 60).toString().padStart(2, '0')}
                     </span>
+                    {onPlayNext && (
+                      <button type="button" onClick={() => onPlayNext(tr)} aria-label={`Play next: ${tr.title}`} title="Play Next" className="shrink-0 p-2 rounded-full text-white/60 hover:bg-white/10 hover:text-white">
+                        <ListStart size={16} />
+                      </button>
+                    )}
+                    {onAddToQueue && (
+                      <button type="button" onClick={() => onAddToQueue(tr)} aria-label={`Add to queue: ${tr.title}`} title="Add to Queue" className="shrink-0 p-2 rounded-full text-white/60 hover:bg-white/10 hover:text-white">
+                        <ListPlus size={16} />
+                      </button>
+                    )}
                   </div>
                   );
                 })}
-
-                {details?.topAlbums && details.topAlbums.length > 0 && (
+              </>
+            )}
+            {!loading && details?.topAlbums && details.topAlbums.length > 0 && (
                   <div className="pt-4 space-y-2">
                     <p className="text-[10px] font-bold tracking-wider uppercase text-white/40 px-1">
                       Top Releases
@@ -306,8 +459,8 @@ export default function CollectionDetailModal({
                           key={alb.id}
                           onClick={() => {
                             hapticSelection();
-                            setActiveCollection(alb);
-                            setSavedToLib(false);
+                            if (artistSource) setArtistProfile(activeCollection);
+                            selectCollection(alb);
                           }}
                           className="text-left p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition-all active:scale-95"
                         >
@@ -323,8 +476,6 @@ export default function CollectionDetailModal({
                     </div>
                   </div>
                 )}
-              </>
-            )}
           </div>
         </div>
       </div>

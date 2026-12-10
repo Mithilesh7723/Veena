@@ -7,7 +7,7 @@ import {
   Clock, Loader2, Search,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getQualityPillLabel, type PlayerState, type LyricLine } from '@/types/music';
+import { getQualityPillLabel, type PlayerState, type LyricLine, type Track } from '@/types/music';
 import { hapticMedium, hapticLight, hapticSuccess, hapticSelection, hapticVolumeTick } from '@/services/haptics';
 import { searchLyricsCandidates, type LyricCandidate } from '@/services/musicApi';
 import { sleepTimerService, type SleepTimerOption } from '@/services/sleepTimer';
@@ -40,6 +40,7 @@ interface FullscreenPlayerProps {
   onCycleRepeat: () => void;
   onToggleLike: () => void;
   onOpenQueue: () => void;
+  onOpenArtist: (track: Track) => void;
   onOpenQuality: () => void;
   onOpenEqualizer?: () => void;
   onOpenParty?: () => void;
@@ -82,6 +83,7 @@ export default function FullscreenPlayer({
   onCycleRepeat,
   onToggleLike,
   onOpenQueue,
+  onOpenArtist,
   onOpenQuality,
   onOpenEqualizer,
   onOpenParty,
@@ -431,11 +433,11 @@ export default function FullscreenPlayer({
       {/* 2. TOP LUXURY NAVIGATION BAR */}
       {/* ========================================================= */}
       <div
-        className="relative z-20 flex items-center justify-between px-5 pb-2 short-land:pb-1 flex-shrink-0"
+        className="relative z-20 flex items-center justify-between [--player-header-gutter:1.25rem] [@media(max-width:439px)]:[--player-header-gutter:0.75rem] pb-2 short-land:pb-1 flex-shrink-0 [@media(max-width:439px)]:grid [@media(max-width:439px)]:grid-cols-[auto_minmax(0,1fr)_auto]"
         style={{
           paddingTop: 'max(1.25rem, env(safe-area-inset-top, 20px))',
-          paddingLeft: 'max(1.25rem, env(safe-area-inset-left, 20px))',
-          paddingRight: 'max(1.25rem, env(safe-area-inset-right, 20px))',
+          paddingLeft: 'max(var(--player-header-gutter), env(safe-area-inset-left, 0px))',
+          paddingRight: 'max(var(--player-header-gutter), env(safe-area-inset-right, 0px))',
         }}
       >
         <button
@@ -443,31 +445,31 @@ export default function FullscreenPlayer({
             hapticLight();
             onClose();
           }}
-          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white/80 hover:text-white transition-all border border-white/10"
+          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 flex items-center justify-center text-white/80 hover:text-white transition-all border border-white/10 [@media(max-width:439px)]:w-11 [@media(max-width:439px)]:h-11"
           aria-label="Dismiss player"
         >
           <ChevronDown size={20} />
         </button>
 
         {/* Center Drag Handle (Tactile Swipe Down Indicator) */}
-        <div
+        <button
           onClick={onClose}
-          className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center cursor-pointer py-1 px-6 pointer-events-auto active:opacity-60 transition-opacity"
+          className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center cursor-pointer py-1 px-6 pointer-events-auto active:opacity-60 transition-opacity [@media(max-width:439px)]:static [@media(max-width:439px)]:translate-x-0 [@media(max-width:439px)]:px-1 [@media(max-width:439px)]:min-h-11 [@media(max-width:439px)]:justify-center"
           aria-label="Swipe down to dismiss"
         >
-          <div className="w-12 h-1.5 rounded-full bg-white/30 mb-1 shadow-sm" />
-          <div className="flex items-center gap-1.5">
+          <span className="w-12 h-1.5 rounded-full bg-white/30 mb-1 shadow-sm" />
+          <span className="flex items-center gap-1.5 [@media(max-width:379px)]:hidden">
             <span className="text-[9px] font-bold tracking-widest text-white/40 uppercase">
               NOW PLAYING
             </span>
             {isPlaying && (
               <MusicalWaves isPlaying={isPlaying} size="xs" color="#FA2D48" barCount={3} />
             )}
-          </div>
-        </div>
+          </span>
+        </button>
 
         {/* Top Right Quick Actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 [@media(max-width:439px)]:gap-0 [&>button]:[@media(max-width:439px)]:w-11 [&>button]:[@media(max-width:439px)]:h-11">
           {onOpenParty && (
             <button
               onClick={() => {
@@ -855,13 +857,18 @@ export default function FullscreenPlayer({
               className="text-xl sm:text-2xl short-land:text-base font-extrabold text-white tracking-tight"
             />
             <div className="flex items-center gap-2 min-w-0">
-              <MarqueeText
-                as="p"
-                text={currentTrack.artist}
-                active
-                containerClassName="min-w-0 w-fit max-w-full flex-initial"
-                className="text-sm font-semibold text-white/60"
-              />
+              <div className="relative min-w-0 w-fit max-w-full flex-initial text-white/60 hover:text-white">
+                <MarqueeText as="span" text={currentTrack.artist} active className="text-sm font-semibold" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticSelection();
+                    onOpenArtist(currentTrack);
+                  }}
+                  className="absolute inset-0 w-full h-full rounded-sm focus-visible:outline focus-visible:outline-1"
+                  aria-label={`Open artist profile: ${currentTrack.artist}`}
+                />
+              </div>
               <button
                 onClick={() => {
                   hapticSelection();
@@ -1074,7 +1081,7 @@ export default function FullscreenPlayer({
         )}
 
         {/* Primary Controls (Touch Optimized for Android, No Sticky Hover) */}
-        <div className="flex items-center justify-between px-2 pt-1">
+        <div className="flex items-center justify-between px-2 pt-1 [@media(max-width:379px)]:px-0 [&>button]:[@media(max-width:379px)]:shrink-0">
           <button
             onClick={() => {
               hapticLight();
@@ -1146,15 +1153,16 @@ export default function FullscreenPlayer({
         {/* ========================================================= */}
         {/* FLOATING BORDERLESS VOLUME & UTILITY ROW */}
         {/* ========================================================= */}
-        <div className="flex items-center gap-2 sm:gap-3 px-1.5 py-1 w-full">
+        <div className="flex items-center gap-2 sm:gap-3 px-1.5 py-1 w-full [@media(max-width:379px)]:gap-1">
           <button
             onClick={onToggleMute}
             className="text-white/60 hover:text-white transition-colors flex-shrink-0"
+            aria-label={isMuted ? 'Unmute' : 'Mute'}
           >
             {isMuted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
           </button>
 
-          <div className="relative flex-1 flex items-center touch-none">
+          <div className="relative min-w-0 flex-1 flex items-center touch-none">
             <input
               type="range"
               min="0"
@@ -1171,7 +1179,7 @@ export default function FullscreenPlayer({
                 onVolumeChange(nextVol);
               }}
               className={cn(
-                'w-full h-1 rounded-full appearance-none cursor-pointer touch-none',
+                'w-full min-w-0 h-1 rounded-full appearance-none cursor-pointer touch-none',
                 'bg-white/20 accent-[#FA2D48] focus:outline-none'
               )}
               aria-label="Volume slider"

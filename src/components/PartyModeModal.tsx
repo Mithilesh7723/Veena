@@ -496,10 +496,13 @@ export default function PartyModeModal({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const scannerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const qrFileInputRef = useRef<HTMLInputElement | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const prewarmedStreamPromiseRef = useRef<Promise<MediaStream> | null>(null);
   const cameraSessionIdRef = useRef(0);
   const cameraStartingRef = useRef(false);
+  const [qrPhotoError, setQrPhotoError] = useState<string | null>(null);
   const uiTimersRef = useRef<{ copyCode?: number; copyUrl?: number; shake?: number }>({});
 
   const lastScanTime = useRef(0);
@@ -525,10 +528,38 @@ export default function PartyModeModal({
     };
   }, [refreshIp, isHost]);
 
+  const requestBrowserCameraStream = useCallback(async (): Promise<MediaStream> => {
+    const primary: MediaStreamConstraints = {
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    };
+    try {
+      return await navigator.mediaDevices.getUserMedia(primary);
+    } catch (err: any) {
+      if (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError' || err?.name === 'ConstraintNotSatisfiedError') {
+        return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      throw err;
+    }
+  }, []);
+
+  // Must be called synchronously inside user click handlers on Web so browsers treat getUserMedia as a user gesture.
+  const prewarmWebCamera = useCallback(() => {
+    if (Capacitor.isNativePlatform()) return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
+    if (streamRef.current?.active || prewarmedStreamPromiseRef.current) return;
+    prewarmedStreamPromiseRef.current = requestBrowserCameraStream();
+  }, [requestBrowserCameraStream]);
+
   // Stop camera stream on cleanup
-  const stopCamera = useCallback(() => {
+  const stopCamera = useCallback((clearPrewarm = true) => {
     cameraSessionIdRef.current++;
     cameraStartingRef.current = false;
+    if (clearPrewarm && prewarmedStreamPromiseRef.current) {
+      const pending = prewarmedStreamPromiseRef.current;
+      prewarmedStreamPromiseRef.current = null;
+      pending.then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {});
+    }
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
@@ -599,15 +630,71 @@ export default function PartyModeModal({
     animFrameRef.current = requestAnimationFrame(scanLoop);
   }, [onJoinRoom, stopCamera]);
 
+  const handleQrImageSelected = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setQrPhotoError(null);
+
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('Could not read captured image'));
+        image.src = objectUrl;
+      });
+      const canvas = scannerCanvasRef.current || document.createElement('canvas');
+      const maxDim = 1024;
+      let width = img.naturalWidth || img.width || 640;
+      let height = img.naturalHeight || img.height || 640;
+      if (width > maxDim || height > maxDim) {
+        const scale = maxDim / Math.max(width, height);
+        width = Math.max(1, Math.round(width * scale));
+        height = Math.max(1, Math.round(height * scale));
+      }
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.drawImage(img, 0, 0, width, height);
+      const imageData = ctx.getImageData(0, 0, width, height);
+      const code = jsQR(imageData.data, imageData.width, imageData.height, {
+        inversionAttempts: 'attemptBoth',
+      });
+      if (code?.data) {
+        const partyInfo = extractPartyInfo(code.data);
+        if (partyInfo) {
+          hapticSuccess();
+          stopCamera();
+          onJoinRoom(partyInfo.code, partyInfo.hostIp);
+          setMode('guest_session');
+          return;
+        }
+      }
+      hapticError();
+      setQrPhotoError('No valid Veena Sync QR code found in that image. Try again or enter the 6-digit code.');
+    } catch (_) {
+      hapticError();
+      setQrPhotoError('Could not scan that photo. Please try again or enter the 6-digit code.');
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }, [onJoinRoom, stopCamera]);
+
   // Start Camera QR Scanner when joining in camera mode
   const startCamera = useCallback(async (promptIfDenied = true) => {
-    stopCamera();
+    if (streamRef.current?.active) return;
+    stopCamera(false);
     const sessionId = ++cameraSessionIdRef.current;
     cameraStartingRef.current = true;
     setCameraError(null);
+    setQrPhotoError(null);
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       cameraStartingRef.current = false;
-      setCameraError('Live video stream is restricted by browser security. Please enter the 6-digit code.');
+      setCameraError(Capacitor.isNativePlatform()
+        ? 'Camera stream unavailable on this device. Please enter the 6-digit code.'
+        : 'https_required');
       return;
     }
     try {
@@ -625,28 +712,50 @@ export default function PartyModeModal({
         await new Promise((resolve) => setTimeout(resolve, 200));
         if (sessionId !== cameraSessionIdRef.current) return;
       }
-      const constraints: MediaStreamConstraints = {
-        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      };
+
       let stream: MediaStream | null = null;
       let lastErr: any = null;
-      const delays = [0, 200, 500];
-      for (const delay of delays) {
-        if (delay > 0) {
-          await new Promise((resolve) => setTimeout(resolve, delay));
-          if (sessionId !== cameraSessionIdRef.current) return;
-        }
+      const prewarmed = prewarmedStreamPromiseRef.current;
+      if (prewarmed) {
+        prewarmedStreamPromiseRef.current = null;
         try {
-          stream = await navigator.mediaDevices.getUserMedia(constraints);
-          break;
+          stream = await prewarmed;
         } catch (err: any) {
           lastErr = err;
-          if (err?.name !== 'NotAllowedError' && err?.name !== 'PermissionDeniedError' && err?.name !== 'NotReadableError') {
-            break;
+        }
+        if (sessionId !== cameraSessionIdRef.current) {
+          if (stream) stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+      }
+
+      if (!stream) {
+        const isNative = Capacitor.isNativePlatform();
+        const isFirstFailureDenied = lastErr?.name === 'NotAllowedError' || lastErr?.name === 'PermissionDeniedError';
+        if (!isFirstFailureDenied || isNative) {
+          const delays = isNative ? [0, 200, 500] : [0, 250];
+          for (const delay of delays) {
+            if (delay > 0) {
+              await new Promise((resolve) => setTimeout(resolve, delay));
+              if (sessionId !== cameraSessionIdRef.current) return;
+            }
+            try {
+              stream = await requestBrowserCameraStream();
+              break;
+            } catch (err: any) {
+              lastErr = err;
+              const isPermissionDenied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+              if (isPermissionDenied && !isNative) {
+                break;
+              }
+              if (!isPermissionDenied && err?.name !== 'NotReadableError' && err?.name !== 'AbortError') {
+                break;
+              }
+            }
           }
         }
       }
+
       if (!stream) throw lastErr || new Error('Failed to open camera stream');
       if (sessionId !== cameraSessionIdRef.current || !videoRef.current) {
         stream.getTracks().forEach((t) => t.stop());
@@ -675,7 +784,7 @@ export default function PartyModeModal({
         cameraStartingRef.current = false;
       }
     }
-  }, [stopCamera, scanLoop]);
+  }, [stopCamera, scanLoop, requestBrowserCameraStream]);
 
   useEffect(() => {
     if (mode === 'joining' && joinTab === 'camera') {
@@ -685,7 +794,7 @@ export default function PartyModeModal({
     }
   }, [mode, joinTab, startCamera, stopCamera]);
 
-  // Instant Camera Permission Recovery: when user grants Camera in OS dialog or returns from App Settings,
+  // Instant Camera Permission Recovery: when user grants Camera in OS dialog or returns from Settings,
   // auto-detect grant and restart scanner cleanly without forcing a tab switch.
   useEffect(() => {
     if (mode !== 'joining' || joinTab !== 'camera') return;
@@ -698,8 +807,15 @@ export default function PartyModeModal({
         if (Capacitor.isNativePlatform()) {
           const granted = await mediaNotificationService.hasCameraPermission();
           if (!granted || cancelled) return;
+          startCamera(false);
+          return;
         }
-        startCamera(false);
+        if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+          const status = await navigator.permissions.query({ name: 'camera' as PermissionName });
+          if (status.state === 'granted' && !cancelled) {
+            startCamera(false);
+          }
+        }
       } catch (_) {}
     };
 
@@ -790,6 +906,7 @@ export default function PartyModeModal({
   };
 
   const handleKeypadPress = (val: string) => {
+    engine.unlockFromUserGesture();
     hapticKeyTick();
     if (joinError) setJoinError(null);
     if (val === 'back') {
@@ -1133,6 +1250,7 @@ export default function PartyModeModal({
             {/* Host Card */}
             <button
               onClick={() => {
+                engine.unlockFromUserGesture();
                 hapticMedium();
                 refreshIp();
                 onStartHost();
@@ -1162,6 +1280,8 @@ export default function PartyModeModal({
             {/* Guest Card */}
             <button
               onClick={() => {
+                engine.unlockFromUserGesture();
+                if (joinTab === 'camera') prewarmWebCamera();
                 hapticSelection();
                 refreshIp();
                 setMode('joining');
@@ -1626,6 +1746,7 @@ export default function PartyModeModal({
               <button
                 onClick={() => {
                   hapticLight();
+                  prewarmWebCamera();
                   setJoinTab('camera');
                 }}
                 className={cn(
@@ -1671,6 +1792,14 @@ export default function PartyModeModal({
                     )}
                   />
                   <canvas ref={scannerCanvasRef} className="hidden" />
+                  <input
+                    ref={qrFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleQrImageSelected}
+                    className="hidden"
+                  />
 
                   {/* Calm, Minimalist Loading State (No red laser scanline or crosshairs before video is ready) */}
                   {!isScanning && !cameraError && (
@@ -1708,35 +1837,80 @@ export default function PartyModeModal({
                   {cameraError && (
                     <div className="absolute inset-0 bg-[#0A0A0E] p-6 flex flex-col items-center justify-center text-center space-y-3 z-[8]">
                       <div className="w-12 h-12 rounded-2xl bg-white/[0.05] border border-white/10 flex items-center justify-center text-white/50">
-                        <CameraOff size={22} className="text-white/60" />
+                        {cameraError === 'https_required' ? (
+                          <Camera size={22} className="text-white/75" />
+                        ) : (
+                          <CameraOff size={22} className="text-white/60" />
+                        )}
                       </div>
                       <div className="space-y-1 max-w-[260px]">
-                        <p className="text-sm font-semibold text-white">Camera Access Required</p>
+                        <p className="text-sm font-semibold text-white">
+                          {cameraError === 'https_required'
+                            ? 'Scan Host QR Code'
+                            : !Capacitor.isNativePlatform() && cameraError === 'permission_denied'
+                              ? 'Camera Access Blocked'
+                              : 'Camera Access Required'}
+                        </p>
                         <p className="text-xs text-white/50 leading-relaxed">
-                          {cameraError === 'permission_denied'
-                            ? 'Camera permission was denied. Allow camera access in Settings to scan Party QR codes.'
-                            : cameraError}
+                          {qrPhotoError
+                            ? qrPhotoError
+                            : cameraError === 'https_required'
+                              ? 'Live video preview requires HTTPS in browsers. Tap Open Camera to scan a photo of the QR code, or enter the 6-digit code.'
+                              : cameraError === 'permission_denied'
+                                ? Capacitor.isNativePlatform()
+                                  ? 'Camera permission was denied. Allow camera access in Settings to scan Party QR codes.'
+                                  : 'Allow camera access in your browser bar and tap Try Again, or scan a photo of the QR code.'
+                                : cameraError}
                         </p>
                       </div>
                       <div className="flex flex-col w-full max-w-[200px] gap-2 pt-1">
-                        <button
-                          onClick={() => {
-                            hapticLight();
-                            startCamera(true);
-                          }}
-                          className="w-full py-2.5 rounded-full bg-white text-black font-semibold text-xs active:scale-95 transition-all shadow-md"
-                        >
-                          Try Again
-                        </button>
-                        <button
-                          onClick={() => {
-                            hapticLight();
-                            mediaNotificationService.openAppSettings();
-                          }}
-                          className="w-full py-2 rounded-full bg-white/[0.12] hover:bg-white/[0.18] border border-white/20 text-white font-semibold text-xs active:scale-95 transition-all"
-                        >
-                          Open Settings
-                        </button>
+                        {cameraError === 'https_required' ? (
+                          <button
+                            onClick={() => {
+                              hapticLight();
+                              setQrPhotoError(null);
+                              qrFileInputRef.current?.click();
+                            }}
+                            className="w-full py-2.5 rounded-full bg-white text-black font-semibold text-xs active:scale-95 transition-all shadow-md"
+                          >
+                            Open Camera
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              hapticLight();
+                              prewarmWebCamera();
+                              startCamera(true);
+                            }}
+                            className="w-full py-2.5 rounded-full bg-white text-black font-semibold text-xs active:scale-95 transition-all shadow-md"
+                          >
+                            Try Again
+                          </button>
+                        )}
+                        {Capacitor.isNativePlatform() ? (
+                          <button
+                            onClick={() => {
+                              hapticLight();
+                              mediaNotificationService.openAppSettings();
+                            }}
+                            className="w-full py-2 rounded-full bg-white/[0.12] hover:bg-white/[0.18] border border-white/20 text-white font-semibold text-xs active:scale-95 transition-all"
+                          >
+                            Open Settings
+                          </button>
+                        ) : (
+                          cameraError !== 'https_required' && (
+                            <button
+                              onClick={() => {
+                                hapticLight();
+                                setQrPhotoError(null);
+                                qrFileInputRef.current?.click();
+                              }}
+                              className="w-full py-2 rounded-full bg-white/[0.12] hover:bg-white/[0.18] border border-white/20 text-white font-semibold text-xs active:scale-95 transition-all"
+                            >
+                              Scan QR Photo
+                            </button>
+                          )
+                        )}
                         <button
                           onClick={() => {
                             hapticKeyTick();
@@ -1839,7 +2013,10 @@ export default function PartyModeModal({
 
                 <button
                   disabled={joinCode.length < 6 || isVerifying}
-                  onClick={() => handleManualJoin()}
+                  onClick={() => {
+                    engine.unlockFromUserGesture();
+                    handleManualJoin();
+                  }}
                   className={cn(
                     'w-full py-3.5 rounded-full font-bold text-xs uppercase tracking-wider transition-all shadow-md flex items-center justify-center gap-2',
                     joinCode.length === 6 && !isVerifying

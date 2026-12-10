@@ -12,6 +12,7 @@ import { App as CapApp } from '@capacitor/app';
 import HomeExplore from '@/components/HomeExplore';
 import PlayerDock from '@/components/PlayerDock';
 import LoadingScreen from '@/components/LoadingScreen';
+import CollectionDetailModal from '@/components/CollectionDetailModal';
 import type { BrowseTabId } from '@/components/BrowseView';
 import AvatarIcon, { getUserAvatar } from '@/components/ui/AvatarIcon';
 import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
@@ -108,6 +109,8 @@ function VeenaLogo({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
 export default function App() {
   const [playerState, setPlayerState] = useState<PlayerState>(DEFAULT_STATE);
   const [fullscreen, setFullscreen] = useState(false);
+  const [artistTrack, setArtistTrack] = useState<Track | null>(null);
+  const closeArtist = useCallback(() => setArtistTrack(null), []);
   const [showQuality, setShowQuality] = useState(false);
   const [showParty, setShowParty] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
@@ -157,6 +160,7 @@ export default function App() {
   const guestPersonalPauseRef = useRef(false);
   const partyEventSeqRef = useRef(0);
   const autoplayRecoSeqRef = useRef(0);
+  const handlePlayRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     return () => {
@@ -411,7 +415,7 @@ export default function App() {
     };
   }, []);
 
-  const anyModalActive = showProfile || showParty || showEqualizer || showAddToPlaylist || showSleepTimer || showQuality || showQueue;
+  const anyModalActive = showProfile || showParty || showEqualizer || showAddToPlaylist || showSleepTimer || showQuality || showQueue || !!artistTrack;
 
   const isInputFocused = () => {
     if (typeof document === 'undefined') return false;
@@ -532,14 +536,14 @@ export default function App() {
       exitStandByMode(s.manualStandBy);
       return true;
     }
-    if (s.fullscreen) { setFullscreen(false); return true; }
+    if (s.fullscreen) { closeArtist(); setFullscreen(false); return true; }
 
     // 7. Tab-level sub-views (LocalMusicView, Playlist detail, etc.)
     if (handleBackGesture(-Infinity, 49)) return true;
 
     if (s.activeTab !== 'home') { setActiveTab('home'); return true; }
     return false;
-  }, [exitStandByMode]);
+  }, [closeArtist, exitStandByMode]);
 
   // Maintain 1:1 browser history stack entries across stacked overlays so Back closes one layer at a time
   const [subOverlayCount, setSubOverlayCount] = useState(0);
@@ -958,7 +962,12 @@ export default function App() {
       clearAutoplayUnlock();
       const unlockOnce = () => {
         clearAutoplayUnlock();
-        engine.play().catch(() => {});
+        engine.unlockFromUserGesture();
+        if (partyCodeRef.current && !isPartyHostRef.current) {
+          handlePlayRef.current();
+        } else {
+          engine.play().catch(() => {});
+        }
       };
       activeUnlockHandler = unlockOnce;
       window.addEventListener('pointerdown', unlockOnce, { once: true });
@@ -1172,6 +1181,8 @@ export default function App() {
     engine.play('local');
   }, [showPartyToast]);
 
+  handlePlayRef.current = handlePlay;
+
   const handlePause = useCallback(() => {
     if (partyCodeRef.current && !isPartyHostRef.current) {
       if (partyClient.djDemocracy) {
@@ -1283,12 +1294,13 @@ export default function App() {
   const handleSelectSearchResult = useCallback(async (
     result: SearchResult,
     results?: SearchResult[],
-    mode: 'smart_insert' | 'replace' = 'smart_insert'
+    mode: 'smart_insert' | 'replace' = 'smart_insert',
+    preparedTrack?: Track,
   ) => {
     const seq = ++searchSelectSeq.current;
     updateState({ isBuffering: true });
     try {
-      const chosen = await buildTrack(result, playerState.quality);
+      const chosen = preparedTrack ?? await buildTrack(result, playerState.quality);
       if (seq !== searchSelectSeq.current) return;
 
       // In Party Mode as Guest: queue on Host if locked, or broadcast barrier play if DJ Democracy is ON
@@ -1302,13 +1314,11 @@ export default function App() {
         let nextQueue: Track[];
         let nextIdx: number;
         if (mode === 'smart_insert' && engine.queue.length > 0) {
-          const filtered = engine.queue.filter((t) => t.id !== chosen.id);
-          const curId = engine.currentTrack?.id;
-          const anchorIdx = curId ? filtered.findIndex((t) => t.id === curId) : engine.queueIndex;
-          const insertAt = anchorIdx >= 0 ? anchorIdx + 1 : 0;
-          filtered.splice(insertAt, 0, chosen);
-          nextQueue = filtered;
-          nextIdx = insertAt;
+          nextQueue = [...engine.queue];
+          nextIdx = Math.min(nextQueue.length, engine.queueIndex + 1);
+          const duplicate = nextQueue.findIndex((track, index) => index >= nextIdx && track.id === chosen.id);
+          if (duplicate >= 0) nextQueue.splice(duplicate, 1);
+          nextQueue.splice(nextIdx, 0, { ...chosen, queueOrigin: 'play_next' });
         } else {
           const list = results && results.length ? results : [result];
           nextQueue = await Promise.all(list.map((r) => buildTrack(r, playerState.quality)));
@@ -1795,6 +1805,7 @@ export default function App() {
   }, [makePartyEventHandler]);
 
   const handleJoinRoom = useCallback((code: string, ip?: string) => {
+    engine.unlockFromUserGesture();
     setPartyCode(code);
     setIsPartyHost(false);
     setPartyConnectionState('connecting');
@@ -2239,8 +2250,8 @@ export default function App() {
             canRestoreQueue={!!stashedMusicQueue?.queue?.length}
             onRestoreQueue={handleRestoreStashedQueue}
             isLiked={playerState.currentTrack ? likedIds.has(playerState.currentTrack.id) : false}
-            occluded={showQueue || showParty || showEqualizer || showQuality || showSleepTimer || showAddToPlaylist || showProfile}
-            onClose={() => setFullscreen(false)}
+            occluded={showQueue || showParty || showEqualizer || showQuality || showSleepTimer || showAddToPlaylist || showProfile || !!artistTrack}
+            onClose={() => { closeArtist(); setFullscreen(false); }}
             onPlay={handlePlay}
             onPause={handlePause}
             onNext={handleNextTrack}
@@ -2252,6 +2263,7 @@ export default function App() {
             onCycleRepeat={() => { engine.cycleRepeat(); updateState({ repeat: engine.repeat }); }}
             onToggleLike={handleToggleLike}
             onOpenQueue={() => setShowQueue(true)}
+            onOpenArtist={setArtistTrack}
             onOpenQuality={() => setShowQuality(true)}
             onOpenEqualizer={() => setShowEqualizer(true)}
             onOpenParty={() => setShowParty(true)}
@@ -2270,6 +2282,27 @@ export default function App() {
             onDownloadTrack={handleDownloadCurrent}
             isDownloaded={isCurrentDownloaded}
             downloadProgress={downloadProgress}
+          />
+        )}
+
+        {fullscreen && artistTrack && (
+          <CollectionDetailModal
+            collection={null}
+            artistSource={artistTrack}
+            currentTrackId={playerState.currentTrack?.id}
+            quality={playerState.quality}
+            onPlayTracks={(tracks, title, artwork) => {
+              closeArtist();
+              handlePlayAlbum(tracks, title, artwork);
+            }}
+            onPlayTrack={(result) => {
+              void handleSelectSearchResult(
+                result, undefined, 'smart_insert', result.id === artistTrack.id ? artistTrack : undefined,
+              );
+            }}
+            onPlayNext={handlePlayNextResult}
+            onAddToQueue={handleAddResultToQueue}
+            onClose={closeArtist}
           />
         )}
 

@@ -4,7 +4,7 @@
 // =========================================================
 
 import { Capacitor } from '@capacitor/core';
-import type { Track, AudioQuality, LyricLine } from '@/types/music';
+import type { ArtistRef, Track, AudioQuality, LyricLine } from '@/types/music';
 import { mediaNotificationService } from '@/services/mediaNotification';
 import {
   getAllOfflineTracks,
@@ -121,6 +121,7 @@ export interface SearchResult {
   year?: number;
   albumId?: string;
   artistId?: string;
+  artists?: ArtistRef[];
 }
 
 // ---- Fallback Catalog Seeds (Metadata Only — Full Streams Resolved Live On Demand) ----
@@ -565,6 +566,8 @@ export async function buildTrack(
     id: result.id,
     title: result.title,
     artist: result.artist,
+    artistId: result.artistId,
+    artists: result.artists,
     album: result.album,
     duration: result.duration,
     artworkUrl: upgradeArtworkUrl(result.artworkUrl),
