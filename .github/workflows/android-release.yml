@@ -11,7 +11,7 @@ on:
 jobs:
   build-android:
     # These tags are published with the signed APK tested on Android.
-    if: github.event_name != 'push' || !contains(fromJSON('["refs/tags/v1.1.16","refs/tags/v1.1.17","refs/tags/v1.1.18"]'), github.ref)
+    if: github.event_name != 'push' || !contains(fromJSON('["refs/tags/v1.1.16","refs/tags/v1.1.17","refs/tags/v1.1.18","refs/tags/v1.1.19"]'), github.ref)
     runs-on: ubuntu-latest
     env:
       HAS_RELEASE_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
