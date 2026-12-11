@@ -283,7 +283,7 @@ export default function HomeExplore({
       return null;
     }
   });
-  const essentials = personalizedFeed?.artistEssentials ?? [];
+  const essentials = React.useMemo(() => personalizedFeed?.artistEssentials ?? [], [personalizedFeed]);
   const essentialsTitle = essentials.length ? `${personalizedFeed?.topArtists[0]} Essentials` : '';
   const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
 
@@ -442,6 +442,19 @@ export default function HomeExplore({
       collection?: SaavnCollectionItem;
     }> = [];
 
+    const leadIndex = essentials.findIndex(track => !isWatermarkedEditorialArt(track.artworkUrl));
+    if (leadIndex >= 0) {
+      const lead = essentials[leadIndex];
+      dynamicItems.push({
+        eyebrow: 'ARTIST ESSENTIALS',
+        title: essentialsTitle,
+        artist: personalizedFeed?.topArtists[0] || lead.artist,
+        description: `Today’s selection opens with “${lead.title}”.`,
+        artworkUrl: lead.artworkUrl,
+        tracks: [...essentials.slice(leadIndex), ...essentials.slice(0, leadIndex)],
+      });
+    }
+
     // 1. User-personalized Hero posters first (from history, likes, top artists & taste archetype)
     if (personalizedFeed?.hasPersonalization && personalizedFeed.heroItems.length > 0) {
       for (const h of personalizedFeed.heroItems) {
@@ -535,11 +548,13 @@ export default function HomeExplore({
       });
     }
     return dynamicItems;
-  }, [launchData, personalizedFeed]);
+  }, [launchData, personalizedFeed, essentials, essentialsTitle]);
 
   // Keep alias compatible with dot indicators & JSX below
   const heroItems = dynamicHeroReleases;
   const currentHero = heroItems[activeHeroIdx % heroItems.length] || heroItems[0];
+  const featuredHeroArtwork = heroItems[0]?.artworkUrl;
+  useEffect(() => setActiveHeroIdx(0), [featuredHeroArtwork]);
 
   const vinylPresents = React.useMemo(() => {
     return OG_INDIAN_VINYL_CRATES.map((og, idx) => {
@@ -636,10 +651,10 @@ export default function HomeExplore({
         kind === 'hero' ? setLoadingHero(false) : setLoadingVinyl(false);
       }
     }
-    const trendingFallback = launchData?.trendingSongs?.length
+    const trendingFallback = !fallbackTracks?.length && launchData?.trendingSongs?.length
       ? await Promise.all(launchData.trendingSongs.slice(0, 8).map(r => buildTrack(r, 'lossless')))
       : [];
-    const safeTracks = (fallbackTracks && fallbackTracks.length > 0
+    const safeTracks = (fallbackTracks?.length
       ? fallbackTracks
       : (trendingFallback.length > 0 ? trendingFallback : CURATED_TRACKS.slice(0, 6))
     ).map(t => ({
