@@ -23,6 +23,7 @@ import {
 import { getSelectedMusicLanguages, saavnSearchSongs } from '@/services/saavnApi';
 import {
   buildPersonalizedHomeFeed,
+  localRotationDay,
   getDynamicTopTracks,
   type PersonalizedHomeFeed,
 } from '@/services/recommendationEngine';
@@ -276,19 +277,24 @@ export default function HomeExplore({
   const [personalizedFeed, setPersonalizedFeed] = useState<PersonalizedHomeFeed | null>(() => {
     try {
       const langs = getSelectedMusicLanguages().join(',');
-      const cached = localStorage.getItem(`veena_personalized_v2_${langs}`);
+      const cached = localStorage.getItem(`veena_personalized_v3_${langs}`);
       return cached ? JSON.parse(cached) : null;
     } catch {
       return null;
     }
   });
+  const essentials = personalizedFeed?.artistEssentials ?? [];
+  const essentialsTitle = essentials.length ? `${personalizedFeed?.topArtists[0]} Essentials` : '';
   const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
 
   useEffect(() => {
     let active = true;
+    let latestRequest = 0;
+    let day = localRotationDay();
     const loadFeed = async () => {
+      const request = ++latestRequest;
       const launch = await saavnGetLaunchData('high');
-      if (!active) return;
+      if (!active || request !== latestRequest) return;
       if (launch) {
         setLaunchData(launch);
         try {
@@ -301,10 +307,10 @@ export default function HomeExplore({
         buildPersonalizedHomeFeed(launch),
         getDynamicTopTracks(9),
       ]);
-      if (!active) return;
+      if (!active || request !== latestRequest) return;
 
+      setPersonalizedFeed(personal);
       if (personal?.hasPersonalization) {
-        setPersonalizedFeed(personal);
         if (personal.recommendedTracks.length > 0) {
           setTopTracks(personal.recommendedTracks.slice(0, 12));
           return;
@@ -313,19 +319,29 @@ export default function HomeExplore({
 
       if (launch?.trendingSongs?.length) {
         const built = await Promise.all(launch.trendingSongs.slice(0, 12).map((s) => buildTrack(s, 'lossless')));
-        if (active && built.length > 0) {
+        if (active && request === latestRequest && built.length > 0) {
           setTopTracks(built);
           return;
         }
       }
-      if (active && dyn.length > 0) setTopTracks(dyn);
+      if (active && request === latestRequest && dyn.length > 0) setTopTracks(dyn);
     };
     loadFeed();
     const onRefresh = () => { loadFeed(); };
+    const refreshAtDayChange = () => {
+      const today = localRotationDay();
+      if (today === day) return;
+      day = today;
+      void loadFeed();
+    };
+    const rotationTimer = window.setInterval(refreshAtDayChange, 60_000);
+    document.addEventListener('visibilitychange', refreshAtDayChange);
     window.addEventListener('veena_languages_changed', onRefresh);
     window.addEventListener('veena_taste_updated', onRefresh);
     return () => {
       active = false;
+      window.clearInterval(rotationTimer);
+      document.removeEventListener('visibilitychange', refreshAtDayChange);
       window.removeEventListener('veena_languages_changed', onRefresh);
       window.removeEventListener('veena_taste_updated', onRefresh);
     };
@@ -934,24 +950,34 @@ export default function HomeExplore({
             type="button"
             onClick={() => {
               hapticSelection();
-              onNavigateTab('browse', { browseFilter: 'all' });
+              if (essentials.length) onPlayAlbum(essentials, essentialsTitle, essentials[0].artworkUrl);
+              else onNavigateTab('browse', { browseFilter: 'all' });
             }}
             className="flex items-center gap-1.5 min-w-0 flex-1 text-left group active:opacity-75"
           >
             <h3 className="text-xl md:text-2xl short-land:text-base font-bold tracking-tight text-white leading-tight group-hover:text-[#FA2D48] transition-colors">
-              {personalizedFeed?.topArtists?.[0]
-                ? `${personalizedFeed.topArtists[0]} Essentials`
-                : 'Heavy Rotation'}
+              {essentialsTitle || 'Heavy Rotation'}
             </h3>
             <ChevronRight size={18} className="text-white/40 group-hover:text-[#FA2D48] group-hover:translate-x-0.5 transition-all shrink-0" />
           </button>
           <span className="text-xs text-white/40 whitespace-nowrap shrink-0">
-            {personalizedFeed?.hasPersonalization ? 'In Rotation' : (launchData?.albums?.length || launchData?.trending?.length) ? 'Live Mix' : 'Updated Daily'}
+            {essentials.length ? 'Updated Daily' : 'In Rotation'}
           </span>
         </div>
 
         <div className="flex overflow-x-auto gap-3 sm:gap-3.5 md:gap-4 pb-2 scrollbar-none -mx-3 px-3 sm:mx-0 sm:px-0 [&>*]:w-[138px] [&>*]:sm:w-[158px] [&>*]:md:w-[172px] [&>*]:short-land:w-[128px] [&>*]:flex-shrink-0">
-          {(() => {
+          {essentials.length ? essentials.map((track, index) => (
+            <button key={track.id} type="button" className="group space-y-2.5 text-left"
+              onClick={() => onPlayAlbum([...essentials.slice(index), ...essentials.slice(0, index)], essentialsTitle, track.artworkUrl)}>
+              <div className="aspect-square overflow-hidden rounded-xl bg-white/5">
+                <CachedImage src={track.artworkUrl} alt="" className="h-full w-full object-cover transition-transform group-hover:scale-105" />
+              </div>
+              <div>
+                <p className="truncate text-xs font-semibold text-white sm:text-sm">{track.title}</p>
+                <p className="truncate text-[11px] text-white/50 sm:text-xs">{track.artist}</p>
+              </div>
+            </button>
+          )) : (() => {
             const combined = [
               ...(personalizedFeed?.forYouCollections || []),
               ...(launchData?.albums || []),

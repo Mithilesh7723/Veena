@@ -27,6 +27,7 @@ export interface PersonalizedHomeFeed {
   topArtists: string[];
   archetypeName: string;
   recommendedTracks: Track[];
+  artistEssentials: Track[];
   forYouCollections: SaavnCollectionItem[];
   heroItems: PersonalizedHeroItem[];
 }
@@ -35,6 +36,30 @@ const isWatermarkedEditorialArt = (url?: string) => !url || /\/editorial\/|saavn
 
 const FEED_CACHE = new Map<string, { feed: PersonalizedHomeFeed; ts: number }>();
 const FEED_TTL_MS = 4 * 60 * 1000;
+
+const DAY_MS = 86_400_000;
+
+export function localRotationDay(now = new Date()) {
+  return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY_MS;
+}
+
+function selectArtistEssentials<T extends Pick<Track, 'id' | 'artist' | 'artistId' | 'artists'>>(
+  songs: T[], artistName: string, artistId: string | undefined, day: number,
+): T[] {
+  const name = artistName.trim().normalize('NFKC').toLowerCase();
+  const matches = new Map<string, T>();
+  for (const song of songs) {
+    const credits = song.artists ?? [];
+    const names = [ ...credits.map(credit => credit.name), ...song.artist.split(',') ];
+    const credited = (artistId && (song.artistId === artistId || credits.some(credit => credit.id === artistId))) ||
+      names.some(credit => credit.trim().normalize('NFKC').toLowerCase() === name);
+    if (credited && !matches.has(song.id)) matches.set(song.id, song);
+  }
+  const tracks = [...matches.values()];
+  if (!tracks.length) return [];
+  const offset = day % tracks.length;
+  return [...tracks.slice(offset), ...tracks.slice(0, offset)].slice(0, 12);
+}
 
 export async function buildPersonalizedHomeFeed(
   launchData?: SaavnLaunchData | null
@@ -92,6 +117,7 @@ export async function buildPersonalizedHomeFeed(
         topArtists: [],
         archetypeName: 'Discover',
         recommendedTracks: [],
+        artistEssentials: [],
         forYouCollections: [],
         heroItems: [],
       };
@@ -99,7 +125,8 @@ export async function buildPersonalizedHomeFeed(
 
     const persona = computePersona(history);
     const langs = getSelectedMusicLanguages().join(',');
-    const cacheKey = `${langs}:${topArtists.join('|')}:${topSeedIds.join('|')}:${liked.length}`;
+    const day = localRotationDay();
+    const cacheKey = `${day}:${langs}:${topArtists.join('|')}:${topSeedIds.join('|')}:${liked.length}`;
     const cached = FEED_CACHE.get(cacheKey);
     if (cached && Date.now() - cached.ts < FEED_TTL_MS) {
       return cached.feed;
@@ -113,7 +140,7 @@ export async function buildPersonalizedHomeFeed(
       saavnSearchAlbums(artist, 5).catch(() => [])
     );
     const artistSongPromise = topArtists[0]
-      ? saavnSearchSongs(topArtists[0], 'lossless', 8).catch(() => [])
+      ? saavnSearchSongs(topArtists[0], 'lossless', 40).catch(() => [])
       : Promise.resolve([]);
     const artistInfoPromise = topArtists[0]
       ? saavnSearchArtists(topArtists[0], 2).catch(() => [])
@@ -126,8 +153,15 @@ export async function buildPersonalizedHomeFeed(
       artistInfoPromise,
     ]);
 
+    const artistName = topArtists[0] || '';
+    const profile = artistProfiles.find(item => item.title.trim().toLowerCase() === artistName.toLowerCase());
+    const essentials = artistName ? selectArtistEssentials(
+      artistSongs, artistName, profile?.id.replace(/^art_/, ''), day,
+    ) : [];
+    const artistEssentials = await Promise.all(essentials.map(song => buildTrack(song, 'lossless')));
+
     const seenTrackIds = new Set<string>();
-    const combinedResults = [...recoLists.flat(), ...artistSongs];
+    const combinedResults = [...recoLists.flat(), ...artistSongs.slice(0, 8)];
     const recommendedTracks: Track[] = [];
     for (const r of combinedResults) {
       if (!r?.id || seenTrackIds.has(r.id)) continue;
@@ -222,13 +256,14 @@ export async function buildPersonalizedHomeFeed(
       topArtists,
       archetypeName: persona.archetypeName,
       recommendedTracks,
+      artistEssentials,
       forYouCollections,
       heroItems,
     };
 
     FEED_CACHE.set(cacheKey, { feed, ts: Date.now() });
     try {
-      localStorage.setItem(`veena_personalized_v2_${langs}`, JSON.stringify(feed));
+      localStorage.setItem(`veena_personalized_v3_${langs}`, JSON.stringify(feed));
     } catch {}
     return feed;
   } catch {
@@ -237,6 +272,7 @@ export async function buildPersonalizedHomeFeed(
       topArtists: [],
       archetypeName: 'Discover',
       recommendedTracks: [],
+      artistEssentials: [],
       forYouCollections: [],
       heroItems: [],
     };
