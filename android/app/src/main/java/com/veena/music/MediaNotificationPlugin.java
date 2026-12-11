@@ -11,6 +11,7 @@ import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.support.v4.media.MediaMetadataCompat;
@@ -244,8 +245,21 @@ public class MediaNotificationPlugin extends Plugin {
         createNotificationChannel();
 
         // Initialize Android MediaSession for Lock Screen & Notification shade
-        mediaSession = new MediaSessionCompat(context, "VeenaMediaSession");
+        mediaSession = CarMediaBrowserService.session(context);
         mediaSession.setCallback(new MediaSessionCompat.Callback() {
+            @Override
+            public void onPlayFromMediaId(String mediaId, Bundle extras) {
+                if (mediaId == null) return;
+                wakeCpuBriefly();
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().resumeTimers();
+                }
+                JSObject event = new JSObject();
+                event.put("action", "queueItem");
+                event.put("mediaId", mediaId);
+                notifyListeners("onMediaAction", event);
+            }
+
             @Override
             public void onPlay() {
                 sendActionToJs("play");
@@ -406,7 +420,14 @@ public class MediaNotificationPlugin extends Plugin {
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
             PlaybackStateCompat.ACTION_FAST_FORWARD |
             PlaybackStateCompat.ACTION_REWIND |
-            PlaybackStateCompat.ACTION_SEEK_TO;
+            PlaybackStateCompat.ACTION_SEEK_TO |
+            PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID;
+
+    @PluginMethod
+    public void updateCarQueue(PluginCall call) {
+        CarMediaBrowserService.updateQueue(call.getArray("tracks"));
+        call.resolve();
+    }
 
     // Chromium WebView AudioFocusDelegate natively manages AudioManager focus for <audio> playback.
     // Requesting a duplicate native AudioFocusRequest in the same UID causes Android MediaFocusControl to revoke Chromium's focus with AUDIOFOCUS_LOSS.
@@ -2396,7 +2417,7 @@ public class MediaNotificationPlugin extends Plugin {
             batteryReceiver = null;
         }
         if (mediaSession != null) {
-            try { mediaSession.setActive(false); mediaSession.release(); } catch (Exception ignored) {}
+            CarMediaBrowserService.clearSession();
             mediaSession = null;
         }
         if (notificationManager != null) {

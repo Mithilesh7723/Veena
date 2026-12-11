@@ -313,3 +313,7 @@ video::-webkit-media-controls-overlay-play-button {
 .veena-sync-text-glow {
   animation: veena-sync-text-glow 2.4s ease-in-out infinite;
 }
+[data-veena-tv] :focus {
+  outline: 3px solid #f4d488 !important;
+  outline-offset: 3px;
+}

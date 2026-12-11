@@ -1,6 +1,7 @@
 package com.veena.music;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
@@ -125,6 +126,19 @@ public class MainActivity extends BridgeActivity {
         }
 
         checkFullscreenIntent(getIntent());
+    }
+
+    @Override
+    protected void load() {
+        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                || (getIntent() != null && getIntent().hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))) {
+            android.webkit.WebView webView = findViewById(com.getcapacitor.android.R.id.webview);
+            if (webView != null) {
+                android.webkit.WebSettings settings = webView.getSettings();
+                settings.setUserAgentString(settings.getUserAgentString() + " VeenaAndroidTV");
+            }
+        }
+        super.load();
     }
 
     @Override

@@ -261,6 +261,26 @@ export async function handleCatalogMiddleware(req, res) {
     return true;
   }
 
+  if (req.url.startsWith('/api/innertube/radio?')) {
+    const id = new URL(req.url, 'http://localhost').searchParams.get('id') || '';
+    if (!/^[\w-]{11}$/.test(id)) {
+      sendJson(res, 400, { results: [] });
+      return true;
+    }
+    try {
+      const yt = await getInnerTube();
+      const panel = await yt.music.getUpNext(id);
+      const results = panel.contents.filter(item => item.video_id && item.video_id !== id)
+        .map(item => ({ id: 'yt_' + item.video_id, ytVideoId: item.video_id,
+          title: item.title.toString(), artist: item.author, album: item.album?.name || 'YouTube Music',
+          artworkUrl: item.thumbnail?.[0]?.url || '', duration: item.duration.seconds, source: 'youtube' }));
+      sendJson(res, 200, { results });
+    } catch {
+      sendJson(res, 502, { results: [] });
+    }
+    return true;
+  }
+
   // 3. InnerTube Search (/api/innertube/search?q=...)
   if (req.url.startsWith('/api/innertube/search')) {
     try {

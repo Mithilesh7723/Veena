@@ -13,6 +13,7 @@ import HomeExplore from '@/components/HomeExplore';
 import PlayerDock from '@/components/PlayerDock';
 import LoadingScreen from '@/components/LoadingScreen';
 import CollectionDetailModal from '@/components/CollectionDetailModal';
+import { isAndroidTv } from '@/services/tvNavigation';
 import type { BrowseTabId } from '@/components/BrowseView';
 import AvatarIcon, { getUserAvatar } from '@/components/ui/AvatarIcon';
 import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
@@ -37,7 +38,7 @@ const MemoHomeExplore = React.memo(HomeExplore);
 
 import { engine } from '@/services/audioEngine';
 import { publishPlaybackProgress } from '@/services/playbackProgress';
-import { buildTrack, fetchLyrics, saavnGetRecommendations, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
+import { buildTrack, fetchLyrics, sessionRadio, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
 import { hapticSelection, hapticLight, hapticSuccess } from '@/services/haptics';
 import { mediaNotificationService } from '@/services/mediaNotification';
 import { partyClient, type PartyConnectionState } from '@/services/partySync';
@@ -222,6 +223,9 @@ export default function App() {
       return true;
     }
   });
+  const radioContext = useRef('');
+  const engagedRadioTrack = useRef<Track | null>(null);
+  const radioSeed = useRef<Track | null>(null);
   const lastAutoRecoTrackRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -426,12 +430,25 @@ export default function App() {
   };
 
   // StandBy Clock mode: active when explicitly toggled OR auto in landscape (only when auto-dock enabled, no modals open, and user not typing)
-  const isStandByActive = manualStandBy || (!standByDismissed && isLandscape && autoStandByEnabled && !anyModalActive && !inputFocused);
+  const isStandByActive = manualStandBy || (!isAndroidTv && !standByDismissed && isLandscape && autoStandByEnabled && !anyModalActive && !inputFocused);
   const isSyncActive = Boolean(partyCode);
 
   const updateState = useCallback((patch: Partial<PlayerState>) => {
     setPlayerState(prev => ({ ...prev, ...patch }));
   }, []);
+
+  useEffect(() => {
+    const track = playerState.currentTrack;
+    if (!track || !playerState.isPlaying || !autoplayRadio) return;
+    const timer = window.setInterval(() => {
+      if (engine.currentTrack?.id !== track.id || !engine.isPlaying) return;
+      if (engine.currentTime >= Math.min(60, (track.duration || 180) * 0.75)) {
+        engagedRadioTrack.current = track;
+        window.clearInterval(timer);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [playerState.currentTrack?.id, playerState.isPlaying, autoplayRadio]);
 
   // Infinite Autoplay Radio: pre-populate Up Next when playing the final song in queue
   useEffect(() => {
@@ -445,7 +462,7 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const recos = await saavnGetRecommendations(cur.id, playerState.quality);
+        const recos = await sessionRadio(radioSeed.current ??= cur, engagedRadioTrack.current ?? radioSeed.current, engine.queue, playerState.quality, radioContext.current);
         if (cancelled || recos.length === 0) return;
         const existingIds = new Set(engine.queue.map((t) => t.id));
         const fresh = recos.filter((r) => !existingIds.has(r.id)).slice(0, 8);
@@ -462,6 +479,7 @@ export default function App() {
     })();
     return () => {
       cancelled = true;
+      lastAutoRecoTrackRef.current = null;
     };
   }, [autoplayRadio, playerState.currentTrack?.id, playerState.isPlaying, playerState.quality, engine.queue.length, engine.queueIndex, partyCode, isPartyHost, updateState]);
 
@@ -1038,6 +1056,9 @@ export default function App() {
 
     if (partyCodeRef.current && !isPartyHostRef.current) {
       if (partyClient.djDemocracy) {
+        radioContext.current = '';
+        engagedRadioTrack.current = null;
+        radioSeed.current = track;
         engine.setQueue([track], 0);
         partyClient.syncQueue([track], 0);
         partyClient.prepareTrack(track, 0, 0);
@@ -1061,6 +1082,9 @@ export default function App() {
       setStashedMusicQueue(null);
     }
 
+    radioContext.current = '';
+    engagedRadioTrack.current = null;
+    radioSeed.current = track;
     engine.setQueue([track], 0);
   }, [showPartyToast]);
 
@@ -1093,14 +1117,14 @@ export default function App() {
     const cur = engine.currentTrack;
     if (autoplayRadio && cur) {
       const seq = ++autoplayRecoSeqRef.current;
-      saavnGetRecommendations(cur.id, playerState.quality)
+      sessionRadio(radioSeed.current ??= cur, engagedRadioTrack.current ?? radioSeed.current, engine.queue, playerState.quality, radioContext.current)
         .then(async (recos) => {
-          if (seq !== autoplayRecoSeqRef.current) return;
+          if (seq !== autoplayRecoSeqRef.current || engine.currentTrack?.id !== cur.id || engine.queueIndex < engine.queue.length - 1) return;
           const existing = new Set(engine.queue.map((t) => t.id));
           const fresh = recos.filter((r) => !existing.has(r.id)).slice(0, 6);
           if (fresh.length > 0) {
             const built = await Promise.all(fresh.map((r) => buildTrack(r, playerState.quality)));
-            if (seq !== autoplayRecoSeqRef.current) return;
+            if (seq !== autoplayRecoSeqRef.current || engine.currentTrack?.id !== cur.id || engine.queueIndex < engine.queue.length - 1) return;
             for (const t of built) engine.appendToQueue(t);
             updateState({ queue: [...engine.queue] });
             engine.next();
@@ -1139,6 +1163,7 @@ export default function App() {
       }
       return;
     }
+    if (engine.currentTime > 3 && engine.currentTrack) engagedRadioTrack.current = engine.currentTrack;
     engine.prev();
   }, [showPartyToast, updateState]);
 
@@ -1220,7 +1245,28 @@ export default function App() {
     }
   }, [playerState.currentTrack?.duration, showPartyToast]);
 
-  // Keep lockscreen / notification / widget / media-key actions synced with App arbitration
+  const selectQueuedTrack = useCallback((index: number) => {
+    const target = engine.queue[index];
+    if (!target) return;
+    if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
+      showPartyToast('Host locked controls', 'warning');
+      return;
+    }
+    engine.queueIndex = index;
+    updateState({ queueIndex: index });
+    if (partyCodeRef.current && !isPartyHostRef.current) {
+      partyClient.syncQueue(engine.queue, index);
+      partyClient.prepareTrack(target, 0, index);
+    } else {
+      engine.loadTrack(target, true);
+    }
+  }, [showPartyToast, updateState]);
+
+  useEffect(() => {
+    mediaNotificationService.updateCarQueue(playerState.queue, playerState.queueIndex);
+  }, [playerState.queue, playerState.queueIndex]);
+
+  // Route Android media controls through the same handlers as the phone player.
   useEffect(() => {
     const seekSec = (sec: number) => {
       const dur = engine.duration || playerState.currentTrack?.duration || 0;
@@ -1236,6 +1282,15 @@ export default function App() {
       next: handleNextTrack,
       prev: handlePrevTrack,
       seek: seekSec,
+      queueItem: (mediaId) => {
+        const index = engine.queue.findIndex((track, position) => `${position}:${track.id}` === mediaId);
+        if (index < 0) return;
+        if (index === engine.queueIndex && engine.currentTrack?.id === engine.queue[index].id) {
+          handlePlay();
+        } else {
+          selectQueuedTrack(index);
+        }
+      },
     });
     engine.onRemoteAction = (action, val) => {
       if (action === 'play') handlePlay();
@@ -1247,7 +1302,7 @@ export default function App() {
     return () => {
       engine.onRemoteAction = undefined;
     };
-  }, [handlePlay, handlePause, handleNextTrack, handlePrevTrack, handleSeek, playerState.currentTrack?.duration]);
+  }, [handlePlay, handlePause, handleNextTrack, handlePrevTrack, handleSeek, selectQueuedTrack, playerState.currentTrack?.duration]);
 
   const handlePlayAlbum = useCallback((tracks: Track[], title: string, artworkUrl?: string) => {
     if (!tracks.length) return;
@@ -1266,6 +1321,9 @@ export default function App() {
     }
 
     setStashedMusicQueue(null);
+    radioContext.current = '';
+    engagedRadioTrack.current = null;
+    radioSeed.current = tracks[0];
     engine.setQueue(tracks, 0);
   }, [showPartyToast]);
 
@@ -1296,6 +1354,7 @@ export default function App() {
     results?: SearchResult[],
     mode: 'smart_insert' | 'replace' = 'smart_insert',
     preparedTrack?: Track,
+    query = '',
   ) => {
     const seq = ++searchSelectSeq.current;
     updateState({ isBuffering: true });
@@ -1320,7 +1379,7 @@ export default function App() {
           if (duplicate >= 0) nextQueue.splice(duplicate, 1);
           nextQueue.splice(nextIdx, 0, { ...chosen, queueOrigin: 'play_next' });
         } else {
-          const list = results && results.length ? results : [result];
+          const list = mode === "replace" && results?.length ? results : [result];
           nextQueue = await Promise.all(list.map((r) => buildTrack(r, playerState.quality)));
           if (seq !== searchSelectSeq.current) return;
           nextIdx = Math.max(0, nextQueue.findIndex((r) => r.id === chosen.id));
@@ -1334,6 +1393,10 @@ export default function App() {
         return;
       }
 
+      radioContext.current = query;
+      engagedRadioTrack.current = null;
+      radioSeed.current = chosen;
+      engine.queue = engine.queue.filter((track, index) => index <= engine.queueIndex || track.queueOrigin !== 'autoplay');
       // Same track already loaded -> restart cleanly from 0:00 and ensure active playback
       if (engine.currentTrack?.id === chosen.id && engine.hasValidLoadedStream()) {
         engine.seekToTime(0);
@@ -1350,7 +1413,7 @@ export default function App() {
         return;
       }
 
-      const list = results && results.length ? results : [result];
+      const list = mode === "replace" && results?.length ? results : [result];
       const tracks = await Promise.all(list.map((r) => buildTrack(r, playerState.quality)));
       const idx = Math.max(0, list.findIndex((r) => r.id === result.id));
       if (seq !== searchSelectSeq.current) return;
@@ -2169,7 +2232,7 @@ export default function App() {
                 quality={playerState.quality}
                 currentTrackId={playerState.currentTrack?.id}
                 initialQuery={searchQueryState}
-                onSelectTrack={handleSelectSearchResult}
+                onSelectTrack={(result, list, mode, query) => handleSelectSearchResult(result, list, mode, undefined, query)}
                 onPlayAlbum={handlePlayAlbum}
                 onAddToQueue={handleAddResultToQueue}
                 onPlayNext={handlePlayNextResult}
@@ -2467,22 +2530,7 @@ export default function App() {
                 return next;
               });
             }}
-            onSelectTrack={(i) => {
-              const target = engine.queue[i];
-              if (!target) return;
-              if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
-                showPartyToast('Host locked controls', 'warning');
-                return;
-              }
-              engine.queueIndex = i;
-              updateState({ queueIndex: i });
-              if (partyCodeRef.current && !isPartyHostRef.current) {
-                partyClient.syncQueue(engine.queue, i);
-                partyClient.prepareTrack(target, 0, i);
-              } else {
-                engine.loadTrack(target, true);
-              }
-            }}
+            onSelectTrack={selectQueuedTrack}
             onRemoveTrack={(i) => {
               if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
                 showPartyToast('Host locked controls', 'warning');

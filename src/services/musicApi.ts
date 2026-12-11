@@ -457,80 +457,167 @@ function buildSearchDedupKey(item: { title: string; artist: string }): string {
     .toLowerCase()
     .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
     .replace(/\b(feat\.?|ft\.?|official\s*(video|audio|music\s*video|lyric\s*video)|lyrics?|hd|4k)\b/gi, ' ')
-    .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim();
   const primaryArtist = (item.artist || '')
     .split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]
     .toLowerCase()
-    .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim();
   const variant = extractVariantTags(item.title);
   return `${coreTitle}::${primaryArtist}::${variant}`;
 }
 
-export async function searchAll(query: string, quality: AudioQuality, signal?: AbortSignal): Promise<SearchResult[]> {
+function words(value: string): string[] {
+  return value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+}
+
+function nearWord(a: string, b: string) {
+  if (Math.min(a.length, b.length) < 3 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length === b.length) {
+    return a.slice(i + 1) === b.slice(i + 1) ||
+      (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+  }
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
+function relevance(query: string, title: string, artist: string) {
+  const terms = words(query);
+  const names = words(title);
+  const tokens = [...names, ...words(artist)];
+  const match = terms.reduce((total, term) => total + (tokens.includes(term) ? 1 :
+    tokens.some(token => term.length >= 3 && token.startsWith(term)) ? 0.7 :
+    tokens.some(token => nearWord(term, token)) ? 0.6 : 0), 0);
+  return match / Math.max(terms.length, 1) + (names.join(' ') === terms.join(' ') ? 0.5 : 0);
+}
+
+async function youtubeRadio(videoId: string): Promise<SearchResult[]> {
+  try {
+    const signal = getTimeoutSignal(6000);
+    if (!Capacitor.isNativePlatform()) {
+      const res = await fetch('/api/innertube/radio?id=' + encodeURIComponent(videoId), { signal });
+      return res.ok ? (await res.json()).results : [];
+    }
+    const res = await fetch('https://music.youtube.com/youtubei/v1/next?prettyPrint=false', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ videoId, playlistId: 'RDAMVM' + videoId,
+        context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20251201.01.00', hl: 'en' } } }),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const tabs = data.contents?.singleColumnMusicWatchNextResultsRenderer?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs;
+    const rows = tabs?.[0]?.tabRenderer?.content?.musicQueueRenderer?.content?.playlistPanelRenderer?.contents || [];
+    return rows.flatMap((row: any) => {
+      const v = row.playlistPanelVideoRenderer;
+      if (!v?.videoId || v.videoId === videoId || !v.title?.runs?.length) return [];
+      return [{ id: 'yt_' + v.videoId, ytVideoId: v.videoId, source: 'youtube',
+        title: v.title.runs[0].text, artist: v.shortBylineText?.runs?.[0]?.text || 'YouTube Music',
+        album: 'YouTube Music', duration: parseInnerTubeDuration(v.lengthText?.runs?.[0]?.text || ''),
+        artworkUrl: v.thumbnail?.thumbnails?.[0]?.url || '' }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function sessionRadio(seed: Track, current: Track, queue: Track[], quality: AudioQuality, query: string) {
+  async function related(track: Track) {
+    let id = track.id;
+    if (track.source === 'youtube') {
+      const radio = await youtubeRadio(track.ytVideoId || id.replace(/^yt_/, ''));
+      if (radio.length) return radio;
+    }
+    if (!id.startsWith('js_')) {
+      const hits = await saavnSearchSongs(track.title + ' ' + track.artist.split(',')[0], quality, 6);
+      const match = hits.find(hit => relevance(track.title, hit.title, '') >= 1 &&
+        relevance(track.artist.split(',')[0], '', hit.artist) >= 1 &&
+        extractVariantTags(hit.title) === extractVariantTags(track.title));
+      if (!match) return [];
+      id = match.id;
+    }
+    const recommendations = await saavnGetRecommendations(id, quality);
+    if (recommendations.length || track.source === 'youtube') return recommendations;
+    const title = track.title.replace(/\s*\(From ["“].*?["”]\)/gi, '').trim();
+    const artist = track.artist.split(',')[0];
+    const videos = await searchInnerTube(title + ' ' + artist);
+    const match = videos.find(hit => hit.ytVideoId && relevance(title, hit.title, '') >= 1 &&
+      extractVariantTags(hit.title) === extractVariantTags(title) &&
+      (relevance(artist, hit.title, hit.artist) >= 1 ||
+        (track.duration > 0 && Math.abs(track.duration - hit.duration) <= 6)));
+    return match?.ytVideoId ? youtubeRadio(match.ytVideoId) : [];
+  }
+  const mood = query.match(/\b(ghazals?|qawwalis?|bhajans?|romantic|love songs?|sad songs?|lo-?fi|classical|jazz|hip hop|workout|devotional)\b/i)?.[0];
+  const [anchor, recent, contextual] = await Promise.all([
+    related(seed), seed.id === current.id ? [] : related(current),
+    mood ? saavnSearchSongs(query, quality, 20).catch(() => []) : [],
+  ]);
+  const contextIds = new Set(contextual.map(hit => hit.id));
+  const recentIds = new Set(recent.map(hit => hit.id));
+  const seen = new Set(queue.map(buildSearchDedupKey));
+  const ids = new Set(queue.map(track => track.id));
+  return [...anchor, ...contextual, ...recent].map((hit, index) => ({ hit, score: 1 / (1 + index / 8) +
+    Number(recentIds.has(hit.id)) + Number(contextIds.has(hit.id)) + Number(Boolean(seed.language && seed.language === hit.genre)) * 0.5 }))
+    .sort((a, b) => b.score - a.score).map(item => item.hit).filter(hit => {
+      const key = buildSearchDedupKey(hit);
+      if (ids.has(hit.id) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, 2);
+}
+
+export async function searchAll(query: string, quality: AudioQuality, signal?: AbortSignal, onPartial?: (hits: SearchResult[]) => void): Promise<SearchResult[]> {
   const q = query.toLowerCase().trim();
   if (!q) {
     return fetchTrendingTracks(quality);
   }
 
   // Parallel Dual-API Search: JioSaavn 320k studio masters + YouTube InnerTube (live sets, remixes, deep cuts)
-  const ytSignal = getTimeoutSignal(2600, signal);
-  const [jsSettled, ytSettled] = await Promise.allSettled([
-    saavnSearchSongs(query, quality, 25, signal),
-    searchInnerTube(query, ytSignal),
-  ]);
-  if (signal?.aborted) return [];
-
-  const jsResults = jsSettled.status === 'fulfilled' ? jsSettled.value : [];
-  const ytResults = ytSettled.status === 'fulfilled' ? ytSettled.value : [];
-
-  if (jsResults.length > 0 || ytResults.length > 0) {
-    const rankedSaavn = rerankSongsStudioFirst(jsResults, query);
-    const seenKeys = new Set(rankedSaavn.map((m) => buildSearchDedupKey(m)));
-    const seenTitleOnly = new Set(
-      rankedSaavn.map((m) =>
-        m.title
-          .toLowerCase()
-          .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-          .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
-          .trim() + '::' + extractVariantTags(m.title)
-      )
-    );
-
-    const uniqueYt: SearchResult[] = [];
-    for (const y of ytResults) {
-      const k = buildSearchDedupKey(y);
-      const tOnly =
-        y.title
-          .toLowerCase()
-          .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-          .replace(/\b(official\s*(video|audio|music\s*video|lyric\s*video)|lyrics?|audio|hd|4k)\b/gi, ' ')
-          .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
-          .trim() + '::' + extractVariantTags(y.title);
-      if (seenKeys.has(k) || (tOnly !== '::' && seenTitleOnly.has(tOnly))) {
-        continue;
-      }
-      seenKeys.add(k);
-      uniqueYt.push(y);
-      if (uniqueYt.length >= 12) break;
-    }
-
-    if (uniqueYt.length > 0) {
-      warmInnerTubeSearchResults(uniqueYt, quality);
-    }
-
-    const blended = [...rankedSaavn, ...uniqueYt];
-    if (blended.length > 0) return blended;
+  const batches: SearchResult[][] = [[], []];
+  function merged() {
+    const seen = new Set<string>();
+    return batches.flatMap(batch => batch.map((hit, index) => ({
+      hit, score: relevance(query, hit.title, hit.artist) + 0.35 / (1 + index),
+    }))).sort((a, b) => b.score - a.score).filter(({ hit }) => {
+      const key = buildSearchDedupKey(hit);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).map(({ hit }) => hit);
   }
-
+  const providers = [
+    saavnSearchSongs(query, quality, 25, signal).then(items => rerankSongsStudioFirst(items, query)),
+    searchInnerTube(query, getTimeoutSignal(6500, signal)),
+  ];
+  await Promise.allSettled(providers.map(async (provider, index) => {
+    batches[index] = await provider;
+    if (!signal?.aborted && batches[index].length) onPartial?.(merged());
+  }));
+  if (signal?.aborted) return [];
+  let hits = merged();
+  if (!hits.some(hit => relevance(query, hit.title, hit.artist) >= 0.65)) {
+    const alternatives = await fetchSearchSuggestions(query, signal);
+    const suggestion = alternatives.find(value => value.toLowerCase() !== q &&
+      words(value).some(word => words(q).includes(word)));
+    if (suggestion && !signal?.aborted) {
+      const extra = await saavnSearchSongs(suggestion, quality, 8, signal).catch(() => []);
+      batches[0].push(...extra);
+      hits = merged();
+    }
+  }
+  if (signal?.aborted) return [];
+  if (hits.length) {
+    warmInnerTubeSearchResults(batches[1].slice(0, 8), quality);
+    return hits;
+  }
   // Offline / Last-resort local catalog match
   const localMatches = CURATED_TRACKS.filter((t) =>
     t.title.toLowerCase().includes(q) ||
     t.artist.toLowerCase().includes(q) ||
     t.album.toLowerCase().includes(q)
   );
-  return localMatches.length > 0 ? localMatches : CURATED_TRACKS;
+  return localMatches;
 }
 
 export async function fetchTrendingTracks(quality: AudioQuality = 'high'): Promise<SearchResult[]> {
@@ -564,6 +651,7 @@ export async function buildTrack(
 
   return {
     id: result.id,
+    language: result.saavnId ? result.genre : undefined,
     title: result.title,
     artist: result.artist,
     artistId: result.artistId,
@@ -620,7 +708,7 @@ export async function resolveTrackQualityVariant(
     (s || '')
       .toLowerCase()
       .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-      .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
       .trim();
 
   const isCloseTitleMatch = (reqTitle: string, candTitle: string) => {
@@ -812,7 +900,7 @@ export async function resolveFallbackStreamForTrack(
     (s || '')
       .toLowerCase()
       .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-      .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
       .trim();
 
   const matchesTitle = (aTitle: string, bTitle: string) => {
@@ -981,19 +1069,26 @@ export interface LyricCandidate {
 
 export async function searchLyricsCandidates(
   query: string,
-  duration?: number
+  duration?: number, signal?: AbortSignal
 ): Promise<LyricCandidate[]> {
   const q = query.trim();
   if (q.length < 2) return [];
   try {
-    const searchRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {
-      signal: getTimeoutSignal(4500),
+    const lookup = async (term: string) => {
+    const searchRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(term)}`, {
+      signal: getTimeoutSignal(4500, signal),
     });
     if (!searchRes.ok) return [];
-    const items = await searchRes.json();
+    return await searchRes.json();
+    };
+    let items = await lookup(q);
+    const shorter = words(q.replace(/\([^)]*\)|\[[^\]]*\]/g, " ")).sort((a,b) => b.length - a.length)[0];
+    if (!items?.length && shorter && shorter !== q && !signal?.aborted) items = await lookup(shorter);
     if (!Array.isArray(items) || items.length === 0) return [];
 
     const ranked = [...items].sort((a: any, b: any) => {
+      const difference = relevance(q, b.trackName || '', b.artistName || '') - relevance(q, a.trackName || '', a.artistName || '');
+      if (difference) return difference;
       const aSynced = a?.syncedLyrics ? 1 : 0;
       const bSynced = b?.syncedLyrics ? 1 : 0;
       if (aSynced !== bSynced) return bSynced - aSynced;

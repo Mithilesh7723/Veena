@@ -7,8 +7,12 @@
 import { registerPlugin, Capacitor } from '@capacitor/core';
 import { engine } from './audioEngine';
 import { VEENA_DEFAULT_ARTWORK } from './saavnApi';
+import type { Track } from '@/types/music';
+
+type NativeMediaAction = 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'duck' | 'unduck' | 'queueItem';
 
 interface MediaNotificationPluginType {
+  updateCarQueue(options: { tracks: { id: string; title: string; artist: string; artworkUrl?: string }[] }): Promise<void>;
   show(options: {
     title: string;
     artist: string;
@@ -99,7 +103,7 @@ interface MediaNotificationPluginType {
   }>;
   addListener(
     eventName: 'onMediaAction',
-    listenerFunc: (data: { action: 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'duck' | 'unduck'; positionMs?: number }) => void
+    listenerFunc: (data: { action: NativeMediaAction; positionMs?: number; mediaId?: string }) => void
   ): Promise<any>;
   addListener(
     eventName: 'onChargingChanged',
@@ -143,6 +147,7 @@ class MediaNotificationService {
     next?: () => void;
     prev?: () => void;
     seek?: (seconds: number) => void;
+    queueItem?: (mediaId: string) => void;
   } = {};
 
   private chargingListenerHandle: { remove?: () => Promise<void> } | null = null;
@@ -150,7 +155,11 @@ class MediaNotificationService {
   private lastDurationSyncMs = 0;
   private notifPromptInFlight = false;
 
-  private dispatchNativeAction(action: 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'duck' | 'unduck', positionMs?: number) {
+  private dispatchNativeAction(action: NativeMediaAction, positionMs?: number, mediaId?: string) {
+    if (action === 'queueItem') {
+      if (mediaId) this.actionHandlers.queueItem?.(mediaId);
+      return;
+    }
     if (action === 'duck') {
       engine.setAudioFocusDucking(true);
       return;
@@ -193,8 +202,23 @@ class MediaNotificationService {
     next?: () => void;
     prev?: () => void;
     seek?: (seconds: number) => void;
+    queueItem?: (mediaId: string) => void;
   }) {
     this.actionHandlers = handlers;
+  }
+
+  updateCarQueue(queue: Track[], index: number) {
+    if (Capacitor.getPlatform() !== 'android') return;
+    const start = Math.max(0, index);
+    const tracks = queue.slice(start, start + 60).map((track, offset) => ({
+      id: `${start + offset}:${track.id}`,
+      title: track.title,
+      artist: track.artist,
+      artworkUrl: track.artworkUrl,
+    }));
+    void NativeMediaNotification.updateCarQueue({ tracks }).catch((error) =>
+      console.warn('[VEENA Notifications] Could not update Android Auto queue', error),
+    );
   }
 
   /**
@@ -224,7 +248,7 @@ class MediaNotificationService {
     if (!Capacitor.isNativePlatform()) return;
     try {
       const handle = await NativeMediaNotification.addListener('onMediaAction', (data) => {
-        this.dispatchNativeAction(data.action, data.positionMs);
+        this.dispatchNativeAction(data.action, data.positionMs, data.mediaId);
       });
       if (!this.isInitialized || epoch !== this.initEpoch) {
         try { handle?.remove?.(); } catch {}

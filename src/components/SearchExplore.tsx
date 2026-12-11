@@ -26,7 +26,7 @@ interface SearchExploreProps {
   quality: AudioQuality;
   currentTrackId?: string;
   initialQuery?: { term: string; nonce: number } | null;
-  onSelectTrack: (result: SearchResult, results?: SearchResult[], mode?: 'smart_insert' | 'replace') => void;
+  onSelectTrack: (result: SearchResult, results?: SearchResult[], mode?: 'smart_insert' | 'replace', query?: string) => void;
   onPlayAlbum?: (tracks: Track[], title: string, artworkUrl?: string) => void;
   onAddToQueue?: (result: SearchResult) => void;
   onPlayNext?: (result: SearchResult) => void;
@@ -170,7 +170,9 @@ export default function SearchExplore({
     let secondaryTimer: ReturnType<typeof setTimeout> | null = null;
 
     debounceRef.current = setTimeout(() => {
-      searchAll(trimmed, quality, controller.signal)
+      searchAll(trimmed, quality, controller.signal, hits => {
+        if (searchSeqRef.current === seq && !controller.signal.aborted) { setResults(hits); setIsSearching(false); }
+      })
         .then((songsRes) => {
           if (controller.signal.aborted || searchSeqRef.current !== seq) return;
           setResults(songsRes);
@@ -510,7 +512,7 @@ export default function SearchExplore({
               {/* Top Matching Song Card */}
               {topResult && (
                 <div
-                  onClick={() => onSelectTrack(topResult, results)}
+                  onClick={() => onSelectTrack(topResult, results, "smart_insert", query)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setMenuPos({ x: e.clientX, y: e.clientY });
@@ -580,7 +582,7 @@ export default function SearchExplore({
                   return (
                   <div
                     key={result.id}
-                    onClick={() => onSelectTrack(result, displaySongs)}
+                    onClick={() => onSelectTrack(result, displaySongs, "smart_insert", query)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setMenuPos({ x: e.clientX, y: e.clientY });

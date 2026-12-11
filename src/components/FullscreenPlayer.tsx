@@ -105,7 +105,28 @@ export default function FullscreenPlayer({
   const [lyricCandidates, setLyricCandidates] = useState<LyricCandidate[]>([]);
   const [searchingLyricsList, setSearchingLyricsList] = useState(false);
   const [hasSearchedLyricsList, setHasSearchedLyricsList] = useState(false);
-  const lyricSearchSeqRef = useRef(0);
+  const submitLyrics = useRef<() => void>(() => {});
+  useEffect(() => {
+    const controller = new AbortController();
+    const q = customLyricQuery.trim();
+    setLyricCandidates([]);
+    setHasSearchedLyricsList(false);
+    setSearchingLyricsList(showLyricSearch && q.length >= 2);
+    if (!showLyricSearch || q.length < 2) return;
+    let started = false;
+    const run = async () => {
+      if (started) return;
+      started = true;
+      const hits = await searchLyricsCandidates(q, currentTrack?.duration, controller.signal);
+      if (controller.signal.aborted) return;
+      setLyricCandidates(hits);
+      setHasSearchedLyricsList(true);
+      setSearchingLyricsList(false);
+    };
+    submitLyrics.current = run;
+    const timer = setTimeout(run, 280);
+    return () => { clearTimeout(timer); controller.abort(); submitLyrics.current = () => {}; };
+  }, [customLyricQuery, showLyricSearch, currentTrack?.id, currentTrack?.duration]);
   const [isFlipped, setIsFlipped] = useState(false);
   const [timelineStyle, setTimelineStyle] = useState<TimelineStyle>(() => {
     try {
@@ -410,6 +431,7 @@ export default function FullscreenPlayer({
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
+      data-tv-player
       className={cn(
         'fixed inset-0 z-[100] flex flex-col bg-[#050507] overflow-hidden select-none veena-fade-in transform-gpu will-change-transform',
         occluded && 'veena-occluded'
@@ -675,20 +697,8 @@ export default function FullscreenPlayer({
                       const nextOpen = !showLyricSearch;
                       setShowLyricSearch(nextOpen);
                       if (nextOpen && currentTrack) {
-                        const initialQ = (customLyricQuery || `${currentTrack.title} ${currentTrack.artist.split(',')[0] || ''}`).trim();
                         if (!customLyricQuery) setCustomLyricQuery(currentTrack.title);
-                        const seq = ++lyricSearchSeqRef.current;
-                        setSearchingLyricsList(true);
-                        setHasSearchedLyricsList(false);
-                        searchLyricsCandidates(initialQ, currentTrack.duration)
-                          .then((cands) => {
-                            if (lyricSearchSeqRef.current !== seq) return;
-                            setLyricCandidates(cands);
-                            setHasSearchedLyricsList(true);
-                          })
-                          .finally(() => {
-                            if (lyricSearchSeqRef.current === seq) setSearchingLyricsList(false);
-                          });
+
                       }
                     }}
                     className={cn(
@@ -709,21 +719,7 @@ export default function FullscreenPlayer({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      const q = customLyricQuery.trim();
-                      if (!q) return;
-                      hapticSelection();
-                      const seq = ++lyricSearchSeqRef.current;
-                      setSearchingLyricsList(true);
-                      setHasSearchedLyricsList(false);
-                      searchLyricsCandidates(q, currentTrack?.duration)
-                        .then((cands) => {
-                          if (lyricSearchSeqRef.current !== seq) return;
-                          setLyricCandidates(cands);
-                          setHasSearchedLyricsList(true);
-                        })
-                        .finally(() => {
-                          if (lyricSearchSeqRef.current === seq) setSearchingLyricsList(false);
-                        });
+                      submitLyrics.current();
                     }}
                     className="flex items-center space-x-2"
                   >
