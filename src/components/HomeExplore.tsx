@@ -48,8 +48,11 @@ const isFeatureArtwork = (url?: string): url is string => !!url &&
   !url.endsWith('/artwork/listen-now.webp') &&
   !/\/editorial\/|saavn.*logo/i.test(url);
 const portraitSizes = (url: string) => [upgradeSaavnImage(url), upgradeSaavnImage(url, 'thumb'), url];
-const HOME_PULL_THRESHOLD = 96;
+const HOME_PULL_THRESHOLD = 136;
 const HOME_REFRESH_OFFSET = 48;
+const RECENT_HOME_PENALTIES = [2, 0.9, 0.45];
+
+type HomeExposure = { ids: string[]; artist?: string };
 
 function RecentlyPlayedDialog({ tracks, currentTrackId, onPlay, onClose }: {
   tracks: Track[];
@@ -380,17 +383,20 @@ export default function HomeExplore({
   const essentialsTitle = essentials.length ? `${personalizedFeed?.topArtists[0]} Essentials` : '';
   const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
   const [refreshStatus, setRefreshStatus] = useState<'idle' | 'refreshing' | 'error'>('idle');
-  const [releaseToRefresh, setReleaseToRefresh] = useState(false);
   const refreshHome = React.useRef<(() => void) | null>(null);
   const homeScroll = React.useRef<HTMLDivElement>(null);
   const homeFeed = React.useRef<HTMLDivElement>(null);
+  const pullHint = React.useRef<HTMLSpanElement>(null);
+  const signatureShelf = React.useRef<HTMLDivElement>(null);
   const visibleHeroKey = React.useRef<string | null>(null);
+  const visibleExposure = React.useRef<HomeExposure>({ ids: [] });
   const [activeHeroKey, setActiveHeroKey] = useState<string | null>(null);
 
   useEffect(() => {
     let controller: AbortController | undefined;
     let manuallyRefreshing = false;
     let refreshRotation = 0;
+    let recentBatches: HomeExposure[] = [];
     let lastWindow = recommendationWindow();
     const loadFeed = async (mode: 'automatic' | 'manual' | 'languages' = 'automatic') => {
       if (manuallyRefreshing && mode !== 'languages') return;
@@ -400,6 +406,14 @@ export default function HomeExplore({
       const manual = mode === 'manual';
       manuallyRefreshing = manual;
       const rotation = refreshRotation + Number(manual);
+      const batches = manual ? [visibleExposure.current, ...recentBatches].slice(0, RECENT_HOME_PENALTIES.length) : recentBatches;
+      const recentExposure = new Map<string, number>();
+      batches.forEach(({ ids }, index) => {
+        for (const id of ids) {
+          if (!recentExposure.has(id)) recentExposure.set(id, RECENT_HOME_PENALTIES[index]);
+        }
+      });
+      const recentArtists = batches.flatMap(({ artist }) => artist ? [artist] : []);
       const langs = getSelectedMusicLanguages().join(',');
       if (manual) {
         setRefreshStatus('refreshing');
@@ -410,7 +424,7 @@ export default function HomeExplore({
         if (signal.aborted) return;
         const launch = await saavnGetLaunchData('high', [...taste.allowed].join(','), { forceRefresh: manual, signal });
         if (signal.aborted) return;
-        if (manual && (!launch || !Object.values(launch).some(items => items.length))) {
+        if (manual && (!launch || ![launch.albums, launch.playlists, launch.trending, launch.trendingSongs].some(items => items.length))) {
           setRefreshStatus('error');
           return;
         }
@@ -422,14 +436,20 @@ export default function HomeExplore({
             if (cached) availableLaunch = JSON.parse(cached);
           }
         } catch {}
-        const rankedLaunch = availableLaunch && rankLaunchFeed(availableLaunch, { ...taste, window: taste.window + rotation });
+        const rankedLaunch = availableLaunch && rankLaunchFeed(
+          availableLaunch, { ...taste, window: taste.window + rotation }, recentExposure,
+        );
         if (!manual && rankedLaunch) setLaunchData(rankedLaunch);
-        const personal = await buildPersonalizedHomeFeed(availableLaunch, { forceRefresh: manual, rotation, signal });
+        const personal = await buildPersonalizedHomeFeed(availableLaunch, {
+          forceRefresh: manual, rotation, signal, recentArtists, recentExposure,
+        });
         if (signal.aborted) return;
         if (manual) {
           refreshRotation = rotation;
+          recentBatches = batches;
           setActiveHeroKey(visibleHeroKey.current);
           if (rankedLaunch) setLaunchData(rankedLaunch);
+          if (signatureShelf.current) signatureShelf.current.scrollLeft = 0;
           setRefreshStatus('idle');
         }
         if (personal.hasPersonalization) setPersonalizedFeed(personal);
@@ -462,6 +482,7 @@ export default function HomeExplore({
       setFeedLoading(true);
       setRefreshStatus('idle');
       refreshRotation = 0;
+      recentBatches = [];
       void loadFeed('languages');
     };
     window.addEventListener('veena_languages_changed', onLanguageChange);
@@ -500,6 +521,10 @@ export default function HomeExplore({
     let startOffset = 0;
     let armed = false;
     let frame: number | null = null;
+    const showArmed = (ready: boolean) => {
+      feed.dataset.armed = String(ready);
+      if (pullHint.current) pullHint.current.textContent = ready ? 'Release to refresh' : 'Pull to refresh';
+    };
     const settle = (offset: number) => {
       if (frame !== null) cancelAnimationFrame(frame);
       frame = null;
@@ -507,6 +532,7 @@ export default function HomeExplore({
       distance = 0;
       feed.style.removeProperty('transition');
       feed.style.transform = `translate3d(0, ${offset}px, 0)`;
+      feed.style.removeProperty('will-change');
     };
     const cancelPull = () => {
       if (start) settle(refreshStatus === 'error' ? HOME_REFRESH_OFFSET : 0);
@@ -520,7 +546,8 @@ export default function HomeExplore({
       start = { x: event.touches[0].clientX, y: event.touches[0].clientY };
       startOffset = Math.max(0, feed.getBoundingClientRect().top - scroll.getBoundingClientRect().top);
       armed = false;
-      setReleaseToRefresh(false);
+      feed.style.willChange = 'transform';
+      showArmed(false);
     };
     const movePull = (event: TouchEvent) => {
       if (!start) return;
@@ -531,24 +558,24 @@ export default function HomeExplore({
       const { clientX, clientY } = event.touches[0];
       const x = Math.abs(clientX - start.x);
       const y = clientY - start.y;
-      if (x < 8 && Math.abs(y) < 8) return;
-      if (!event.cancelable || scroll.scrollTop > 1 || y <= x * 1.4) {
+      if (distance === 0 && x < 6 && Math.abs(y) < 6) return;
+      if (!event.cancelable || scroll.scrollTop > 1 || y <= 0 || (distance === 0 && y <= x * 1.35)) {
         cancelPull();
         return;
       }
       event.preventDefault();
+      if (distance === 0) feed.style.transition = 'none';
       distance = y;
       const ready = distance >= HOME_PULL_THRESHOLD;
       if (ready !== armed) {
         armed = ready;
-        setReleaseToRefresh(ready);
+        showArmed(ready);
         if (ready) hapticSelection();
       }
       if (frame !== null) return;
       frame = requestAnimationFrame(() => {
         frame = null;
-        const offset = startOffset + (96 - startOffset) * (1 - Math.exp(-distance / 118));
-        feed.style.transition = 'none';
+        const offset = startOffset + (174 - startOffset) * distance / (distance + 236);
         feed.style.transform = `translate3d(0, ${offset}px, 0)`;
         feed.style.setProperty('--home-pull-opacity', String(Math.max(0, Math.min(1, (offset - 16) / 30))));
       });
@@ -565,6 +592,7 @@ export default function HomeExplore({
     scroll.addEventListener('touchcancel', cancelPull, { passive: true });
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
+      feed.style.removeProperty('will-change');
       scroll.removeEventListener('touchstart', startPull);
       scroll.removeEventListener('touchmove', movePull);
       scroll.removeEventListener('touchend', finishPull);
@@ -638,7 +666,7 @@ export default function HomeExplore({
   const dynamicHeroReleases = React.useMemo(() => {
     type Card = {
       key: string;
-      kind: 'artist' | 'mix' | 'rotation' | 'rediscover' | 'release';
+      kind: 'artist' | 'mix' | 'rotation' | 'rediscover' | 'release' | 'playlist';
       eyebrow: string;
       title: string;
       artist: string;
@@ -653,12 +681,12 @@ export default function HomeExplore({
     const titles = new Set<string>();
     const limit = personalizedFeed?.hasPersonalization ? 5 : 3;
 
-    const add = (card: Card) => {
+    const add = (card: Card, allowSharedArtist = false) => {
       if (cards.length >= limit || titles.has(normalizeArtistName(card.title))) return false;
       const lead = card.tracks[0];
       const subject = card.featuredArtist || (lead?.artist || card.artist).split(',')[0];
       const name = normalizeArtistName(subject);
-      if (name && featuredNames.has(name)) return false;
+      if (!allowSharedArtist && name && featuredNames.has(name)) return false;
       if (lead && featuredTracks.some(track => sameRecording(track, lead))) return false;
       cards.push({ ...card, tracks: distinctRecordings(card.tracks) });
       titles.add(normalizeArtistName(card.title));
@@ -733,15 +761,24 @@ export default function HomeExplore({
       });
     }
 
-    for (const collection of launchData?.albums ?? []) {
-      if (collection.type !== 'album' || collection.songCount === 0) continue;
-      if (add({
+    const releases: Card[] = (launchData?.albums ?? []).filter(collection =>
+      collection.type === 'album' && collection.songCount !== 0 && isFeatureArtwork(collection.artworkUrl)
+    ).map(collection => ({
         key: 'release:' + collection.id, kind: 'release', eyebrow: 'NEW RELEASE',
         title: collection.title, artist: collection.subtitle || 'Album',
         description: 'Listen to the release.',
         tracks: [], collection,
-      })) break;
+    }));
+    if (!releases.some(card => add(card))) {
+      // An album still adds something distinct when the catalog has few eligible artists.
+      releases.some(card => add(card, true));
     }
+    launchData?.playlists.some(collection => isFeatureArtwork(collection.artworkUrl) && add({
+      key: 'playlist:' + collection.id, kind: 'playlist', eyebrow: 'SIGNATURE MIXTAPES',
+      title: collection.title, artist: collection.subtitle || 'Mixtape',
+      description: 'Explore the mix.',
+      tracks: [], collection,
+    }, true));
     // Smaller catalogs can still surface other distinct tracks without repeating a feature.
     while (cards.length < limit) {
       const previous = cards.length;
@@ -768,6 +805,30 @@ export default function HomeExplore({
   const activeHeroIdx = Math.max(0, heroItems.findIndex(item => item.key === activeHeroKey));
   const currentHero = heroItems[activeHeroIdx];
   visibleHeroKey.current = currentHero?.key ?? null;
+  const signaturePicks = React.useMemo(() => {
+    const tapes = [...(launchData?.playlists ?? []), ...(launchData?.trending ?? [])];
+    const albums = [...(launchData?.albums ?? []), ...(personalizedFeed?.forYouCollections.filter(item => item.type === 'album') ?? [])];
+    const picks: SaavnCollectionItem[] = [];
+    const seen = new Set<string>();
+    let nextTape = 0;
+    let nextAlbum = 0;
+    while (picks.length < 10 && (nextTape < tapes.length || nextAlbum < albums.length)) {
+      const pickAlbum = nextAlbum < albums.length && (picks.length % 3 === 1 || nextTape >= tapes.length);
+      const item = pickAlbum ? albums[nextAlbum++] : tapes[nextTape++];
+      const title = normalizeAlbumName(item.title);
+      if (!title || seen.has(title) || !isFeatureArtwork(item.artworkUrl)) continue;
+      seen.add(title);
+      picks.push(item);
+    }
+    return picks;
+  }, [launchData, personalizedFeed?.forYouCollections]);
+  visibleExposure.current = {
+    artist: essentials.length ? personalizedFeed?.topArtists[0] : undefined,
+    ids: [
+      ...heroItems.flatMap(card => card.collection ? [card.collection.id] : card.tracks[0] ? [card.tracks[0].id] : []),
+      ...signaturePicks.map(item => item.id),
+    ],
+  };
   const featuredArtist = heroItems.find(item => item.kind === 'artist');
   const portraitArtist = featuredArtist?.featuredArtist || '';
   const portraitName = normalizeArtistName(portraitArtist);
@@ -990,7 +1051,7 @@ export default function HomeExplore({
     <div ref={homeScroll} className="h-full overflow-y-auto overflow-x-hidden overscroll-y-none touch-pan-y max-w-[1600px] mx-auto">
       <div
         ref={homeFeed}
-        className="relative transition-transform duration-300 ease-[cubic-bezier(0.18,0.82,0.22,1)] motion-reduce:transition-none"
+        className="group/home-feed relative transition-transform duration-[260ms] ease-[cubic-bezier(0.18,0.82,0.22,1)] motion-reduce:transition-none"
       >
         <div className="pointer-events-none absolute inset-x-0 bottom-full flex h-12 items-center justify-center">
           <div
@@ -1002,9 +1063,8 @@ export default function HomeExplore({
               <><Loader2 size={14} className="text-[#FA2D48] motion-safe:animate-spin" aria-hidden="true" />Refreshing…</>
             ) : refreshStatus === 'error' ? 'Couldn’t refresh' : (
               <span aria-hidden="true" className="flex items-center gap-2">
-                <ArrowDown size={14} className={cn('transition-transform duration-200 motion-reduce:transition-none',
-                  releaseToRefresh && 'rotate-180 text-[#FA2D48]')} />
-                {releaseToRefresh ? 'Release to refresh' : 'Pull to refresh'}
+                <ArrowDown size={14} className="transition-transform duration-150 group-data-[armed=true]/home-feed:rotate-180 group-data-[armed=true]/home-feed:text-[#FA2D48] motion-reduce:transition-none" />
+                <span ref={pullHint}>Pull to refresh</span>
               </span>
             )}
           </div>
@@ -1273,7 +1333,7 @@ export default function HomeExplore({
             <ChevronRight size={18} className="text-white/40 group-hover:text-[#FA2D48] group-hover:translate-x-0.5 transition-all shrink-0" />
           </button>
           <span className="text-xs text-white/40 whitespace-nowrap shrink-0">
-            {essentials.length ? 'Updated Daily' : 'In Rotation'}
+            In Rotation
           </span>
         </div>
 
@@ -1332,14 +1392,14 @@ export default function HomeExplore({
       {/* ========================================================= */}
       {/* 3B. SIGNATURE MIXTAPES (Live Editorial Playlists) */}
       {/* ========================================================= */}
-      {launchData?.playlists && launchData.playlists.length > 0 && (
+      {signaturePicks.length > 0 && (
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <button
               type="button"
               onClick={() => {
                 hapticSelection();
-                onNavigateTab('browse', { browseFilter: 'playlists' });
+                onNavigateTab('browse', { browseFilter: 'all' });
               }}
               className="flex items-center gap-1.5 min-w-0 flex-1 text-left group active:opacity-75"
             >
@@ -1348,11 +1408,11 @@ export default function HomeExplore({
               </h3>
               <ChevronRight size={18} className="text-white/40 group-hover:text-[#FA2D48] group-hover:translate-x-0.5 transition-all shrink-0" />
             </button>
-            <span className="text-xs text-white/40 whitespace-nowrap shrink-0">Curated Playlists</span>
+            <span className="text-xs text-white/40 whitespace-nowrap shrink-0">Albums &amp; Mixtapes</span>
           </div>
 
-          <div className="flex overflow-x-auto gap-3 sm:gap-3.5 md:gap-4 pb-2 scrollbar-none -mx-3 px-3 sm:mx-0 sm:px-0 [&>*]:w-[138px] [&>*]:sm:w-[158px] [&>*]:md:w-[172px] [&>*]:short-land:w-[128px] [&>*]:flex-shrink-0">
-            {launchData.playlists.slice(0, 10).map((pl) => (
+          <div ref={signatureShelf} className="flex overflow-x-auto gap-3 sm:gap-3.5 md:gap-4 pb-2 scrollbar-none -mx-3 px-3 sm:mx-0 sm:px-0 [&>*]:w-[138px] [&>*]:sm:w-[158px] [&>*]:md:w-[172px] [&>*]:short-land:w-[128px] [&>*]:flex-shrink-0">
+            {signaturePicks.map((pl) => (
               <div
                 key={pl.id}
                 onClick={() => setOpenCollection(pl)}
@@ -1374,7 +1434,7 @@ export default function HomeExplore({
                   <p className="text-xs sm:text-sm font-semibold text-white truncate group-hover:text-[#FA2D48] transition-colors">
                     {pl.title}
                   </p>
-                  <p className="text-[11px] text-white/50 truncate">{pl.subtitle || 'Playlist'}</p>
+                  <p className="text-[11px] text-white/50 truncate">{pl.subtitle || (pl.type === 'album' ? 'Album' : 'Playlist')}</p>
                 </div>
               </div>
             ))}

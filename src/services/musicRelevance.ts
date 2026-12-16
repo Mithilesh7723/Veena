@@ -124,7 +124,9 @@ function rotationScore(id: string, window: number) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296;
 }
 
-export function rankDiscovery<T extends FeedItem>(items: T[], taste: Taste): T[] {
+export function rankDiscovery<T extends FeedItem>(
+  items: T[], taste: Taste, recentExposure?: ReadonlyMap<string, number>,
+): T[] {
   const ranked = items.filter(item => feedLanguageAllowed(item, taste)).map((item, index) => {
     const language = musicLanguage({ ...item, language: item.language ?? (item.saavnId ? item.genre : undefined) });
     const artists = (item.artist ?? item.subtitle ?? '').split(',').map(normalizeMusicLabel);
@@ -133,7 +135,8 @@ export function rankDiscovery<T extends FeedItem>(items: T[], taste: Taste): T[]
     const languageWeight = taste.weights.get('language:' + language) ?? 0;
     const affinity = Math.min(3, artistWeight * 0.25 + styleWeight * 0.12 + languageWeight * 0.08);
     const recencyPenalty = taste.recentlyPlayed.has(normalizeMusicLabel(item.title)) ? 1.4 : 0;
-    const freshness = rotationScore(item.id, taste.window) + 0.35 / (1 + index / 5) - recencyPenalty;
+    const freshness = rotationScore(item.id, taste.window) + 0.35 / (1 + index / 5) -
+      recencyPenalty - (recentExposure?.get(item.id) ?? 0);
     return { item, affinity, freshness };
   });
   ranked.sort((a, b) => (b.affinity + b.freshness) - (a.affinity + a.freshness));

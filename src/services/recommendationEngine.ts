@@ -44,13 +44,15 @@ export async function loadListeningTaste() {
   return buildListeningTaste([...history], [...liked], getSaavnLanguageCookieHeader().split(','));
 }
 
-export function rankLaunchFeed(launch: SaavnLaunchData, taste: Awaited<ReturnType<typeof loadListeningTaste>>) {
+export function rankLaunchFeed(
+  launch: SaavnLaunchData, taste: Awaited<ReturnType<typeof loadListeningTaste>>, recentExposure?: ReadonlyMap<string, number>,
+) {
   return {
     ...launch,
-    albums: rankDiscovery(launch.albums, taste),
-    playlists: rankDiscovery(launch.playlists, taste),
-    trending: rankDiscovery(launch.trending, taste),
-    trendingSongs: rankDiscovery(launch.trendingSongs, taste),
+    albums: rankDiscovery(launch.albums, taste, recentExposure),
+    playlists: rankDiscovery(launch.playlists, taste, recentExposure),
+    trending: rankDiscovery(launch.trending, taste, recentExposure),
+    trendingSongs: rankDiscovery(launch.trendingSongs, taste, recentExposure),
   };
 }
 
@@ -80,7 +82,10 @@ function selectArtistEssentials<T extends Pick<Track, 'id' | 'artist' | 'artistI
 
 export async function buildPersonalizedHomeFeed(
   launchData?: SaavnLaunchData | null,
-  { rotation = 0, forceRefresh = false, signal }: { rotation?: number; forceRefresh?: boolean; signal?: AbortSignal } = {},
+  { rotation = 0, forceRefresh = false, signal, recentArtists = [], recentExposure }: {
+    rotation?: number; forceRefresh?: boolean; signal?: AbortSignal;
+    recentArtists?: readonly string[]; recentExposure?: ReadonlyMap<string, number>;
+  } = {},
 ): Promise<PersonalizedHomeFeed> {
   try {
     const langs = getSelectedMusicLanguages().join(',');
@@ -92,7 +97,6 @@ export async function buildPersonalizedHomeFeed(
     // Build weighted artist & seed song scores from user history + Liked Songs
     const artistWeights = new Map<string, number>();
     const seedScores = new Map<string, number>();
-    const likedArtistMap = new Map<string, Track>();
 
     const IGNORED_ARTISTS = new Set(['unknown', 'unknown artist', 'featured artist', 'device audio', 'local file', 'local storage', 'youtube audio', 'veena artist']);
     const isIgnoredArtist = (name: string) => !name || IGNORED_ARTISTS.has(name.toLowerCase());
@@ -103,7 +107,6 @@ export async function buildPersonalizedHomeFeed(
       const primary = (tr.artist || '').split(',')[0].trim();
       if (!isIgnoredArtist(primary)) {
         artistWeights.set(primary, (artistWeights.get(primary) || 0) + 2.8);
-        if (!likedArtistMap.has(primary.toLowerCase())) likedArtistMap.set(primary.toLowerCase(), tr);
       }
       if (!isNonCatalogId(tr.id)) {
         seedScores.set(tr.id, (seedScores.get(tr.id) || 0) + 3.0);
@@ -129,10 +132,28 @@ export async function buildPersonalizedHomeFeed(
       .filter(([, score]) => score > 0)
       .sort((a, b) => b[1] - a[1])
       .map(([name]) => name)
-      .slice(0, 3);
+      .slice(0, 5);
 
     const spotlightOffset = rankedArtists.length ? localRotationDay() % rankedArtists.length : 0;
-    const topArtists = [...rankedArtists.slice(spotlightOffset), ...rankedArtists.slice(0, spotlightOffset)];
+    const catalogSongs = rankDiscovery(launchData?.trendingSongs ?? [], taste, recentExposure);
+    const artistPool = new Map<string, string>();
+    const recentKeys = recentArtists.map(normalizeMusicLabel);
+    const familiarArtists = recentKeys.length ? rankedArtists :
+      [...rankedArtists.slice(spotlightOffset), ...rankedArtists.slice(0, spotlightOffset)];
+    for (const artist of [...familiarArtists, ...catalogSongs.map(song => song.artist.split(',')[0].trim())]) {
+      if (isIgnoredArtist(artist)) continue;
+      const key = normalizeMusicLabel(artist);
+      if (key && !artistPool.has(key)) artistPool.set(key, artist);
+      if (artistPool.size >= 5) break;
+    }
+    // Pick the highest-ranked eligible artist the listener has not just seen.
+    const timeSinceFeatured = (key: string) => {
+      const position = recentKeys.indexOf(key);
+      return position < 0 ? recentKeys.length : position;
+    };
+    const candidates = [...artistPool.entries()]
+      .sort(([a], [b]) => timeSinceFeatured(b) - timeSinceFeatured(a))
+      .map(([, artist]) => artist);
 
     const topSeedIds = [...seedScores.entries()]
       .filter(([, score]) => score > 0)
@@ -140,7 +161,7 @@ export async function buildPersonalizedHomeFeed(
       .map(([id]) => id)
       .slice(0, 3);
 
-    if (topArtists.length === 0 && topSeedIds.length === 0) {
+    if (candidates.length === 0 && topSeedIds.length === 0) {
       return {
         hasPersonalization: false,
         topArtists: [],
@@ -154,7 +175,8 @@ export async function buildPersonalizedHomeFeed(
 
     const persona = computePersona(history);
     const day = localRotationDay();
-    const cacheKey = JSON.stringify([taste.window, langs, topArtists, topSeedIds, liked.map(track => track.id),
+    const cacheKey = JSON.stringify([taste.window, langs, candidates, recentArtists, recentExposure && [...recentExposure],
+      topSeedIds, liked.map(track => track.id),
       history.slice(0, 12).map(h => [h.startedAt, h.durationPlayed]), launchData?.trendingSongs.map(track => track.id)]);
     const cached = FEED_CACHE.get(cacheKey);
     if (!forceRefresh && cached && Date.now() - cached.ts < FEED_TTL_MS) {
@@ -165,34 +187,38 @@ export async function buildPersonalizedHomeFeed(
     const recoPromises = topSeedIds.slice(0, 2).map((id) =>
       saavnGetRecommendations(id, 'lossless', signal).catch(() => [])
     );
-    const albumPromises = topArtists.slice(0, 2).map((artist) =>
+    const albumPromises = candidates.slice(0, 2).map((artist) =>
       saavnSearchAlbums(artist, 5, signal).catch(() => [])
     );
-    const artistSongPromise = topArtists[0]
-      ? saavnSearchSongs(topArtists[0], 'lossless', 40, signal).catch(() => [])
-      : Promise.resolve([]);
-    const artistInfoPromise = topArtists[0]
-      ? saavnSearchArtists(topArtists[0], 2, signal).catch(() => [])
-      : Promise.resolve([]);
+    const spotlightCandidates = candidates.slice(0, recentKeys.length ? 2 : 1);
+    const artistSongPromises = spotlightCandidates.map(artist =>
+      saavnSearchSongs(artist, 'lossless', 40, signal).catch(() => []));
+    const artistInfoPromises = spotlightCandidates.map(artist =>
+      saavnSearchArtists(artist, 2, signal).catch(() => []));
 
-    const [recoLists, albumLists, artistSongs, artistProfiles] = await Promise.all([
+    const [recoLists, albumLists, songLists, profileLists] = await Promise.all([
       Promise.all(recoPromises),
       Promise.all(albumPromises),
-      artistSongPromise,
-      artistInfoPromise,
+      Promise.all(artistSongPromises),
+      Promise.all(artistInfoPromises),
     ]);
 
-    const artistName = topArtists[0] || '';
-    const profile = artistProfiles.find(item => item.title.trim().toLowerCase() === artistName.toLowerCase());
-    const essentials = artistName ? selectArtistEssentials(
-      artistSongs.filter(song => feedLanguageAllowed(song, taste)), artistName, profile?.id.replace(/^art_/, ''), day + rotation,
-    ) : [];
-    const artistEssentials = await Promise.all(distinctRecordings(essentials).map(song => buildTrack(song, 'lossless')));
+    const artistProfiles = profileLists.flat();
+    const spotlight = candidates.map((artist, index) => {
+      const profile = artistProfiles.find(item => normalizeMusicLabel(item.title) === normalizeMusicLabel(artist));
+      const songs = [...(songLists[index] ?? []).filter(song => feedLanguageAllowed(song, taste)), ...catalogSongs];
+      const tracks = selectArtistEssentials(songs, artist, profile?.id.replace(/^art_/, ''), day + rotation);
+      return { artist, tracks: distinctRecordings(tracks) };
+    }).find(feature => feature.tracks.length);
+    const topArtists = spotlight
+      ? [spotlight.artist, ...candidates.filter(artist => artist !== spotlight.artist)].slice(0, 3)
+      : candidates.slice(0, 3);
+    const artistEssentials = await Promise.all((spotlight?.tracks ?? []).map(song => buildTrack(song, 'lossless')));
 
     const seenRecordings = new Set<string>();
     const rankedSongs = rankDiscovery([
-      ...recoLists.flat(), ...artistSongs.slice(0, 16), ...(launchData?.trendingSongs ?? []),
-    ], taste).filter(song => {
+      ...recoLists.flat(), ...songLists.flatMap(songs => songs.slice(0, 12)), ...catalogSongs,
+    ], taste, recentExposure).filter(song => {
       const recording = buildSearchDedupKey(song);
       if (seenRecordings.has(recording)) return false;
       seenRecordings.add(recording);
@@ -202,7 +228,7 @@ export async function buildPersonalizedHomeFeed(
 
     const seenColIds = new Set<string>();
     const forYouCollections: SaavnCollectionItem[] = [];
-    for (const col of rankDiscovery([...albumLists.flat(), ...artistProfiles], taste)) {
+    for (const col of rankDiscovery([...albumLists.flat(), ...artistProfiles], taste, recentExposure)) {
       if (!col?.id || seenColIds.has(col.id)) continue;
       if (isWatermarkedEditorialArt(col.artworkUrl)) continue;
       seenColIds.add(col.id);
@@ -221,7 +247,7 @@ export async function buildPersonalizedHomeFeed(
       session.track && session.track.source !== 'local' && !isWatermarkedEditorialArt(session.track.artworkUrl) &&
       !recentlyPlayed.has(normalizeMusicLabel(session.trackTitle))
     ).flatMap(session => session.track ? [session.track] : []);
-    const rediscovered = rankDiscovery(rediscovery, taste)[0];
+    const rediscovered = rankDiscovery(rediscovery, taste, recentExposure)[0];
     const cleanPersonalAlbums = forYouCollections.filter((c) => c.type === 'album' && !isWatermarkedEditorialArt(c.artworkUrl));
     if (cleanPersonalAlbums.length > 0) {
       const topAlb = cleanPersonalAlbums[0];
