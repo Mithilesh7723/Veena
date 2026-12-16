@@ -13,7 +13,9 @@ import { hapticMedium, hapticSelection } from '@/services/haptics';
 import {
   CURATED_TRACKS,
   APPLE_CATEGORIES,
+  artistSearchKey as normalizeArtistName,
   saavnGetLaunchData,
+  saavnGetArtistDetails,
   saavnSearchArtists,
   saavnGetAlbumDetails,
   saavnGetPlaylistDetails,
@@ -22,7 +24,7 @@ import {
   type SaavnCollectionItem,
   type SaavnLaunchData,
 } from '@/services/musicApi';
-import { getSelectedMusicLanguages, isSaavnPlaceholderImage, saavnSearchSongs } from '@/services/saavnApi';
+import { getSelectedMusicLanguages, isSaavnPlaceholderImage, saavnSearchSongs, upgradeSaavnImage, VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 import {
   buildPersonalizedHomeFeed,
   localRotationDay,
@@ -31,15 +33,21 @@ import {
   loadListeningTaste,
   rankLaunchFeed,
 } from '@/services/recommendationEngine';
-import { musicStyles, radioCompatibility, recommendationWindow } from '@/services/musicRelevance';
+import { radioCompatibility, recommendationWindow } from '@/services/musicRelevance';
 import DiscCascadeCarousel, { type DiscCascadeItem } from '@/components/ui/disc-cascade-carousel';
 import { CachedImage } from './ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
 import MarqueeText from '@/components/ui/MarqueeText';
 import CollectionDetailModal from './CollectionDetailModal';
 
-const LISTEN_NOW_ART = '/artwork/listen-now.webp';
-const normalizeArtistName = (name: string) => name.trim().normalize('NFKC').toLocaleLowerCase();
+const normalizeAlbumName = (name: string) => normalizeArtistName(name)
+  .replace(/\s*\((?:original )?(?:motion picture )?soundtrack\)\s*$/, '').trim();
+const isFeatureArtwork = (url?: string): url is string => !!url &&
+  !isSaavnPlaceholderImage(url) &&
+  !url.endsWith(VEENA_DEFAULT_ARTWORK) &&
+  !url.endsWith('/artwork/listen-now.webp') &&
+  !/\/editorial\/|saavn.*logo/i.test(url);
+const portraitSizes = (url: string) => [upgradeSaavnImage(url), upgradeSaavnImage(url, 'thumb'), url];
 
 function RecentlyPlayedDialog({ tracks, currentTrackId, onPlay, onClose }: {
   tracks: Track[];
@@ -622,39 +630,71 @@ export default function HomeExplore({
   const heroItems = swipingHeroItems ?? dynamicHeroReleases;
   const activeHeroIdx = Math.max(0, heroItems.findIndex(item => item.key === activeHeroKey));
   const currentHero = heroItems[activeHeroIdx];
-  const portraitArtist = currentHero?.kind === 'artist' ? currentHero.featuredArtist : undefined;
-  const portraitName = normalizeArtistName(portraitArtist || '');
-  const [heroPortrait, setHeroPortrait] = useState<{ name: string; url: string } | null>(null);
-  const [failedPortrait, setFailedPortrait] = useState('');
-  const portraitCache = React.useRef(new Map<string, string>());
+  const featuredArtist = heroItems.find(item => item.kind === 'artist');
+  const portraitArtist = featuredArtist?.featuredArtist || '';
+  const portraitName = normalizeArtistName(portraitArtist);
+  const [heroPortrait, setHeroPortrait] = useState<{ name: string; urls: string[] } | null>(null);
+  const [failedHeroArtwork, setFailedHeroArtwork] = useState<Set<string>>(() => new Set());
+  const creditedArtists = featuredArtist?.tracks.flatMap(track => track.artists ?? [])
+    .filter(credit => normalizeArtistName(credit.name) === portraitName) ?? [];
+  const creditedId = creditedArtists.find(credit => credit.id)?.id?.replace(/^art_/, '') ||
+    featuredArtist?.tracks.find(track =>
+      track.artistId && normalizeArtistName(track.artist.split(',')[0]) === portraitName)?.artistId?.replace(/^art_/, '');
+  const profile = personalizedFeed?.forYouCollections.find(artist =>
+    artist.type === 'artist' && normalizeArtistName(artist.title) === portraitName &&
+    (!creditedId || artist.id.replace(/^art_/, '') === creditedId));
+  const portraitId = creditedId || profile?.id.replace(/^art_/, '');
+  const creditPortraits = creditedArtists.filter(credit => !creditedId || !credit.id ||
+    credit.id.replace(/^art_/, '') === creditedId).map(credit => credit.image);
+  const portrait = [profile?.artworkUrl, ...creditPortraits,
+    ...(heroPortrait?.name === portraitName ? heroPortrait.urls : [])]
+    .filter(isFeatureArtwork)
+    .flatMap(portraitSizes)
+    .find(url => isFeatureArtwork(url) && !failedHeroArtwork.has(url));
+
   useEffect(() => {
-    if (!portraitName || !portraitArtist) return;
-    let active = true;
-    const findPortrait = (artists: SaavnCollectionItem[]) => artists.find(artist =>
-      artist.type === 'artist' && normalizeArtistName(artist.title) === portraitName &&
-      artist.artworkUrl && !isSaavnPlaceholderImage(artist.artworkUrl))?.artworkUrl;
-    const seeded = findPortrait(personalizedFeed?.forYouCollections || []);
-    const known = seeded || portraitCache.current.get(portraitName);
-    if (known) {
-      setHeroPortrait({ name: portraitName, url: known });
-      return;
-    }
-    void saavnSearchArtists(portraitArtist, 5).then(artists => {
-      const url = findPortrait(artists);
-      if (!url) return;
-      portraitCache.current.set(portraitName, url);
-      if (active) setHeroPortrait({ name: portraitName, url });
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [portraitName, portraitArtist, personalizedFeed?.forYouCollections]);
-  const confirmedPortrait = heroPortrait?.name === portraitName && heroPortrait.url !== failedPortrait
-    ? heroPortrait.url : '';
-  const billboardArtwork = confirmedPortrait || LISTEN_NOW_ART;
-  const billboardTreatment = currentHero?.kind === 'mix' ? 'brightness(1.2) hue-rotate(332deg)'
-    : currentHero?.kind === 'release' ? 'brightness(1.25) hue-rotate(35deg)'
-    : currentHero?.kind === 'rediscover' ? 'sepia(.45) brightness(1.25)'
-    : currentHero?.tracks[0] && musicStyles(currentHero.tracks[0]).includes('devotional') ? 'sepia(.7) brightness(1.4)'
+    if (!portraitName || portrait) return;
+    const controller = new AbortController();
+    void (async () => {
+      const matches = (await saavnSearchArtists(portraitArtist, 5, controller.signal))
+        .filter(artist => normalizeArtistName(artist.title) === portraitName);
+      if (controller.signal.aborted) return;
+      const match = portraitId
+        ? matches.find(artist => artist.id.replace(/^art_/, '') === portraitId)
+        : matches.length === 1 ? matches[0] : undefined;
+      const id = portraitId || match?.id;
+      if (isFeatureArtwork(match?.artworkUrl) &&
+          portraitSizes(match.artworkUrl).some(url => isFeatureArtwork(url) && !failedHeroArtwork.has(url))) {
+        setHeroPortrait({ name: portraitName, urls: [match.artworkUrl] });
+        return;
+      }
+      if (!id) return;
+      const details = await saavnGetArtistDetails(id);
+      if (controller.signal.aborted || !details || normalizeArtistName(details.title) !== portraitName) return;
+      const urls = [match?.artworkUrl, details.artistImageUrl].filter(isFeatureArtwork);
+      if (urls.length) setHeroPortrait({ name: portraitName, urls });
+    })();
+    return () => controller.abort();
+  }, [portraitName, portraitArtist, portraitId, portrait, failedHeroArtwork]);
+  const heroLead = currentHero?.tracks[0];
+  const film = heroLead?.title.match(/\(from\s+["“]([^"”]+)["”]\)/i)?.[1];
+  const albumName = normalizeAlbumName(film || heroLead?.album || '');
+  const catalogCover = albumName && !/^(single|unknown|unknown album|various artists)$/.test(albumName)
+    ? [...(launchData?.albums ?? []), ...(personalizedFeed?.forYouCollections ?? [])]
+      .find(album => album.type === 'album' && normalizeAlbumName(album.title) === albumName &&
+        isFeatureArtwork(album.artworkUrl) && !failedHeroArtwork.has(album.artworkUrl))?.artworkUrl
     : undefined;
+  const isArtistFeature = currentHero?.kind === 'artist';
+  const creditedTracks = isArtistFeature ? currentHero.tracks.filter(track =>
+    track.artists?.some(credit => normalizeArtistName(credit.name) === portraitName ||
+      (portraitId && credit.id?.replace(/^art_/, '') === portraitId)) ||
+    track.artist.split(',').some(name => normalizeArtistName(name) === portraitName)
+  ) : [];
+  const billboardPortrait = isArtistFeature && !!portrait;
+  const artworkCandidates = isArtistFeature
+    ? [portrait, ...(creditedTracks[0] === heroLead ? [catalogCover] : []), ...creditedTracks.map(track => track.artworkUrl)]
+    : [currentHero?.collection?.artworkUrl, catalogCover, heroLead?.artworkUrl];
+  const billboardArtwork = artworkCandidates.find(url => isFeatureArtwork(url) && !failedHeroArtwork.has(url));
 
   const vinylPresents = React.useMemo(() => {
     return OG_INDIAN_VINYL_CRATES.map((og, idx) => {
@@ -782,7 +822,7 @@ export default function HomeExplore({
       currentHero.collection,
       currentHero.tracks,
       currentHero.title,
-      currentHero.collection?.artworkUrl || currentHero.tracks[0]?.artworkUrl || billboardArtwork,
+      billboardArtwork,
       'hero',
       undefined,
       true
@@ -845,33 +885,25 @@ export default function HomeExplore({
           onTouchCancel={() => { setSwipingHeroItems(null); setTouchStartX(null); setTouchStartY(null); }}
           className="relative rounded-3xl overflow-hidden bg-black/60 border border-white/20 shadow-[0_16px_50px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3),inset_0_-1px_1px_rgba(255,255,255,0.08)] select-none"
         >
-          {/* Card-wide Ambient Artwork Canvas (Single GPU-cached blur layer) */}
-          <div className="absolute inset-0 overflow-hidden pointer-events-none transform-gpu">
-            <CachedImage
-              src={LISTEN_NOW_ART}
-              alt=""
-              className="w-full h-full object-cover scale-125 blur-xl opacity-30 saturate-125 transform-gpu"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-black/65 to-black/90" />
-          </div>
-
           {/* Specular Top Rim Light */}
           <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/50 to-transparent pointer-events-none z-20" />
 
-          <div className="relative flex flex-col short-land:flex-row lg:flex-row items-stretch h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px] overflow-hidden">
+          <div className={cn('relative flex flex-col short-land:flex-row lg:flex-row items-stretch overflow-hidden',
+            billboardArtwork ? 'h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px]' : 'min-h-40 pt-6')}>
             {/* Billboard Image Banner */}
-            <div className="lg:w-7/12 short-land:w-1/2 relative h-[270px] sm:h-[340px] short-land:h-full lg:h-full shrink-0 overflow-hidden order-1 short-land:order-2 lg:order-2">
+            {billboardArtwork && <div className="lg:w-7/12 short-land:w-1/2 relative h-[270px] sm:h-[340px] short-land:h-full lg:h-full shrink-0 overflow-hidden order-1 short-land:order-2 lg:order-2">
+              {!billboardPortrait && (
+                <img src={billboardArtwork} alt="" aria-hidden="true"
+                  className="absolute inset-0 h-full w-full scale-110 object-cover blur-2xl brightness-[0.38]" />
+              )}
               <img
                 src={billboardArtwork}
-                alt={confirmedPortrait ? portraitArtist : ''}
-                style={confirmedPortrait ? undefined : { filter: billboardTreatment }}
-                onError={() => { if (confirmedPortrait) setFailedPortrait(confirmedPortrait); }}
-                className={cn('h-full w-full object-cover', confirmedPortrait ? 'object-[center_34%]' : 'object-center')}
+                alt={billboardPortrait ? portraitArtist : ''}
+                onError={() => setFailedHeroArtwork(previous => new Set(previous).add(billboardArtwork))}
+                className={cn('relative h-full w-full', billboardPortrait ? 'object-cover object-[center_34%]' : 'object-contain p-4')}
               />
-              {/* Smooth Liquid Glass Edge Gradients */}
-              <div className="absolute inset-0 bg-gradient-to-t lg:bg-gradient-to-r from-transparent via-transparent to-black/20 pointer-events-none" />
-              <div className="absolute bottom-0 left-0 right-0 h-20 bg-gradient-to-t from-black/80 via-black/40 to-transparent pointer-events-none short-land:hidden lg:hidden" />
-            </div>
+              {billboardPortrait && <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/65 to-transparent pointer-events-none short-land:hidden lg:hidden" />}
+            </div>}
 
             {/* Billboard Editorial Details */}
             <div className="lg:w-5/12 short-land:w-1/2 flex-1 min-h-0 overflow-hidden p-4 sm:p-6 md:p-7 short-land:p-3.5 flex flex-col justify-center order-2 short-land:order-1 lg:order-1 relative z-10 bg-black/55 short-land:border-r short-land:border-white/10 lg:border-r lg:border-white/10">

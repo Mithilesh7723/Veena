@@ -14,6 +14,7 @@ import type {
   LosslessSpec,
 } from '@/types/music';
 import {
+  LIVE_RADIO_STATIONS,
   resolveNativeInnerTubeStream,
   resolveFullTrackStream,
   resolveFallbackStreamForTrack,
@@ -857,8 +858,9 @@ export class AudioEngine {
       this._crossfadeTimer = null;
     }
     this._crossfadeActive = false;
-    if (this._crossfadeOutEl && this._crossfadeOutEl === this.corsAudio && this.webAudioConnected) {
-      try { this._crossfadeOutEl.volume = 1.0; } catch (_) {}
+    if (this._crossfadeOutEl) {
+      const usesWebAudio = this._crossfadeOutEl === this.corsAudio && this.webAudioConnected;
+      try { this._crossfadeOutEl.volume = usesWebAudio ? 1 : this.getEffectiveVolume(); } catch (_) {}
     }
     this._crossfadeOutEl = null;
     if (this._crossfadeInEl) {
@@ -2033,14 +2035,15 @@ export class AudioEngine {
           }
           const request = this._loadRequestId;
           preloaded.play().then(() => {
-            if (this._loadRequestId !== request || this.queue[nextIdx!] !== nextTrack ||
+            if (this._loadRequestId !== request || this.peekNextTrackIndex() !== nextIdx || this.queue[nextIdx!] !== nextTrack ||
                 this._preloadedTrackId !== nextTrack.id) {
               if (preloaded !== this.audioEl) preloaded.pause();
+              if (this._loadRequestId === request && this._isPlaying) this.next();
               return;
             }
             this.promotePreloadedDeck(preloaded, nextTrack, nextIdx!, !!deck);
           }).catch(() => {
-            if (this._loadRequestId === request && this.queue[nextIdx!] === nextTrack) this.next();
+            if (this._loadRequestId === request && this._isPlaying) this.next();
           });
           return;
         }
@@ -2851,8 +2854,14 @@ export class AudioEngine {
     ) {
       return;
     }
+    const requeueFromHistory = fromIndex < this.queueIndex && toIndex >= this.queueIndex;
+    if (this._crossfadeActive && Math.max(fromIndex, toIndex) >= this.queueIndex) {
+      this.cancelActiveCrossfade();
+    }
     const [moved] = this.queue.splice(fromIndex, 1);
-    this.queue.splice(toIndex, 0, moved);
+    this.queue.splice(toIndex, 0, requeueFromHistory ? { ...moved, queueOrigin: 'context' } : moved);
+    this._shuffleHistory = [];
+    this._nextShuffleIndex = null;
     if (fromIndex === this.queueIndex) {
       this.queueIndex = toIndex;
     } else if (fromIndex < this.queueIndex && toIndex >= this.queueIndex) {
@@ -3118,17 +3127,21 @@ export class AudioEngine {
       if (!t || !t.id || t.id === 'am_1' || (t.streamUrl && t.streamUrl.includes('itunes.apple.com'))) {
         return { track: null, queue: [], queueIndex: 0 };
       }
-      if (t.streamUrl && t.streamUrl.includes('googlevideo.com')) {
-        t.streamUrl = undefined;
-      }
+      const restoreTrack = (track: Track): Track => {
+        const station = LIVE_RADIO_STATIONS.find(item => item.id === track.id);
+        return {
+          ...track,
+          artworkUrl: station?.artworkUrl || track.artworkUrl,
+          streamUrl: track.streamUrl?.includes('googlevideo.com') ? undefined : track.streamUrl,
+        };
+      };
+      const restoredTrack = restoreTrack(t);
       const q: Track[] = Array.isArray(s.lastQueue)
         ? s.lastQueue
             .filter((x: Track) => x && x.id && x.id !== 'am_1')
-            .map((x: Track) =>
-              x.streamUrl && x.streamUrl.includes('googlevideo.com') ? { ...x, streamUrl: undefined } : x
-            )
-        : [t];
-      const finalQ = q.length > 0 ? q : [t];
+            .map(restoreTrack)
+        : [restoredTrack];
+      const finalQ = q.length > 0 ? q : [restoredTrack];
       const matchIdx = finalQ.findIndex((x) => x.id === t.id);
       const safeIdx =
         matchIdx >= 0
@@ -3137,7 +3150,7 @@ export class AudioEngine {
             ? Math.max(0, Math.min(s.queueIndex, Math.max(0, finalQ.length - 1)))
             : 0;
       return {
-        track: t,
+        track: restoredTrack,
         queue: finalQ,
         queueIndex: safeIdx,
       };

@@ -67,6 +67,8 @@ export default function QueueDrawer({
   const lastClientYRef = React.useRef<number>(0);
   const scrollStartTopRef = React.useRef<number>(0);
   const initialMaxScrollRef = React.useRef<number>(0);
+  const dragRowsRef = React.useRef<{ center: number; bottom: number }[]>([]);
+  const dragQueueRef = React.useRef<{ tracks: Track[]; currentIndex: number } | null>(null);
   const autoScrollRafRef = React.useRef<number | null>(null);
   const activeDragIndexRef = React.useRef<number | null>(null);
   const hoverTargetIndexRef = React.useRef<number | null>(null);
@@ -281,13 +283,21 @@ export default function QueueDrawer({
     toastTimeoutRef.current = setTimeout(() => setToastMessage(null), 2400);
   };
 
-  // Start drag reorder ONLY from Grip handle
   const startGripDrag = React.useCallback((idx: number, clientY: number) => {
+    const container = scrollContainerRef.current;
+    if (!container || isDraggingRef.current) return;
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-queue-index]')];
+    if (rows.length !== queue.length) return;
+    dragRowsRef.current = rows.map(row => {
+      const rect = row.getBoundingClientRect();
+      return { center: rect.top + rect.height / 2, bottom: rect.bottom };
+    });
+    dragQueueRef.current = { tracks: queue, currentIndex: queueIndex };
+    itemHeightRef.current = rows[idx].offsetHeight + 6;
     touchStartYRef.current = clientY;
     lastClientYRef.current = clientY;
-    const container = scrollContainerRef.current;
-    scrollStartTopRef.current = container?.scrollTop || 0;
-    initialMaxScrollRef.current = container ? Math.max(0, container.scrollHeight - container.clientHeight) : 0;
+    scrollStartTopRef.current = container.scrollTop;
+    initialMaxScrollRef.current = Math.max(0, container.scrollHeight - container.clientHeight);
     isDraggingRef.current = true;
     activeDragIndexRef.current = idx;
     hoverTargetIndexRef.current = idx;
@@ -295,17 +305,8 @@ export default function QueueDrawer({
     setHoverTargetIndex(idx);
     setDragOffsetY(0);
 
-    const rows = scrollContainerRef.current?.querySelectorAll<HTMLElement>('[data-queue-index]');
-    if (rows && rows.length >= 2) {
-      const r0 = rows[0].getBoundingClientRect();
-      const r1 = rows[1].getBoundingClientRect();
-      const measuredStep = r1.top - r0.top;
-      itemHeightRef.current = measuredStep > 32 ? measuredStep : (r0.height + 6);
-    } else if (rows && rows.length === 1) {
-      itemHeightRef.current = rows[0].getBoundingClientRect().height + 6;
-    }
     hapticMedium();
-  }, []);
+  }, [queue, queueIndex]);
 
   const updateGripDrag = React.useCallback((clientY: number) => {
     if (!isDraggingRef.current) return;
@@ -315,27 +316,31 @@ export default function QueueDrawer({
 
     const currentScrollTop = scrollContainerRef.current?.scrollTop || 0;
     const scrollDelta = currentScrollTop - scrollStartTopRef.current;
-    const step = Math.max(48, itemHeightRef.current || 64);
+    const rows = dragRowsRef.current;
+    const currentIndex = dragQueueRef.current?.currentIndex ?? queueIndex;
+    const minBound = from > currentIndex ? currentIndex + 1 : 0;
+    const source = rows[from].center;
+    const position = Math.max(rows[minBound].center - 12,
+      Math.min(rows[rows.length - 1].bottom, source + clientY - touchStartYRef.current + scrollDelta));
+    setDragOffsetY(position - source);
 
-    const minBound = from > queueIndex ? queueIndex + 1 : 0;
-    const maxBound = from < queueIndex ? Math.max(0, queueIndex - 1) : Math.max(0, queue.length - 1);
-    const minDeltaPx = (minBound - from) * step - 12;
-    const maxDeltaPx = (maxBound - from) * step + 12;
-    const rawDelta = (clientY - touchStartYRef.current) + scrollDelta;
-    const clampedDelta = Math.max(minDeltaPx, Math.min(maxDeltaPx, rawDelta));
-    setDragOffsetY(clampedDelta);
-
-    const shift = Math.round(clampedDelta / step);
-    const matchedIdx = Math.max(minBound, Math.min(maxBound, from + shift));
+    let matchedIdx = from;
+    while (matchedIdx > minBound && position <= rows[matchedIdx - 1].center) matchedIdx--;
+    while (matchedIdx < rows.length - 1) {
+      const nextIndex = matchedIdx + 1;
+      const target = nextIndex === currentIndex ? rows[nextIndex].bottom : rows[nextIndex].center;
+      if (position < target) break;
+      matchedIdx = nextIndex;
+    }
 
     if (matchedIdx !== hoverTargetIndexRef.current) {
       hoverTargetIndexRef.current = matchedIdx;
       setHoverTargetIndex(matchedIdx);
       hapticLight();
     }
-  }, [queue.length, queueIndex]);
+  }, [queueIndex]);
 
-  const finishGripDrag = React.useCallback(() => {
+  const finishGripDrag = (commit: boolean) => {
     if (autoScrollRafRef.current !== null) {
       cancelAnimationFrame(autoScrollRafRef.current);
       autoScrollRafRef.current = null;
@@ -343,17 +348,20 @@ export default function QueueDrawer({
     if (!isDraggingRef.current) return;
     const from = activeDragIndexRef.current;
     const to = hoverTargetIndexRef.current;
-    if (from !== null && to !== null && from !== to) {
+    const snapshot = dragQueueRef.current;
+    if (commit && snapshot?.currentIndex === queueIndex && from !== null && to !== null && from !== to &&
+        snapshot.tracks[from] === queue[from] && snapshot.tracks[to] === queue[to]) {
       onMoveTrack(from, to);
       hapticLight();
     }
     isDraggingRef.current = false;
     activeDragIndexRef.current = null;
     hoverTargetIndexRef.current = null;
+    dragQueueRef.current = null;
     setActiveDragIndex(null);
     setHoverTargetIndex(null);
     setDragOffsetY(0);
-  }, [onMoveTrack]);
+  };
 
   React.useEffect(() => {
     if (activeDragIndex === null) return;
@@ -368,7 +376,7 @@ export default function QueueDrawer({
         const from = activeDragIndexRef.current;
         const hover = hoverTargetIndexRef.current;
         const minBound = from !== null && from > queueIndex ? queueIndex + 1 : 0;
-        const maxBound = from !== null && from < queueIndex ? Math.max(0, queueIndex - 1) : Math.max(0, queue.length - 1);
+        const maxBound = dragRowsRef.current.length - 1;
 
         let speed = 0;
         if (y < rect.top + edgeZone && (hover === null || hover > minBound)) {
@@ -392,39 +400,18 @@ export default function QueueDrawer({
     };
     autoScrollRafRef.current = requestAnimationFrame(autoScrollTick);
 
-    const onTouchMove = (e: TouchEvent) => {
-      if (e.cancelable) e.preventDefault();
-      if (e.touches[0]) updateGripDrag(e.touches[0].clientY);
-    };
-    const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerType === 'mouse') updateGripDrag(e.clientY);
-    };
-    const onEnd = () => finishGripDrag();
-
-    window.addEventListener('touchmove', onTouchMove, { passive: false });
-    window.addEventListener('touchend', onEnd);
-    window.addEventListener('touchcancel', onEnd);
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
-    window.addEventListener('blur', onEnd);
     return () => {
       if (autoScrollRafRef.current !== null) {
         cancelAnimationFrame(autoScrollRafRef.current);
         autoScrollRafRef.current = null;
       }
-      window.removeEventListener('touchmove', onTouchMove);
-      window.removeEventListener('touchend', onEnd);
-      window.removeEventListener('touchcancel', onEnd);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
-      window.removeEventListener('blur', onEnd);
     };
-  }, [activeDragIndex, updateGripDrag, finishGripDrag]);
+  }, [activeDragIndex, queueIndex, updateGripDrag]);
 
   const historyCount = Math.max(0, Math.min(queueIndex, queue.length));
   const upNextCount = Math.max(0, queue.length - queueIndex - 1);
+  const crossesNowPlaying = activeDragIndex !== null && hoverTargetIndex !== null &&
+    activeDragIndex < queueIndex && hoverTargetIndex >= queueIndex;
 
   return (
     <div
@@ -499,16 +486,6 @@ export default function QueueDrawer({
             </p>
           </div>
 
-          {queue.length > 0 && onToggleAutoplayRadio && (
-            <button type="button" onPointerDown={(event) => event.stopPropagation()}
-              aria-pressed={autoplayRadio}
-              onClick={() => { hapticSelection(); onToggleAutoplayRadio(); }}
-              title="Automatically queue similar tracks when reaching the end"
-              className={cn('flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs font-semibold',
-                autoplayRadio ? 'bg-[#FA2D48]/15 border-[#FA2D48]/40 text-[#FA2D48]' : 'bg-white/5 border-white/10 text-white/50')}>
-              <Radio size={12} /><span>Autoplay</span>
-            </button>
-          )}
           <div
             className="flex items-center gap-2 shrink-0"
             onPointerDown={(e) => e.stopPropagation()}
@@ -567,14 +544,14 @@ export default function QueueDrawer({
               const isHistory = idx < queueIndex;
               const isFirstHistory = idx === 0 && historyCount > 0;
               const isAutoplay = track.queueOrigin === 'autoplay';
-              const startsSection = idx > queueIndex && (idx === queueIndex + 1 ||
-                isAutoplay !== (queue[idx - 1]?.queueOrigin === 'autoplay'));
+              const startsSection = idx === queueIndex + 1 ? isAutoplay :
+                idx > queueIndex + 1 && isAutoplay !== (queue[idx - 1]?.queueOrigin === 'autoplay');
               const isBeingDragged = idx === activeDragIndex;
 
               let translateY = 0;
               if (isBeingDragged) {
                 translateY = dragOffsetY;
-              } else if (activeDragIndex !== null && hoverTargetIndex !== null) {
+              } else if (!crossesNowPlaying && activeDragIndex !== null && hoverTargetIndex !== null) {
                 if (activeDragIndex < hoverTargetIndex && idx > activeDragIndex && idx <= hoverTargetIndex) {
                   translateY = -itemHeightRef.current;
                 } else if (activeDragIndex > hoverTargetIndex && idx >= hoverTargetIndex && idx < activeDragIndex) {
@@ -607,7 +584,7 @@ export default function QueueDrawer({
 
                   {startsSection && (
                     <div className="px-1.5 pt-2.5 pb-1 text-[10px] font-mono font-bold uppercase tracking-widest text-white/45">
-                      {isAutoplay ? 'Autoplay picks' : 'Up Next'}
+                      {isAutoplay ? 'Recommended for you' : 'Up Next'}
                     </div>
                   )}
 
@@ -625,7 +602,9 @@ export default function QueueDrawer({
                       transition: isBeingDragged ? 'none' : 'transform 0.18s cubic-bezier(0.32, 0.72, 0, 1)',
                     }}
                     className={cn(
-                      'veena-list-row flex items-center justify-between p-2.5 rounded-2xl border select-none cursor-pointer transition-colors',
+                      'veena-list-row relative flex items-center justify-between p-2.5 rounded-2xl border select-none cursor-pointer transition-colors',
+                      crossesNowPlaying && idx === hoverTargetIndex &&
+                        'after:pointer-events-none after:absolute after:inset-x-2 after:-bottom-1 after:h-0.5 after:rounded-full after:bg-[#FA2D48]',
                       isBeingDragged
                         ? 'bg-white/[0.12] border-white/35 shadow-[0_18px_40px_rgba(0,0,0,0.85)]'
                         : isCurrent
@@ -710,16 +689,21 @@ export default function QueueDrawer({
                       {!isCurrent && (
                         <>
                           <div
-                            onTouchStart={(e) => {
-                              e.stopPropagation();
-                              if (e.touches[0]) startGripDrag(idx, e.touches[0].clientY);
-                            }}
                             onPointerDown={(e) => {
-                              if (e.pointerType === 'mouse') {
-                                e.stopPropagation();
-                                startGripDrag(idx, e.clientY);
-                              }
+                              if (!e.isPrimary || e.button !== 0) return;
+                              e.stopPropagation();
+                              e.preventDefault();
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              startGripDrag(idx, e.clientY);
                             }}
+                            onPointerMove={(e) => { if (e.isPrimary) updateGripDrag(e.clientY); }}
+                            onPointerUp={(e) => {
+                              if (!e.isPrimary) return;
+                              updateGripDrag(e.clientY);
+                              finishGripDrag(true);
+                            }}
+                            onPointerCancel={() => finishGripDrag(false)}
+                            onLostPointerCapture={() => finishGripDrag(false)}
                             onContextMenu={(e) => e.preventDefault()}
                             style={{ touchAction: 'none', WebkitUserSelect: 'none' }}
                             className="p-2 -m-0.5 rounded-lg text-white/40 hover:text-white cursor-grab active:cursor-grabbing select-none"
@@ -765,13 +749,36 @@ export default function QueueDrawer({
                       )}
                     </div>
                   </div>
+                  {isCurrent && (
+                    <div className="flex items-center justify-between gap-2 px-1.5 pt-2.5 pb-1">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-white/45">
+                        Up Next · {upNextCount}
+                      </span>
+                      {onToggleAutoplayRadio && (
+                        <button
+                          type="button"
+                          aria-pressed={autoplayRadio}
+                          title="Automatically queue songs similar to what’s playing"
+                          onClick={() => { hapticSelection(); onToggleAutoplayRadio(); }}
+                          className={cn(
+                            'flex shrink-0 items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all active:scale-95',
+                            autoplayRadio
+                              ? 'bg-[#FA2D48]/15 border-[#FA2D48]/40 text-[#FA2D48]'
+                              : 'bg-white/[0.06] border-white/10 text-white/50 hover:text-white/80'
+                          )}
+                        >
+                          <Radio size={11} /><span>Auto-Queue</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </React.Fragment>
               );
             })
           )}
           {queue.length > 0 && autoplayRadio && !queue.slice(queueIndex + 1).some(track => track.queueOrigin === 'autoplay') && (
             <p role="status" className="px-2 py-3 text-xs text-white/50">
-              {autoplayLoading ? 'Finding fresh Autoplay picks…' : 'No fresh Autoplay picks available.'}
+              {autoplayLoading ? 'Finding similar songs…' : 'No new recommendations right now.'}
             </p>
           )}
         </div>
