@@ -7,7 +7,6 @@ import {
   CURATED_ALBUMS,
   saavnGetLaunchData,
   buildTrack,
-  fetchRadioStations,
   LIVE_RADIO_STATIONS,
   type SaavnCollectionItem,
   type SaavnLaunchData,
@@ -61,7 +60,7 @@ export default function BrowseView({
   });
   const [loadingFeed, setLoadingFeed] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
-  const [radioStations, setRadioStations] = useState<RadioStation[]>(LIVE_RADIO_STATIONS);
+  const radioStations = LIVE_RADIO_STATIONS;
   const [loadingSongId, setLoadingSongId] = useState<string | null>(null);
   const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
 
@@ -78,9 +77,6 @@ export default function BrowseView({
     setFeedError(null);
     try {
       const taste = await loadListeningTaste();
-      void fetchRadioStations().then(stations => {
-        if (request === feedRequest.current && stations.length) setRadioStations(stations);
-      }).catch(() => {});
       const launch = await saavnGetLaunchData('high', [...taste.allowed].join(','));
       if (request !== feedRequest.current) return;
       if (launch) {
@@ -155,6 +151,7 @@ export default function BrowseView({
       duration: 0,
       artworkUrl: station.artworkUrl,
       streamUrl: station.streamUrl,
+      backupStreamUrls: station.backupStreamUrls,
       source: 'lossless',
       quality: 'high',
       formatBadge: station.bitrate ? `${station.bitrate}kbps LIVE` : 'LIVE',
@@ -549,7 +546,7 @@ export default function BrowseView({
                 Live Stations
               </h2>
             </div>
-            <span className="text-xs text-white/40 whitespace-nowrap shrink-0">24/7 Broadcasts</span>
+            <span className="text-xs text-white/40 whitespace-nowrap shrink-0">Live FM</span>
           </div>
 
           <div className={shelfClass}>
@@ -560,11 +557,17 @@ export default function BrowseView({
                 className="group cursor-pointer space-y-2 w-[144px] sm:w-[164px] short-land:w-[132px] flex-shrink-0 snap-start"
               >
                 <div className="relative aspect-square rounded-2xl overflow-hidden bg-black/40 border border-white/15 shadow-lg">
-                  <CachedImage
-                    src={station.artworkUrl}
-                    alt={station.name}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                  />
+                  {station.artworkUrl ? (
+                    <CachedImage
+                      src={station.artworkUrl}
+                      alt={station.name}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-[#1B1116] text-[#FA2D48]" aria-hidden="true">
+                      <Radio size={32} />
+                    </div>
+                  )}
                   <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-[#FA2D48] text-[9px] font-bold uppercase tracking-wider text-white flex items-center gap-1 shadow">
                     <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
                     LIVE

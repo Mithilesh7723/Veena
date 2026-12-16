@@ -102,6 +102,7 @@ export interface Track {
   duration: number; // seconds
   artworkUrl: string;
   streamUrl?: string;
+  backupStreamUrls?: string[];
   offlineBlob?: string; // IndexedDB key
   isLossless?: boolean;
   losslessSpec?: LosslessSpec;
@@ -114,6 +115,11 @@ export interface Track {
   fileSize?: number;
   dateAdded?: number;
   queueOrigin?: 'context' | 'play_next' | 'added' | 'autoplay';
+}
+
+export function isLiveRadioTrack(track?: Pick<Track, 'formatBadge' | 'duration' | 'source' | 'ytVideoId'> | null) {
+  return !!track && (/\blive\b/i.test(track.formatBadge || '') ||
+    (track.duration === 0 && track.source !== 'local' && !track.ytVideoId));
 }
 
 export interface LyricWord {

@@ -11,7 +11,6 @@ import { registerBackHandler } from '@/services/backHandler';
 import { hapticMedium, hapticSelection } from '@/services/haptics';
 import {
   CURATED_TRACKS,
-  CURATED_ALBUMS,
   APPLE_CATEGORIES,
   saavnGetLaunchData,
   saavnGetAlbumDetails,
@@ -294,11 +293,16 @@ export default function HomeExplore({
       return null;
     }
   });
+  const [feedLoading, setFeedLoading] = useState(true);
   const [personalizedFeed, setPersonalizedFeed] = useState<PersonalizedHomeFeed | null>(() => {
     try {
       const langs = getSelectedMusicLanguages().join(',');
-      const cached = localStorage.getItem(`veena_personalized_v4_${langs}`);
-      return cached ? JSON.parse(cached) : null;
+      for (const version of [4, 3]) {
+        const cached = localStorage.getItem(`veena_personalized_v${version}_${langs}`);
+        const feed: PersonalizedHomeFeed | null = cached ? JSON.parse(cached) : null;
+        if (feed?.hasPersonalization) return feed;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -316,16 +320,22 @@ export default function HomeExplore({
       const taste = await loadListeningTaste();
       const launch = await saavnGetLaunchData('high', [...taste.allowed].join(','));
       if (!active || request !== latestRequest) return;
-      if (launch) {
-        setLaunchData(rankLaunchFeed(launch, taste));
-        try {
-          const langs = getSelectedMusicLanguages().join(',');
-          localStorage.setItem(`veena_launch_${langs}`, JSON.stringify(launch));
-        } catch {}
-      }
+      const langs = getSelectedMusicLanguages().join(',');
+      let availableLaunch = launch;
+      try {
+        if (launch) localStorage.setItem(`veena_launch_${langs}`, JSON.stringify(launch));
+        else {
+          const cached = localStorage.getItem(`veena_launch_${langs}`);
+          if (cached) availableLaunch = JSON.parse(cached);
+        }
+      } catch {}
+      if (availableLaunch) setLaunchData(rankLaunchFeed(availableLaunch, taste));
 
-      const personal = await buildPersonalizedHomeFeed(launch);
-      if (active && request === latestRequest) setPersonalizedFeed(personal);
+      const personal = await buildPersonalizedHomeFeed(availableLaunch);
+      if (active && request === latestRequest) {
+        if (personal.hasPersonalization) setPersonalizedFeed(personal);
+        setFeedLoading(false);
+      }
     };
     loadFeed();
     const onRefresh = (event: Event) => {
@@ -340,13 +350,19 @@ export default function HomeExplore({
     };
     const rotationTimer = window.setInterval(refreshAtRotation, 60_000);
     document.addEventListener('visibilitychange', refreshAtRotation);
-    window.addEventListener('veena_languages_changed', onRefresh);
+    const onLanguageChange = () => {
+      setLaunchData(null);
+      setPersonalizedFeed(null);
+      setFeedLoading(true);
+      void loadFeed();
+    };
+    window.addEventListener('veena_languages_changed', onLanguageChange);
     window.addEventListener('veena_taste_updated', onRefresh);
     return () => {
       active = false;
       window.clearInterval(rotationTimer);
       document.removeEventListener('visibilitychange', refreshAtRotation);
-      window.removeEventListener('veena_languages_changed', onRefresh);
+      window.removeEventListener('veena_languages_changed', onLanguageChange);
       window.removeEventListener('veena_taste_updated', onRefresh);
     };
   }, []);
@@ -389,39 +405,13 @@ export default function HomeExplore({
     }, 300);
   }, [menuTrack]);
 
-  const fallbackHeroReleases = [
-    {
-      eyebrow: 'FEATURED ALBUM · LOSSLESS MASTER',
-      title: 'After Hours',
-      artist: 'The Weeknd',
-      description: 'The defining modern synth-pop master. Experience the physical resonance of analog synthesizers in pristine 24-bit 192 kHz Lossless.',
-      artworkUrl: 'https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=1200&h=800&fit=crop&q=90',
-      tracks: CURATED_TRACKS.filter(t => t.artist.includes('The Weeknd')),
-    },
-    {
-      eyebrow: 'NEW RELEASE · VEENA STUDIO MASTER',
-      title: 'The Tortured Poets Department',
-      artist: 'Taylor Swift',
-      description: 'An intimate, cinematic anthology exploring poetry, heartbreak, and resilience in Dolby Atmos surround sound.',
-      artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200&h=800&fit=crop&q=90',
-      tracks: CURATED_TRACKS.filter(t => t.artist.includes('Taylor Swift')),
-    },
-    {
-      eyebrow: 'GLOBAL TOP 100 · CHART LEADER',
-      title: 'GNX',
-      artist: 'Kendrick Lamar',
-      description: 'West Coast energy elevated to perfection. Punchy analog drums and razor-sharp lyricism recorded in high-resolution audio.',
-      artworkUrl: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=1200&h=800&fit=crop&q=90',
-      tracks: CURATED_TRACKS.filter(t => t.artist.includes('Kendrick Lamar')),
-    },
-  ];
-
   const [isShortLand, setIsShortLand] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(orientation: landscape) and (max-height: 540px)').matches
       : false
   );
   const [loadingHero, setLoadingHero] = useState(false);
+  const [collectionError, setCollectionError] = useState('');
   const [loadingVinyl, setLoadingVinyl] = useState(false);
   const collectionTracksRef = React.useRef(new Map<string, { day: number; tracks: Track[] }>());
   const lastMixOpener = React.useRef(new Map<string, string>());
@@ -549,20 +539,22 @@ export default function HomeExplore({
       });
     }
 
-    while (dynamicItems.length < 3 && fallbackHeroReleases[dynamicItems.length]) {
-      const fb = fallbackHeroReleases[dynamicItems.length];
-      dynamicItems.push({
-        ...fb,
-        tracks: fb.tracks.map(t => ({
-          ...t,
-          source: (t.source === 'apple' ? 'lossless' : t.source) as Track['source'],
-          quality: 'lossless' as const,
-          isLossless: true,
-        } as Track)),
-      });
+    if (!dynamicItems.length) {
+      const recent = recentTracks.find(track => track.source !== 'local' && track.duration > 0 &&
+        !isWatermarkedEditorialArt(track.artworkUrl));
+      if (recent) {
+        dynamicItems.push({
+          eyebrow: 'RECENTLY PLAYED',
+          title: recent.title,
+          artist: recent.artist,
+          description: 'Play it again from your listening history.',
+          artworkUrl: recent.artworkUrl,
+          tracks: [recent],
+        });
+      }
     }
     return dynamicItems;
-  }, [launchData, personalizedFeed, essentials, essentialsTitle]);
+  }, [launchData, personalizedFeed, essentials, essentialsTitle, recentTracks]);
 
   // Keep alias compatible with dot indicators & JSX below
   const heroItems = dynamicHeroReleases;
@@ -623,6 +615,7 @@ export default function HomeExplore({
     kind: 'hero' | 'vinyl' = 'hero',
     ogQueries?: string[]
   ) => {
+    setCollectionError('');
     if (ogQueries && ogQueries.length > 0) {
       const cacheKey = `og:${ogQueries.join('|')}`;
       const day = localRotationDay();
@@ -668,19 +661,11 @@ export default function HomeExplore({
         kind === 'hero' ? setLoadingHero(false) : setLoadingVinyl(false);
       }
     }
-    const trendingFallback = !fallbackTracks?.length && launchData?.trendingSongs?.length
-      ? await Promise.all(launchData.trendingSongs.slice(0, 8).map(r => buildTrack(r, 'lossless')))
-      : [];
-    const safeTracks = (fallbackTracks?.length
-      ? fallbackTracks
-      : (trendingFallback.length > 0 ? trendingFallback : CURATED_TRACKS.slice(0, 6))
-    ).map(t => ({
-      ...t,
-      source: 'lossless' as const,
-      quality: 'lossless' as const,
-      isLossless: true,
-    } as Track));
-    playMix(safeTracks, title || currentHero.title, art || currentHero.artworkUrl, title === essentialsTitle);
+    if (!fallbackTracks?.length) {
+      setCollectionError('Couldn’t load the tracks for this collection. Tap Play to try again.');
+      return;
+    }
+    playMix(fallbackTracks, title || 'Veena Mix', art || '', title === essentialsTitle);
   };
 
   const toggleLike = (track: Track, e: React.MouseEvent) => {
@@ -697,6 +682,7 @@ export default function HomeExplore({
   };
 
   const handlePlayHero = () => {
+    if (!currentHero) return;
     void handlePlayCollectionImmediate(
       currentHero.collection,
       currentHero.tracks,
@@ -763,7 +749,7 @@ export default function HomeExplore({
       {/* ========================================================= */}
       {/* 1. TOP EDITORIAL HERO BILLBOARD (Apple Music Signature) */}
       {/* ========================================================= */}
-      <div className="relative" style={{ contain: 'layout style' }}>
+      {currentHero ? <div className="relative" style={{ contain: 'layout style' }}>
         <div
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
@@ -856,7 +842,12 @@ export default function HomeExplore({
             ))}
           </div>
         </div>
-      </div>
+      </div> : (
+        <div role="status" className="rounded-3xl border border-white/10 bg-white/5 px-5 py-8 text-sm text-white/60">
+          {feedLoading ? 'Loading your recommendations…' : 'Recommendations are unavailable right now.'}
+        </div>
+      )}
+      {collectionError && <p role="status" className="text-sm text-white/60">{collectionError}</p>}
 
       {/* ========================================================= */}
       {/* 2. 3D VINYL MASTER PRESSINGS CAROUSEL (User Integrated) */}
@@ -1044,42 +1035,7 @@ export default function HomeExplore({
                   </div>
                 </div>
               ))
-            : CURATED_ALBUMS.map((album) => (
-                <div
-                  key={album.id}
-                  onClick={() => {
-                    const tracks = CURATED_TRACKS.filter(t => t.album === album.title || t.artist === album.artist).map(t => ({
-                      ...t,
-                      source: 'lossless' as const,
-                      quality: 'lossless' as const,
-                      isLossless: true,
-                    } as Track));
-                    onPlayAlbum(tracks.length ? tracks : CURATED_TRACKS.slice(0, 3) as Track[], album.title, album.artworkUrl);
-                  }}
-                  className="group cursor-pointer space-y-2.5"
-                >
-                  <div className="relative aspect-square rounded-xl overflow-hidden bg-black/40 shadow-lg shadow-black/40 group-hover:shadow-2xl transition-all">
-                    <CachedImage
-                      src={album.artworkUrl}
-                      alt={album.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                      <div className="w-12 h-12 rounded-full bg-[#FA2D48] text-white flex items-center justify-center shadow-xl active:scale-90 transition-transform">
-                        <Play size={20} fill="currentColor" className="ml-0.5" />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="space-y-0.5">
-                    <p className="text-xs sm:text-sm font-semibold text-white truncate group-hover:text-[#FA2D48] transition-colors">
-                      {album.title}
-                    </p>
-                    <p className="text-[11px] sm:text-xs text-white/50 truncate">
-                      {album.artist}
-                    </p>
-                  </div>
-                </div>
-              ));
+            : <p className="!w-auto text-sm text-white/50">No recommendations to show yet.</p>;
           })()}
         </div>
       </div>

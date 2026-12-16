@@ -1,3 +1,4 @@
+import { isLiveRadioTrack } from '@/types/music';
 // =========================================================
 // VEENA — Bulletproof Audiophile Engine
 // Web Audio API + 10-Band EQ + MediaSession + Guaranteed Sound
@@ -152,7 +153,7 @@ export class AudioEngine {
   }
 
   private shouldUseWebAudio(url: string): boolean {
-    if (!this.isCorsFriendlyUrl(url)) return false;
+    if (isLiveRadioTrack(this._currentTrack) || !this.isCorsFriendlyUrl(url)) return false;
     // On native Android, route normal & hardware-EQ playback through directAudio so WebView
     // never runs unnecessary software resampling/compressor DSP; activate WebAudio only for Spatial or Party Sync.
     if (!Capacitor.isNativePlatform()) return true;
@@ -195,7 +196,8 @@ export class AudioEngine {
     this.clearStreamLoadWatchdog();
     if (!el || this._currentTrack?.source === 'local') return;
     const isProxy = !!el.src?.includes('/innertube-stream');
-    const effectiveTimeout = el.src?.includes('googlevideo.com')
+    const liveRadio = isLiveRadioTrack(this._currentTrack);
+    const effectiveTimeout = liveRadio ? Math.max(timeoutMs, 12_000) : el.src?.includes('googlevideo.com')
       ? Math.min(timeoutMs, 5500)
       : isProxy
         ? Math.max(timeoutMs, 15000)
@@ -208,7 +210,7 @@ export class AudioEngine {
         this.armStreamLoadWatchdog(reqId, el, 6000);
         return;
       }
-      if (el.readyState < 2 && !el.paused) {
+      if (el.readyState < 2 && (liveRadio || !el.paused)) {
         console.warn('[VEENA Engine] Stream load watchdog triggered recovery for:', this._currentTrack?.title);
         this.handleStreamError(true);
       } else if (el.readyState < 2 && el.paused) {
@@ -221,7 +223,7 @@ export class AudioEngine {
     if (this._boundAudioEls.has(el)) return;
     this._boundAudioEls.add(el);
     el.addEventListener('loadedmetadata', () => {
-      if (el !== this.audioEl || !this._currentTrack) return;
+      if (el !== this.audioEl || !this._currentTrack || isLiveRadioTrack(this._currentTrack)) return;
       const d = el.duration;
       if (d && Number.isFinite(d) && d > 0 && Math.abs((this._currentTrack.duration || 0) - d) >= 1) {
         this._currentTrack.duration = Math.round(d);
@@ -1247,7 +1249,8 @@ export class AudioEngine {
     this.updateMediaSession(track);
     this.onBuffering?.(true);
 
-    const isLiveStream = /live/i.test(track.formatBadge || '') || (track.duration === 0 && !track.ytVideoId && track.source !== 'local');
+    const isLiveStream = isLiveRadioTrack(track);
+    if (isLiveStream) this._failedUrls.clear();
 
     // Emit onTrackChange IMMEDIATELY only if streamUrl is already present so UI updates instantaneously
     // AND wait until network streamUrl resolves when missing so Party barriers never fire twice or without a URL.
@@ -1329,7 +1332,8 @@ export class AudioEngine {
       this._switchingTracks = false;
     }
 
-    const targetEl = this.shouldUseWebAudio(streamUrl) ? this.corsAudio : this.directAudio;
+    const targetEl = isLiveStream ? this.activateLiveRadioStream(streamUrl)
+      : this.shouldUseWebAudio(streamUrl) ? this.corsAudio : this.directAudio;
     this.audioEl = targetEl;
     if (this._partySyncMode) {
       this.updatePartyDelayNode(false);
@@ -1342,9 +1346,11 @@ export class AudioEngine {
       targetEl.volume = 1.0;
     }
 
-    targetEl.src = streamUrl;
-    this._expectedStreamSrc = targetEl.src;
-    targetEl.load();
+    if (!isLiveStream) {
+      targetEl.src = streamUrl;
+      this._expectedStreamSrc = targetEl.src;
+      targetEl.load();
+    }
 
     // Never auto-play if a Party sync barrier paused this load request to synchronize all peers!
     if (autoplay && this._loadRequestId === reqId && this._pendingBarrierReqId !== reqId) {
@@ -1410,6 +1416,19 @@ export class AudioEngine {
     }
   }
 
+  private activateLiveRadioStream(url: string): HTMLAudioElement {
+    const previous = this.directAudio;
+    const audio = new Audio(url);
+    audio.preload = 'auto';
+    audio.volume = this._muted ? 0 : this._volume;
+    audio.muted = this._muted;
+    this.audioEl = this.directAudio = audio;
+    this.bindAudioListeners(audio);
+    this._expectedStreamSrc = audio.src;
+    this.clearAudioElement(previous);
+    return audio;
+  }
+
   /** Swaps active element cleanly from corsAudio to directAudio when Web Audio stays suspended or unavailable. */
   private async fallbackCorsToDirect(reqId: number): Promise<void> {
     if (!this.corsAudio || !this.directAudio || this.audioEl !== this.corsAudio) return;
@@ -1459,7 +1478,7 @@ export class AudioEngine {
         const track = this._currentTrack || this.queue[0];
         if (this.audioEl.error && this.audioEl.src && this.audioEl.src !== window.location.href) {
           this._failedUrls.add(this.audioEl.src);
-          if (track.streamUrl === this.audioEl.src) {
+          if (track.streamUrl === this.audioEl.src && !isLiveRadioTrack(track)) {
             track.streamUrl = undefined;
           }
           this._fallbackAttempts = 0;
@@ -1504,6 +1523,7 @@ export class AudioEngine {
       this.markPendingPlayOrigin(origin);
       try {
         await activeEl.play();
+        if (this._loadRequestId !== reqId || this.audioEl !== activeEl || activeEl.src !== attemptSrc) return;
         this.emitPlayState(true, origin);
         if (shouldFadeIn && this._playPauseFadeId === playFadeId && this._loadRequestId === reqId && this.audioEl === activeEl) {
           void this.startFadeInWhenReady(activeEl, reqId, playFadeId, startFrac, fadeInMs, baseTime);
@@ -2046,6 +2066,23 @@ export class AudioEngine {
     this._lastHandledErrorAt = now;
     const savedPos = this.audioEl?.currentTime || 0;
 
+    if (isLiveRadioTrack(this._currentTrack)) {
+      if (curSrc) this._failedUrls.add(curSrc);
+      const backup = this._currentTrack.backupStreamUrls?.find(url =>
+        url.startsWith('https://') && !this._failedUrls.has(url));
+      if (backup && this.directAudio) {
+        this.activateLiveRadioStream(backup);
+        this.onBuffering?.(true);
+        void this.play('local', true);
+      } else {
+        this.clearAudioElement(this.audioEl);
+        this.onBuffering?.(false);
+        this.emitPlayState(false);
+        this.onError?.(`Couldn’t connect to ${this._currentTrack.title}. Tap the station to retry.`);
+      }
+      return;
+    }
+
     // 1. If cross-origin CORS element failed, retry directly without CORS (skip same-origin /api/ proxies and stalled googlevideo watchdogs)
     if (
       this.audioEl === this.corsAudio &&
@@ -2096,14 +2133,6 @@ export class AudioEngine {
         }
       }
       this._failedUrls.add(curSrc);
-    }
-
-    const isLiveStream = /live/i.test(this._currentTrack.formatBadge || '') || (this._currentTrack.duration === 0 && !this._currentTrack.ytVideoId && this._currentTrack.source !== 'local');
-    if (isLiveStream) {
-      this.onBuffering?.(false);
-      this.emitPlayState(false);
-      this.onError?.('Live broadcast stream unavailable right now');
-      return;
     }
 
     this._lastStreamErrorTime = now;
@@ -2234,6 +2263,7 @@ export class AudioEngine {
   get currentTrack() { return this._currentTrack; }
   get currentTime() { return this.audioEl?.currentTime ?? 0; }
   get duration() {
+    if (isLiveRadioTrack(this._currentTrack)) return 0;
     const d = this.audioEl?.duration;
     if (d && Number.isFinite(d) && d > 0) return d;
     return this._currentTrack?.duration || 0;
@@ -3030,6 +3060,7 @@ export class AudioEngine {
             ? t.streamUrl
             : undefined,
         ytVideoId: t.ytVideoId,
+        backupStreamUrls: t.backupStreamUrls,
         source: t.source,
         quality: t.quality,
         isLossless: t.isLossless,

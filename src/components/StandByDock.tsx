@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Play, Pause, SkipBack, SkipForward, Heart, Clock, Disc, X, Loader2,
-  Shuffle, Repeat, Repeat1, Moon, Sun,
+  Shuffle, Repeat, Repeat1, Moon, Sun, Volume2, VolumeX,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getQualityPillLabel, type PlayerState } from '@/types/music';
@@ -29,6 +29,7 @@ interface StandByDockProps {
   onNext: () => void;
   onPrev: () => void;
   onSeek: (ratio: number) => void;
+  onVolumeChange: (volume: number) => void;
   onToggleShuffle?: () => void;
   onCycleRepeat?: () => void;
   onOpenSleepTimer?: () => void;
@@ -55,6 +56,7 @@ export default function StandByDock({
   onNext,
   onPrev,
   onSeek,
+  onVolumeChange,
   onToggleShuffle,
   onCycleRepeat,
   onOpenSleepTimer,
@@ -62,6 +64,55 @@ export default function StandByDock({
   isLiked = false,
   onClose,
 }: StandByDockProps) {
+  const [showVolume, setShowVolume] = useState(false);
+  const volumeGesture = useRef<{ id: number; x: number; y: number; start: number; active: boolean } | null>(null);
+  const volumeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const dockVolume = useRef(playerState.volume);
+  dockVolume.current = playerState.volume;
+  useEffect(() => () => clearTimeout(volumeTimer.current), []);
+
+  const deferVolumeHide = () => {
+    clearTimeout(volumeTimer.current);
+    volumeTimer.current = setTimeout(() => setShowVolume(false), 950);
+  };
+
+  const updateDockVolume = (value: number) => {
+    const volume = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+    if (volume !== dockVolume.current) {
+      dockVolume.current = volume;
+      onVolumeChange(volume);
+    }
+  };
+
+  const onDockPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!event.isPrimary || event.button !== 0 || event.clientX - rect.left > rect.width * 0.42 ||
+        (event.target as Element).closest('button, input, [role=slider], [role=button]')) return;
+    volumeGesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, start: dockVolume.current, active: false };
+  };
+
+  const onDockPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const gesture = volumeGesture.current;
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const delta = gesture.y - event.clientY;
+    if (!gesture.active) {
+      if (Math.abs(delta) < 10 || Math.abs(delta) < Math.abs(gesture.x - event.clientX) * 1.25) return;
+      gesture.active = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      clearTimeout(volumeTimer.current);
+      setShowVolume(true);
+      hapticSelection();
+    }
+    updateDockVolume(gesture.start + delta / Math.max(180, event.currentTarget.clientHeight * 0.65));
+  };
+
+  const onDockPointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (volumeGesture.current?.id !== event.pointerId) return;
+    const active = volumeGesture.current.active;
+    volumeGesture.current = null;
+    if (active) deferVolumeHide();
+  };
+
   const [time, setTime] = useState(new Date());
   const [alwaysOn, setAlwaysOn] = useState(() => {
     try { return localStorage.getItem('veena_standby_always_on') === 'true'; } catch { return false; }
@@ -298,17 +349,43 @@ export default function StandByDock({
 
   return (
     <div
-      className="fixed inset-0 z-[150] bg-black text-white flex flex-col landscape:flex-row items-center justify-center landscape:justify-center px-4 sm:px-8 md:px-12 py-8 landscape:py-4 select-none overflow-hidden veena-fade-in"
+      className="fixed inset-0 z-[150] bg-black text-white flex flex-col landscape:flex-row items-center justify-center landscape:justify-center px-4 sm:px-8 md:px-12 py-8 landscape:py-4 select-none touch-none overflow-hidden veena-fade-in"
       style={{
         paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))',
         paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))',
         paddingLeft: 'max(2rem, env(safe-area-inset-left, 0px))',
         paddingRight: 'max(2rem, env(safe-area-inset-right, 0px))',
       }}
+      onPointerDown={onDockPointerDown}
+      onPointerMove={onDockPointerMove}
+      onPointerUp={onDockPointerEnd}
+      onPointerCancel={onDockPointerEnd}
+      onLostPointerCapture={onDockPointerEnd}
+      onWheel={(event) => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (event.clientX - rect.left > rect.width * 0.42 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+        setShowVolume(true);
+        updateDockVolume(dockVolume.current + (event.deltaY < 0 ? 0.035 : -0.035));
+        deferVolumeHide();
+      }}
       onClick={() => {
         if (showBrightnessBar) setShowBrightnessBar(false);
       }}
     >
+      {showVolume && (
+        <div
+          className="pointer-events-none absolute left-0 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-white/15 bg-black/80 px-2.5 py-3 shadow-xl"
+          style={{ marginLeft: 'max(0.75rem, env(safe-area-inset-left, 0px))' }}
+          role="meter" aria-label="Dock volume" aria-valuemin={0} aria-valuemax={100}
+          aria-valuenow={Math.round(playerState.volume * 100)}
+        >
+          <span className="text-[10px] tabular-nums text-white/80">{Math.round(playerState.volume * 100)}%</span>
+          <div className="relative h-24 w-2 overflow-hidden rounded-full bg-white/15">
+            <div className="absolute inset-x-0 bottom-0 rounded-full bg-white" style={{ height: `${playerState.volume * 100}%` }} />
+          </div>
+          {playerState.volume > 0 ? <Volume2 size={15} /> : <VolumeX size={15} />}
+        </div>
+      )}
       {/* Absolute top controls with notch/cutout safe-area padding */}
       <div
         className="absolute top-0 left-0 right-0 flex items-center justify-between pointer-events-auto z-20"

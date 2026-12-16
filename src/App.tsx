@@ -1,3 +1,4 @@
+import { isLiveRadioTrack } from '@/types/music';
 import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -463,7 +464,7 @@ export default function App() {
 
   useEffect(() => {
     const track = playerState.currentTrack;
-    if (!track || !playerState.isPlaying || !autoplayRadio) return;
+    if (!track || isLiveRadioTrack(track) || !playerState.isPlaying || !autoplayRadio) return;
     const timer = window.setInterval(() => {
       if (engine.currentTrack?.id !== track.id || !engine.isPlaying) return;
       if (engine.currentTime >= Math.min(60, (track.duration || 180) * 0.75)) {
@@ -475,6 +476,7 @@ export default function App() {
   }, [playerState.currentTrack?.id, playerState.isPlaying, autoplayRadio]);
 
   const refillRadio = useCallback((current: Track) => {
+    if (isLiveRadioTrack(current)) return Promise.resolve();
     const seed = radioSeed.current ??= current;
     const requestKey = JSON.stringify([seed.id, current.id, playerState.quality, engine.queueIndex,
       engine.queue.map(track => track.id), [...radioExcluded.current]]);
@@ -990,7 +992,7 @@ export default function App() {
       mediaNotificationService.showTrackNotification(track.title, track.artist, track.artworkUrl);
       setLyrics([]);
       setLyricOffsetSec(0);
-      const isLive = /live/i.test(track.formatBadge || '') || (track.duration <= 0 && track.source !== 'local' && !track.ytVideoId);
+      const isLive = isLiveRadioTrack(track);
       if (isLive) {
         setIsLoadingLyrics(false);
       } else {
@@ -1096,7 +1098,7 @@ export default function App() {
     lastClickedTrackId.current = track.id;
 
     if (engine.currentTrack?.id === track.id && engine.hasValidLoadedStream()) {
-      engine.seekToTime(0);
+      if (!isLiveRadioTrack(track)) engine.seekToTime(0);
       if (!engine.isPlaying) {
         void engine.play('local');
       }
@@ -1117,9 +1119,9 @@ export default function App() {
       return;
     }
 
-    const isLiveTrack = /live/i.test(track.formatBadge || '') || (track.duration === 0 && !track.ytVideoId && track.source !== 'local');
+    const isLiveTrack = isLiveRadioTrack(track);
     if (isLiveTrack) {
-      const curIsLive = /live/i.test(engine.currentTrack?.formatBadge || '') || ((engine.currentTrack?.duration || 0) === 0 && !engine.currentTrack?.ytVideoId && engine.currentTrack?.source !== 'local');
+      const curIsLive = isLiveRadioTrack(engine.currentTrack);
       if (engine.queue.length > 0 && !curIsLive) {
         setStashedMusicQueue({
           queue: [...engine.queue],
@@ -2556,6 +2558,7 @@ export default function App() {
             onNext={handleNextTrack}
             onPrev={handlePrevTrack}
             onSeek={handleSeek}
+            onVolumeChange={(volume) => { engine.setVolume(volume); updateState({ volume }); }}
             onToggleShuffle={() => { engine.toggleShuffle(); updateState({ shuffle: !playerState.shuffle }); }}
             onCycleRepeat={() => { engine.cycleRepeat(); updateState({ repeat: engine.repeat }); }}
             onOpenSleepTimer={() => setShowSleepTimer(true)}

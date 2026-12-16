@@ -1242,101 +1242,63 @@ export interface RadioStation {
   streamUrl: string;
   genre: string;
   isLive: boolean;
+  backupStreamUrls?: string[];
   bitrate?: number;
 }
 
-export const LIVE_RADIO_STATIONS: RadioStation[] = [
+const FM_STATIONS: RadioStation[] = [
   {
-    id: 'soma_groovesalad',
-    name: 'Veena Chillout Lounge · Groove Salad',
-    description: 'A nicely chilled plate of ambient beats, downtempo & electronic grooves.',
-    artworkUrl: 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?w=1200&h=1200&fit=crop&q=92',
-    streamUrl: 'https://ice2.somafm.com/groovesalad-128-mp3',
-    genre: 'Ambient / Chillout',
+    id: 'india_vividh_bharati',
+    name: 'Vividh Bharati',
+    description: 'Hindi film music and entertainment · Akashvani',
+    artworkUrl: '',
+    streamUrl: 'https://air.pc.cdn.bitgravity.com/air/live/pbaudio001/playlist.m3u8',
+    backupStreamUrls: ['https://radio.wavespb.com/live/146ed6ec6dea5a24/146ed6ec6dea5a24.m3u8'],
+    genre: 'Hindi',
     isLive: true,
-    bitrate: 128,
   },
   {
-    id: 'soma_defcon',
-    name: 'Veena Live · Midnight Broadcast',
-    description: 'Music for hacking, coding, and nocturnal electronic exploration.',
-    artworkUrl: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1200&h=1200&fit=crop&q=92',
-    streamUrl: 'https://ice2.somafm.com/defcon-128-mp3',
-    genre: 'Electronic / Synthwave',
+    id: 'india_radio_maharani',
+    name: 'Radio Maharani 89.6 FM',
+    description: 'Faridabad · Regional music and talk',
+    artworkUrl: '',
+    streamUrl: 'https://streamasiacdn.atc-labs.com/radiomaharani.aac',
+    genre: 'Haryanvi · Hindi · Punjabi',
     isLive: true,
-    bitrate: 128,
+    bitrate: 64,
   },
   {
-    id: 'soma_indiepop',
-    name: 'Veena Top Hits · Indie Pop',
-    description: 'New and classic favorite indie pop tracks with guitars and punchy hooks.',
-    artworkUrl: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=1200&h=1200&fit=crop&q=92',
-    streamUrl: 'https://ice2.somafm.com/indiepop-128-mp3',
-    genre: 'Indie Pop / Rock',
+    id: 'india_radio_rimjhim',
+    name: 'Radio Rimjhim 90.4 FM',
+    description: 'Community radio · Gopalganj, Bihar',
+    artworkUrl: '',
+    streamUrl: 'https://streamasiacdn.atc-labs.com/radiorimjhim.aac',
+    genre: 'Bhojpuri · Hindi',
     isLive: true,
-    bitrate: 128,
   },
   {
-    id: 'soma_secretagent',
-    name: 'Secret Agent 007 Lounge',
-    description: 'The soundtrack for your stylish, mysterious double life.',
-    artworkUrl: 'https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=1200&h=1200&fit=crop&q=92',
-    streamUrl: 'https://ice2.somafm.com/secretagent-128-mp3',
-    genre: 'Spy / Cinematic',
+    id: 'punjabi_radio_usa',
+    name: 'Punjabi Radio USA 92.3 FM',
+    description: 'Punjabi music, Gurbani and news',
+    artworkUrl: '',
+    streamUrl: 'https://s5.voscast.com:9281/stream',
+    genre: 'Punjabi',
     isLive: true,
-    bitrate: 128,
+    bitrate: 96,
   },
   {
-    id: 'soma_lush',
-    name: 'Veena Vocal · Lush',
-    description: 'Sensuous, mellow vocals with an ambient electronic influence.',
-    artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200&h=1200&fit=crop&q=92',
-    streamUrl: 'https://ice2.somafm.com/lush-128-mp3',
-    genre: 'Vocal / Chill',
+    id: 'english_classic_fm',
+    name: 'Classic FM',
+    description: 'Classical music and presenters · United Kingdom',
+    artworkUrl: '',
+    streamUrl: 'https://media-ssl.musicradio.com/ClassicFM',
+    genre: 'English',
     isLive: true,
-    bitrate: 128,
-  },
-  {
-    id: 'soma_dronezone',
-    name: 'Deep Space Drone Zone',
-    description: 'Atmospheric ambient space music and cosmic texture soundscapes.',
-    artworkUrl: 'https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=1200&h=1200&fit=crop&q=92',
-    streamUrl: 'https://ice2.somafm.com/dronezone-128-mp3',
-    genre: 'Ambient / Space',
-    isLive: true,
-    bitrate: 128,
   },
 ];
 
-export async function fetchRadioStations(): Promise<RadioStation[]> {
-  try {
-    const res = await fetch('https://de1.api.radio-browser.info/json/stations/topclick/8', {
-      signal: getTimeoutSignal(3500),
-    });
-    if (res.ok) {
-      const stations = await res.json();
-      if (Array.isArray(stations) && stations.length > 0) {
-        const mapped: RadioStation[] = stations
-          .filter(s => s.url_resolved && s.name)
-          .slice(0, 6)
-          .map((s, idx) => ({
-            id: `rb_${s.stationuuid || idx}`,
-            name: s.name.trim(),
-            description: `${s.tags || 'Live Broadcast'} · ${s.country || 'Global'}`,
-            artworkUrl: s.favicon || LIVE_RADIO_STATIONS[idx % LIVE_RADIO_STATIONS.length].artworkUrl,
-            streamUrl: s.url_resolved,
-            genre: s.tags?.split(',')[0] || 'Radio',
-            isLive: true,
-            bitrate: s.bitrate || 128,
-          }));
-        if (mapped.length > 0) {
-          return [...LIVE_RADIO_STATIONS.slice(0, 2), ...mapped];
-        }
-      }
-    }
-  } catch (_) {}
-  return LIVE_RADIO_STATIONS;
-}
+export const LIVE_RADIO_STATIONS = FM_STATIONS.filter(station => !station.streamUrl.endsWith('.m3u8') ||
+  Capacitor.isNativePlatform() || (typeof Audio !== 'undefined' && new Audio().canPlayType('application/vnd.apple.mpegurl')));
 
 // =========================================================
 // Unified Search Suggestions, Artist Essentials & InnerTube Fallback
