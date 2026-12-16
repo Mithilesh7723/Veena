@@ -9,6 +9,7 @@ interface CachedImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement
   alt?: string;
   className?: string;
   fallbackIconSize?: number;
+  preferVideoThumbnail?: boolean;
 }
 
 export default function CachedImage({
@@ -16,12 +17,20 @@ export default function CachedImage({
   alt = '',
   className,
   fallbackIconSize = 20,
+  preferVideoThumbnail = false,
   loading = 'lazy',
   decoding = 'async',
+  onLoad,
   ...props
 }: CachedImageProps) {
   const safeSrc = src && !isSaavnPlaceholderImage(src) ? src : '';
-  const initialSrc = safeSrc ? (getMemoryCachedImageUrl(safeSrc) || safeSrc) : VEENA_DEFAULT_ARTWORK;
+  const videoThumbnail = preferVideoThumbnail
+    ? safeSrc.match(/^https:\/\/i\d*\.ytimg\.com\/vi(?:_webp)?\/([\w-]{11})\//i)
+    : null;
+  const videoPath = videoThumbnail ? `https://i.ytimg.com/vi/${videoThumbnail[1]}` : '';
+  const highVideoSrc = videoPath ? `${videoPath}/maxresdefault.jpg` : '';
+  const wideVideoSrc = videoPath ? `${videoPath}/mqdefault.jpg` : '';
+  const initialSrc = highVideoSrc || (safeSrc ? (getMemoryCachedImageUrl(safeSrc) || safeSrc) : VEENA_DEFAULT_ARTWORK);
   const [resolvedSrc, setResolvedSrc] = useState<string>(initialSrc);
   const [defaultArtFailed, setDefaultArtFailed] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -41,10 +50,10 @@ export default function CachedImage({
     // Use already-cached blob URL synchronously if present (e.g. offline/downloaded artwork);
     // otherwise hand the URL straight to Chromium's native C++ HTTP/2 parallel image cache.
     const memUrl = getMemoryCachedImageUrl(safeSrc);
-    const nextUrl = memUrl || safeSrc;
+    const nextUrl = highVideoSrc || memUrl || safeSrc;
     setResolvedSrc(nextUrl);
     setIsLoaded(nextUrl === VEENA_DEFAULT_ARTWORK);
-  }, [safeSrc]);
+  }, [safeSrc, highVideoSrc]);
 
   if (defaultArtFailed) {
     return (
@@ -66,6 +75,14 @@ export default function CachedImage({
       loading={resolvedSrc === VEENA_DEFAULT_ARTWORK ? 'eager' : loading}
       decoding={decoding}
       onError={() => {
+        if (highVideoSrc && resolvedSrc === highVideoSrc) {
+          setResolvedSrc(wideVideoSrc);
+          return;
+        }
+        if (wideVideoSrc && resolvedSrc === wideVideoSrc && wideVideoSrc !== safeSrc) {
+          setResolvedSrc(getMemoryCachedImageUrl(safeSrc) || (safeSrc === highVideoSrc ? VEENA_DEFAULT_ARTWORK : safeSrc));
+          return;
+        }
         if (resolvedSrc === VEENA_DEFAULT_ARTWORK) {
           setDefaultArtFailed(true);
           return;
@@ -99,7 +116,10 @@ export default function CachedImage({
           setResolvedSrc(VEENA_DEFAULT_ARTWORK);
         }
       }}
-      onLoad={() => setIsLoaded(true)}
+      onLoad={(event) => {
+        setIsLoaded(true);
+        onLoad?.(event);
+      }}
       className={cn(
         'transition-opacity duration-200',
         isLoaded || resolvedSrc === VEENA_DEFAULT_ARTWORK ? 'opacity-100' : 'opacity-85 bg-white/[0.04]',

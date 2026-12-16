@@ -97,6 +97,9 @@ export default function FullscreenPlayer({
   downloadProgress,
 }: FullscreenPlayerProps) {
   const { currentTrack, isPlaying, isBuffering, progress: stateProgress, volume, isMuted, shuffle, repeat, quality, losslessHz } = state;
+  const [paddedThumbnailSource, setPaddedThumbnailSource] = useState<string>();
+  const coverSource = currentTrack?.artworkUrl || '';
+  const cropThumbnailPadding = paddedThumbnailSource === coverSource;
   const liveProgress = usePlaybackProgress();
   const progress = liveProgress || stateProgress;
   const [showLyrics, setShowLyrics] = useState(false);
@@ -572,7 +575,7 @@ export default function FullscreenPlayer({
                   )}
                   style={{ transformStyle: 'preserve-3d' }}
                 >
-                  {/* FRONT: Square Album Art */}
+                  {/* FRONT: Artwork fitted to its source */}
                   <div
                     className={cn(
                       'absolute inset-0 rounded-3xl overflow-hidden',
@@ -583,9 +586,22 @@ export default function FullscreenPlayer({
                     style={{ backfaceVisibility: 'hidden' }}
                   >
                     <CachedImage
+                      key={coverSource}
                       src={currentTrack.artworkUrl}
                       alt={currentTrack.title}
-                      className="w-full h-full object-cover"
+                      preferVideoThumbnail
+                      onLoad={({ currentTarget: image }) => {
+                        const ratio = image.naturalWidth / image.naturalHeight;
+                        // The standard 4:3 YouTube thumbnails frame a widescreen image with black bars.
+                        const paddedThumbnail = Math.abs(ratio - 4 / 3) < 0.02 &&
+                          /^https:\/\/i\d*\.ytimg\.com\/vi(?:_webp)?\/[^/]+\/(?:sd|hq)default\./i.test(image.currentSrc);
+                        setPaddedThumbnailSource(paddedThumbnail ? coverSource : undefined);
+                      }}
+                      className={cn('absolute w-full object-fill',
+                        cropThumbnailPadding
+                          ? 'inset-x-0 top-1/2 h-[133.333%] -translate-y-1/2'
+                          : 'inset-0 h-full',
+                      )}
                     />
                     {/* Subtle top-light gradient sheen */}
                     <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/[0.05] to-white/[0.15] pointer-events-none" />

@@ -892,15 +892,12 @@ export default function HomeExplore({
             billboardArtwork ? 'h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px]' : 'min-h-40 pt-6')}>
             {/* Billboard Image Banner */}
             {billboardArtwork && <div className="lg:w-7/12 short-land:w-1/2 relative h-[270px] sm:h-[340px] short-land:h-full lg:h-full shrink-0 overflow-hidden order-1 short-land:order-2 lg:order-2">
-              {!billboardPortrait && (
-                <img src={billboardArtwork} alt="" aria-hidden="true"
-                  className="absolute inset-0 h-full w-full scale-110 object-cover blur-2xl brightness-[0.38]" />
-              )}
               <img
                 src={billboardArtwork}
                 alt={billboardPortrait ? portraitArtist : ''}
                 onError={() => setFailedHeroArtwork(previous => new Set(previous).add(billboardArtwork))}
-                className={cn('relative h-full w-full', billboardPortrait ? 'object-cover object-[center_34%]' : 'object-contain p-4')}
+                className={cn('absolute inset-0 h-full w-full',
+                  billboardPortrait ? 'object-cover object-[center_34%]' : 'object-fill')}
               />
               {billboardPortrait && <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/65 to-transparent pointer-events-none short-land:hidden lg:hidden" />}
             </div>}
