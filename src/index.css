@@ -317,3 +317,42 @@ video::-webkit-media-controls-overlay-play-button {
   outline: 3px solid #f4d488 !important;
   outline-offset: 3px;
 }
+
+.veena-toggle-travel > .veena-toggle-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--veena-thumb-color, white);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .veena-toggle[aria-checked="true"] .veena-toggle-thumb {
+    animation: veena-toggle-squash-on 240ms ease-out;
+  }
+
+  .veena-toggle[aria-checked="false"] .veena-toggle-thumb {
+    animation: veena-toggle-squash-off 240ms ease-out;
+  }
+
+  .veena-toggle:active .veena-toggle-thumb {
+    animation: none;
+    transform: scale(1.16, 0.83);
+  }
+
+  @keyframes veena-toggle-squash-on {
+    0%, 100% { transform: scale(1); }
+    35% { transform: scale(1.24, 0.76); }
+    70% { transform: scale(0.94, 1.08); }
+  }
+
+  @keyframes veena-toggle-squash-off {
+    0%, 100% { transform: scale(1); }
+    35% { transform: scale(1.24, 0.76); }
+    70% { transform: scale(0.94, 1.08); }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .veena-toggle-travel { transition: none; }
+}

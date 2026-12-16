@@ -33,7 +33,7 @@ interface CollectionDetailModalProps {
   playNextTrackIds?: ReadonlySet<string>;
   quality: AudioQuality;
   currentTrackId?: string;
-  onPlayTracks: (tracks: Track[], title: string, artworkUrl?: string) => void;
+  onPlayTracks: (tracks: Track[], title: string, artworkUrl?: string, selectedTrack?: boolean) => void;
   onClose: () => void;
 }
 
@@ -294,7 +294,7 @@ export default function CollectionDetailModal({
     ? details?.artistImageUrl || activeCollection.artworkUrl
     : details?.artworkUrl || firstTrackArt || activeCollection.artworkUrl;
 
-  const handlePlayAll = async (shuffle = false, startIndex = 0) => {
+  const handlePlayAll = async (shuffle = false, startIndex?: number) => {
     if (tracks.length === 0) return;
     hapticMedium();
     let ordered: SearchResult[] = [...tracks];
@@ -303,11 +303,11 @@ export default function CollectionDetailModal({
         const j = Math.floor(Math.random() * (idx + 1));
         [ordered[idx], ordered[j]] = [ordered[j], ordered[idx]];
       }
-    } else if (startIndex > 0) {
+    } else if (startIndex !== undefined && startIndex > 0) {
       ordered = [...ordered.slice(startIndex), ...ordered.slice(0, startIndex)];
     }
     const built = await Promise.all(ordered.map((r) => artistSource?.id === r.id ? artistSource : buildTrack(r, quality)));
-    onPlayTracks(built, title, artwork);
+    onPlayTracks(built, title, artwork, startIndex !== undefined);
   };
 
   const handleSaveCollection = async () => {

@@ -1,6 +1,8 @@
+import { Capacitor } from '@capacitor/core';
 import React, { useState, useEffect, useRef } from 'react';
 import { Search, X, Loader2, Play, ListPlus, TrendingUp, Disc3, User2, ListMusic, Film } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { orderMix } from '@/services/mixOrder';
 import {
   searchAll,
   searchInnerTube,
@@ -25,6 +27,7 @@ import CollectionDetailModal from './CollectionDetailModal';
 interface SearchExploreProps {
   quality: AudioQuality;
   currentTrackId?: string;
+  navigationRequest?: number;
   initialQuery?: { term: string; nonce: number } | null;
   onSelectTrack: (result: SearchResult, results?: SearchResult[], mode?: 'smart_insert' | 'replace', query?: string) => void;
   onPlayAlbum?: (tracks: Track[], title: string, artworkUrl?: string) => void;
@@ -40,6 +43,7 @@ export default function SearchExplore({
   quality,
   currentTrackId,
   initialQuery,
+  navigationRequest,
   onSelectTrack,
   onPlayAlbum,
   onAddToQueue,
@@ -66,6 +70,8 @@ export default function SearchExplore({
   const [menuPos, setMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
 
+  const lastArtistMixOpener = useRef(new Map<string, string>());
+  const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suggestDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -82,6 +88,16 @@ export default function SearchExplore({
       setQuery(initialQuery.term);
     }
   }, [initialQuery?.term, initialQuery?.nonce]);
+
+  useEffect(() => {
+    if (!navigationRequest) return;
+    scrollRef.current?.scrollTo({ top: 0 });
+    if (!Capacitor.isNativePlatform() && window.matchMedia('(pointer: fine)').matches) {
+      inputRef.current?.focus({ preventScroll: true });
+    } else {
+      inputRef.current?.blur();
+    }
+  }, [navigationRequest]);
 
   const commitSearchText = (text: string) => {
     const clean = text.trim();
@@ -232,11 +248,11 @@ export default function SearchExplore({
     hapticMedium();
     setLoadingArtistMix(true);
     try {
-      const mix = await buildArtistMixTracks(artist.id, quality);
-      if (mix.length > 0) {
+      const tracks = await buildArtistMixTracks(artist.id, quality);
+      const mix = orderMix(tracks, lastArtistMixOpener.current.get(artist.id));
+      if (mix.length) {
+        lastArtistMixOpener.current.set(artist.id, mix[0].id);
         onSelectTrack(mix[0], mix, 'replace');
-      } else if (results.length > 0) {
-        onSelectTrack(results[0], results, 'replace');
       }
     } finally {
       setLoadingArtistMix(false);
@@ -261,6 +277,7 @@ export default function SearchExplore({
 
   return (
     <div
+      ref={scrollRef}
       className={cn(
         'h-full overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y px-3 sm:px-6 md:px-8 py-4 sm:py-6 short-land:py-2 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-6 sm:space-y-8 short-land:space-y-3 max-w-[1600px] mx-auto',
         className

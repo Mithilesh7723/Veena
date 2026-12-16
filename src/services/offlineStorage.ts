@@ -687,7 +687,9 @@ export async function appendHistory(session: ListeningSession): Promise<void> {
   await idbPut(STORES.HISTORY, { ...session, id });
   try {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('veena_taste_updated'));
+      window.dispatchEvent(new CustomEvent('veena_taste_updated', {
+        detail: { provisional: session.durationPlayed < 10 },
+      }));
     }
   } catch {}
 }

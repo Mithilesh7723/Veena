@@ -187,6 +187,7 @@ export interface PersonaVector {
 }
 
 export interface ListeningSession {
+  track?: Track;
   trackId: string;
   trackTitle: string;
   artist: string;

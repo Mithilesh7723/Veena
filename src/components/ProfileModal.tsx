@@ -741,17 +741,19 @@ export default function ProfileModal({
                   <button
                     onClick={handleToggleNotifications}
                     className={cn(
-                      'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
+                      'veena-toggle w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
                       notificationsEnabled ? 'bg-white' : 'bg-white/20'
                     )}
+                    role="switch"
+                    aria-checked={notificationsEnabled}
                     aria-label="Toggle media notifications"
                   >
                     <div
                       className={cn(
-                        'w-4 h-4 rounded-full transition-transform',
-                        notificationsEnabled ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                        'veena-toggle-travel w-4 h-4 rounded-full transition-transform',
+                        notificationsEnabled ? 'translate-x-5 [--veena-thumb-color:#000]' : 'translate-x-0 [--veena-thumb-color:rgba(255,255,255,0.6)]'
                       )}
-                    />
+                    ><span className="veena-toggle-thumb" /></div>
                   </button>
                 </div>
               </div>
@@ -771,17 +773,19 @@ export default function ProfileModal({
                 <button
                   onClick={handleToggleHaptics}
                   className={cn(
-                    'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
+                    'veena-toggle w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
                     hapticsEnabled ? 'bg-white' : 'bg-white/20'
                   )}
+                  role="switch"
+                  aria-checked={hapticsEnabled}
                   aria-label="Toggle haptics and vibration"
                 >
                   <div
                     className={cn(
-                      'w-4 h-4 rounded-full transition-transform',
-                      hapticsEnabled ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                      'veena-toggle-travel w-4 h-4 rounded-full transition-transform',
+                      hapticsEnabled ? 'translate-x-5 [--veena-thumb-color:#000]' : 'translate-x-0 [--veena-thumb-color:rgba(255,255,255,0.6)]'
                     )}
-                  />
+                  ><span className="veena-toggle-thumb" /></div>
                 </button>
               </div>
 
@@ -814,17 +818,19 @@ export default function ProfileModal({
                   <button
                     onClick={handleToggleAutoStandBy}
                     className={cn(
-                      'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
+                      'veena-toggle w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
                       autoStandByEnabled ? 'bg-white' : 'bg-white/20'
                     )}
+                    role="switch"
+                    aria-checked={autoStandByEnabled}
                     aria-label="Toggle StandBy Auto-Dock"
                   >
                     <div
                       className={cn(
-                        'w-4 h-4 rounded-full transition-transform',
-                        autoStandByEnabled ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                        'veena-toggle-travel w-4 h-4 rounded-full transition-transform',
+                        autoStandByEnabled ? 'translate-x-5 [--veena-thumb-color:#000]' : 'translate-x-0 [--veena-thumb-color:rgba(255,255,255,0.6)]'
                       )}
-                    />
+                    ><span className="veena-toggle-thumb" /></div>
                   </button>
                 </div>
               </div>

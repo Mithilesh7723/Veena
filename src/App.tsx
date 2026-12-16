@@ -38,7 +38,7 @@ const MemoHomeExplore = React.memo(HomeExplore);
 
 import { engine } from '@/services/audioEngine';
 import { publishPlaybackProgress } from '@/services/playbackProgress';
-import { buildTrack, fetchLyrics, sessionRadio, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
+import { buildTrack, fetchLyrics, sessionRadio, buildSearchDedupKey, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
 import { hapticSelection, hapticLight, hapticSuccess } from '@/services/haptics';
 import { mediaNotificationService } from '@/services/mediaNotification';
 import { partyClient, type PartyConnectionState } from '@/services/partySync';
@@ -160,7 +160,7 @@ export default function App() {
   const isPartyHostRef = useRef(isPartyHost);
   const guestPersonalPauseRef = useRef(false);
   const partyEventSeqRef = useRef(0);
-  const autoplayRecoSeqRef = useRef(0);
+  const [searchNavigation, setSearchNavigation] = useState(0);
   const handlePlayRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -226,7 +226,31 @@ export default function App() {
   const radioContext = useRef('');
   const engagedRadioTrack = useRef<Track | null>(null);
   const radioSeed = useRef<Track | null>(null);
-  const lastAutoRecoTrackRef = useRef<string | null>(null);
+  const [savedRadioExclusions] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('veena_radio_exclusions') ?? '[]');
+      if (Array.isArray(saved)) return new Set<string>(saved.filter(value => typeof value === 'string'));
+    } catch {}
+    return new Set<string>();
+  });
+  const radioExcluded = useRef(savedRadioExclusions);
+  const radioRequest = useRef<{ key: string; result: Promise<void> } | null>(null);
+  const radioEnabled = useRef(autoplayRadio);
+  radioEnabled.current = autoplayRadio;
+
+  const excludeFromRadio = useCallback((tracks: Track[]) => {
+    for (const track of tracks) {
+      radioExcluded.current.add(track.id);
+      radioExcluded.current.add(buildSearchDedupKey(track));
+    }
+    try { localStorage.setItem('veena_radio_exclusions', JSON.stringify([...radioExcluded.current])); } catch {}
+  }, []);
+
+  const resetRadioExclusions = useCallback(() => {
+    radioExcluded.current = new Set();
+    radioRequest.current = null;
+    try { localStorage.removeItem('veena_radio_exclusions'); } catch {}
+  }, []);
 
   useEffect(() => {
     const onAutoStandByChanged = (e: Event) => {
@@ -450,38 +474,46 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [playerState.currentTrack?.id, playerState.isPlaying, autoplayRadio]);
 
-  // Infinite Autoplay Radio: pre-populate Up Next when playing the final song in queue
-  useEffect(() => {
-    const cur = playerState.currentTrack;
-    if (!autoplayRadio || !cur || !playerState.isPlaying) return;
-    if (partyCode && !isPartyHost) return;
-    if (engine.queue.length === 0 || engine.queueIndex < engine.queue.length - 1) return;
-    if (lastAutoRecoTrackRef.current === cur.id) return;
+  const refillRadio = useCallback((current: Track) => {
+    const seed = radioSeed.current ??= current;
+    const requestKey = JSON.stringify([seed.id, current.id, playerState.quality, engine.queueIndex,
+      engine.queue.map(track => track.id), [...radioExcluded.current]]);
+    if (radioRequest.current?.key === requestKey) return radioRequest.current.result;
+    const excluded = radioExcluded.current;
+    const result = (async () => {
+      const recommendations = await sessionRadio(seed, engagedRadioTrack.current ?? seed, [...engine.queue],
+        playerState.quality, radioContext.current);
+      const tracks = await Promise.all(recommendations.map(hit => buildTrack(hit, playerState.quality)));
+      if (!radioEnabled.current || radioExcluded.current !== excluded || radioSeed.current !== seed ||
+          engine.currentTrack?.id !== current.id || (partyCodeRef.current && !isPartyHostRef.current)) return;
+      const ids = new Set(engine.queue.map(track => track.id));
+      const recordings = new Set(engine.queue.map(buildSearchDedupKey));
+      let slots = 8 - engine.queue.slice(engine.queueIndex + 1).filter(track => track.queueOrigin === 'autoplay').length;
+      for (const track of tracks) {
+        if (slots <= 0) break;
+        const recording = buildSearchDedupKey(track);
+        if (ids.has(track.id) || recordings.has(recording) || excluded.has(track.id) || excluded.has(recording)) continue;
+        ids.add(track.id);
+        recordings.add(recording);
+        engine.appendToQueue(track);
+        slots--;
+      }
+    })().catch(() => {
+      if (radioRequest.current?.key === requestKey) radioRequest.current = null;
+    });
+    radioRequest.current = { key: requestKey, result };
+    return result;
+  }, [playerState.quality]);
 
-    lastAutoRecoTrackRef.current = cur.id;
-    let cancelled = false;
-    (async () => {
-      try {
-        const recos = await sessionRadio(radioSeed.current ??= cur, engagedRadioTrack.current ?? radioSeed.current, engine.queue, playerState.quality, radioContext.current);
-        if (cancelled || recos.length === 0) return;
-        const existingIds = new Set(engine.queue.map((t) => t.id));
-        const fresh = recos.filter((r) => !existingIds.has(r.id)).slice(0, 8);
-        if (fresh.length === 0) return;
-        const built = await Promise.all(fresh.map((r) => buildTrack(r, playerState.quality)));
-        if (cancelled) return;
-        for (const t of built) {
-          if (!engine.queue.some((q) => q.id === t.id)) {
-            engine.appendToQueue(t);
-          }
-        }
-        updateState({ queue: [...engine.queue] });
-      } catch {}
-    })();
-    return () => {
-      cancelled = true;
-      lastAutoRecoTrackRef.current = null;
-    };
-  }, [autoplayRadio, playerState.currentTrack?.id, playerState.isPlaying, playerState.quality, engine.queue.length, engine.queueIndex, partyCode, isPartyHost, updateState]);
+  const upNext = playerState.queue.slice(playerState.queueIndex + 1);
+  const autoAhead = upNext.filter(track => track.queueOrigin === 'autoplay').length;
+  const manualAhead = upNext.length - autoAhead;
+  useEffect(() => {
+    const track = playerState.currentTrack;
+    if (!autoplayRadio || !track || !playerState.isPlaying || (partyCode && !isPartyHost)) return;
+    if (manualAhead >= 6 || autoAhead >= 6) return;
+    void refillRadio(track);
+  }, [autoplayRadio, playerState.currentTrack, playerState.isPlaying, autoAhead, manualAhead, partyCode, isPartyHost, refillRadio]);
 
   // Back button state reference for gesture handling
   const stateRef = useRef({
@@ -909,8 +941,32 @@ export default function App() {
       updateState({ currentTrack: track, queue: [...engine.queue], queueIndex: engine.queueIndex });
       mediaNotificationService.syncPlayState(engine.isPlaying, engine.currentTime, track.duration);
     };
+    let historyStartedAt = Date.now();
+    let historyRecorded = false;
+    let historyEngagementRecorded = false;
+    const recordListening = (track: Track, seconds: number, duration: number) => {
+      void appendHistory({
+        trackId: track.id,
+        trackTitle: track.title,
+        artist: track.artist,
+        track,
+        startedAt: historyStartedAt,
+        durationPlayed: seconds,
+        completionRatio: duration ? Math.min(seconds / duration, 1) : 0,
+        quality: engine.getActiveAudioTelemetry().quality,
+      }).catch(() => {});
+    };
     engine.onProgressUpdate = (progress, cur, dur) => {
       publishPlaybackProgress(progress);
+      const track = engine.currentTrack;
+      if (!historyRecorded && engine.isPlaying && track && cur >= 3) {
+        historyRecorded = true;
+        recordListening(track, cur, dur);
+      }
+      if (!historyEngagementRecorded && engine.isPlaying && track && cur >= Math.min(30, (dur || 180) * 0.6)) {
+        historyEngagementRecorded = true;
+        recordListening(track, cur, dur);
+      }
       mediaNotificationService.updatePlaybackPosition(cur, engine.isPlaying, dur);
     };
     engine.onBuffering = (isBuffering) => {
@@ -925,6 +981,9 @@ export default function App() {
       }
     };
     engine.onTrackChange = (track, origin = 'local') => {
+      historyStartedAt = Date.now();
+      historyRecorded = false;
+      historyEngagementRecorded = false;
       publishPlaybackProgress(0);
       updateState({ currentTrack: track, queue: [...engine.queue], queueIndex: engine.queueIndex });
       mediaNotificationService.notifyTrackChange(track, engine.isPlaying, engine.currentTime, track.duration, engine.queueIndex, engine.queue.length);
@@ -994,17 +1053,7 @@ export default function App() {
     engine.onTrackEnd = () => {
       const pausedForSleep = sleepTimerService.onTrackEnded();
       const t = engine.currentTrack;
-      if (t) {
-        appendHistory({
-          trackId: t.id,
-          trackTitle: t.title,
-          artist: t.artist,
-          startedAt: Date.now() - (engine.currentTime * 1000),
-          durationPlayed: engine.currentTime,
-          completionRatio: engine.duration ? engine.currentTime / engine.duration : 0,
-          quality: engine.getActiveAudioTelemetry().quality,
-        }).catch(() => {});
-      }
+      if (t) recordListening(t, engine.currentTime, engine.duration);
       if (pausedForSleep) return true;
       if (partyCodeRef.current && isPartyHostRef.current && partyClient.peers.length > 0) {
         const nextIdx = engine.queue.length > 0 ? (engine.queueIndex + 1) % engine.queue.length : 0;
@@ -1109,30 +1158,24 @@ export default function App() {
       }
       return;
     }
+    const outgoing = engine.currentTrack;
+    if (outgoing?.queueOrigin === 'autoplay' && engine.currentTime < 15) {
+      excludeFromRadio([outgoing]);
+    }
     if (engine.queueIndex < engine.queue.length - 1 || engine.repeat !== 'none' || engine.shuffle) {
       engine.next();
       return;
     }
-    // If user is at the end of a queue with Autoplay Radio enabled, queue similar songs right away
-    const cur = engine.currentTrack;
-    if (autoplayRadio && cur) {
-      const seq = ++autoplayRecoSeqRef.current;
-      sessionRadio(radioSeed.current ??= cur, engagedRadioTrack.current ?? radioSeed.current, engine.queue, playerState.quality, radioContext.current)
-        .then(async (recos) => {
-          if (seq !== autoplayRecoSeqRef.current || engine.currentTrack?.id !== cur.id || engine.queueIndex < engine.queue.length - 1) return;
-          const existing = new Set(engine.queue.map((t) => t.id));
-          const fresh = recos.filter((r) => !existing.has(r.id)).slice(0, 6);
-          if (fresh.length > 0) {
-            const built = await Promise.all(fresh.map((r) => buildTrack(r, playerState.quality)));
-            if (seq !== autoplayRecoSeqRef.current || engine.currentTrack?.id !== cur.id || engine.queueIndex < engine.queue.length - 1) return;
-            for (const t of built) engine.appendToQueue(t);
-            updateState({ queue: [...engine.queue] });
-            engine.next();
-          }
-        })
-        .catch(() => {});
+    const current = engine.currentTrack;
+    if (autoplayRadio && current) {
+      const index = engine.queueIndex;
+      void refillRadio(current).then(() => {
+        if (radioEnabled.current && engine.currentTrack === current && engine.queueIndex === index && index < engine.queue.length - 1) {
+          engine.next();
+        }
+      });
     }
-  }, [autoplayRadio, playerState.quality, showPartyToast, updateState]);
+  }, [autoplayRadio, excludeFromRadio, refillRadio, showPartyToast]);
 
   const handlePrevTrack = useCallback(() => {
     if (partyCodeRef.current) {
@@ -1321,11 +1364,12 @@ export default function App() {
     }
 
     setStashedMusicQueue(null);
+    resetRadioExclusions();
     radioContext.current = '';
     engagedRadioTrack.current = null;
     radioSeed.current = tracks[0];
     engine.setQueue(tracks, 0);
-  }, [showPartyToast]);
+  }, [resetRadioExclusions, showPartyToast]);
 
   const handleRestoreStashedQueue = useCallback(() => {
     if (!stashedMusicQueue || stashedMusicQueue.queue.length === 0) return;
@@ -1398,12 +1442,12 @@ export default function App() {
       radioSeed.current = chosen;
       engine.queue = engine.queue.filter((track, index) => index <= engine.queueIndex || track.queueOrigin !== 'autoplay');
       // Same track already loaded -> restart cleanly from 0:00 and ensure active playback
-      if (engine.currentTrack?.id === chosen.id && engine.hasValidLoadedStream()) {
+      if (mode === 'smart_insert' && engine.currentTrack?.id === chosen.id && engine.hasValidLoadedStream()) {
         engine.seekToTime(0);
         if (!engine.isPlaying) {
           void engine.play('local');
         }
-        updateState({ isBuffering: false });
+        updateState({ isBuffering: false, queue: [...engine.queue] });
         return;
       }
 
@@ -1417,6 +1461,7 @@ export default function App() {
       const tracks = await Promise.all(list.map((r) => buildTrack(r, playerState.quality)));
       const idx = Math.max(0, list.findIndex((r) => r.id === result.id));
       if (seq !== searchSelectSeq.current) return;
+      if (mode === 'replace') resetRadioExclusions();
       engine.setQueue(tracks, idx);
     } catch (err) {
       if (seq === searchSelectSeq.current) {
@@ -1424,7 +1469,7 @@ export default function App() {
         updateState({ isBuffering: false });
       }
     }
-  }, [playerState.quality, updateState, showPartyToast]);
+  }, [playerState.quality, resetRadioExclusions, updateState, showPartyToast]);
 
   // ---- Desktop / Web Browser Keyboard Integration --------------------------
   useEffect(() => {
@@ -1919,8 +1964,9 @@ export default function App() {
     opts?: { searchQuery?: string; browseFilter?: BrowseTabId }
   ) => {
     if (tab === 'home' || tab === 'browse' || tab === 'library' || tab === 'search') {
-      if (tab === 'search' && opts?.searchQuery) {
-        setSearchQueryState({ term: opts.searchQuery, nonce: Date.now() });
+      if (tab === 'search') {
+        setSearchNavigation(value => value + 1);
+        if (opts?.searchQuery) setSearchQueryState({ term: opts.searchQuery, nonce: Date.now() });
       }
       if (tab === 'browse' && opts?.browseFilter) {
         setBrowseFilterState({ filter: opts.browseFilter, nonce: Date.now() });
@@ -2049,7 +2095,7 @@ export default function App() {
                   key={item.id}
                   onClick={() => {
                     hapticSelection();
-                    setActiveTab(item.id as NavTab);
+                    handleNavigateTab(item.id);
                   }}
                   className={cn(
                     'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold transition-all text-left text-xs',
@@ -2232,6 +2278,7 @@ export default function App() {
                 quality={playerState.quality}
                 currentTrackId={playerState.currentTrack?.id}
                 initialQuery={searchQueryState}
+                navigationRequest={searchNavigation}
                 onSelectTrack={(result, list, mode, query) => handleSelectSearchResult(result, list, mode, undefined, query)}
                 onPlayAlbum={handlePlayAlbum}
                 onAddToQueue={handleAddResultToQueue}
@@ -2246,6 +2293,7 @@ export default function App() {
             <Suspense fallback={null}>
               <PlaylistView
                 onPlayTracks={handlePlayAlbum}
+                onPlayTrack={handlePlaySingleTrack}
                 currentTrackId={playerState.currentTrack?.id}
                 className="h-full"
               />
@@ -2278,7 +2326,7 @@ export default function App() {
                 key={tab.id}
                 onClick={() => {
                   hapticSelection();
-                  setActiveTab(tab.id as NavTab);
+                  handleNavigateTab(tab.id);
                 }}
                 className={cn(
                   'flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1 px-0.5 transition-all bg-transparent border-0 select-none',
@@ -2524,11 +2572,12 @@ export default function App() {
             isPlaying={playerState.isPlaying}
             autoplayRadio={autoplayRadio}
             onToggleAutoplayRadio={() => {
-              setAutoplayRadio((prev) => {
-                const next = !prev;
-                try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
-                return next;
-              });
+              const next = !radioEnabled.current;
+              radioEnabled.current = next;
+              radioRequest.current = null;
+              setAutoplayRadio(next);
+              if (!next) engine.clearUpcomingAutoplay();
+              try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
             }}
             onSelectTrack={selectQueuedTrack}
             onRemoveTrack={(i) => {
@@ -2536,6 +2585,8 @@ export default function App() {
                 showPartyToast('Host locked controls', 'warning');
                 return;
               }
+              const track = engine.queue[i];
+              if (track) excludeFromRadio([track]);
               engine.removeFromQueue(i);
               if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
                 partyClient.syncQueue(engine.queue, engine.queueIndex);
@@ -2557,6 +2608,7 @@ export default function App() {
                 showPartyToast('Host locked controls', 'warning');
                 return;
               }
+              excludeFromRadio(engine.queue.slice(engine.queueIndex + 1));
               engine.clearUpNext();
               if (partyCodeRef.current && (isPartyHostRef.current || partyClient.djDemocracy)) {
                 partyClient.syncQueue(engine.queue, engine.queueIndex);

@@ -325,7 +325,7 @@ export default function StandByDock({
           aria-checked={alwaysOn}
           aria-label="Always On Display"
           onClick={toggleAlwaysOn}
-          className="group flex items-center py-1.5 pr-3 text-left transition-transform active:scale-95"
+          className="veena-toggle group flex items-center py-1.5 pr-3 text-left transition-transform active:scale-95"
         >
           <span className="relative inline-flex w-6 h-3 items-center mr-2.5 flex-shrink-0">
             <span
@@ -336,12 +336,12 @@ export default function StandByDock({
             />
             <span
               className={cn(
-                'absolute top-1/2 -translate-y-1/2 h-[5px] w-2.5 transition-all duration-300',
+                'veena-toggle-travel absolute top-1/2 -translate-y-1/2 h-[5px] w-2.5 transition-all duration-300',
                 alwaysOn
-                  ? 'translate-x-3.5 bg-[#E6C76A] shadow-[0_0_8px_rgba(230,199,106,0.55)]'
-                  : 'translate-x-0 bg-white/35'
+                  ? 'translate-x-3.5 [--veena-thumb-color:#E6C76A]'
+                  : 'translate-x-0 [--veena-thumb-color:rgba(255,255,255,0.35)]'
               )}
-            />
+            ><span className="veena-toggle-thumb" /></span>
           </span>
           <span
             className={cn(
@@ -512,16 +512,16 @@ export default function StandByDock({
                     }
                   }}
                   className={cn(
-                    'relative inline-flex items-center w-9 h-5 rounded-full transition-colors duration-200',
+                    'veena-toggle relative inline-flex items-center w-9 h-5 rounded-full transition-colors duration-200',
                     brightness === null ? 'bg-[#E6C76A]' : 'bg-white/[0.16]'
                   )}
                 >
                   <span
                     className={cn(
-                      'inline-block w-3.5 h-3.5 rounded-full bg-white shadow-sm transition-transform duration-200',
+                      'veena-toggle-travel inline-block w-3.5 h-3.5 rounded-full transition-transform duration-200',
                       brightness === null ? 'translate-x-[19px]' : 'translate-x-[3px]'
                     )}
-                  />
+                  ><span className="veena-toggle-thumb" /></span>
                 </button>
               </div>
             </div>

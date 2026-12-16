@@ -2848,6 +2848,15 @@ export class AudioEngine {
   }
 
   /** Clear all upcoming tracks below the active song while keeping History & Now Playing intact. */
+  clearUpcomingAutoplay() {
+    const kept = this.queue.filter((track, index) => index <= this.queueIndex || track.queueOrigin !== 'autoplay');
+    if (kept.length === this.queue.length) return;
+    this.queue = kept;
+    this._shuffleHistory = [];
+    this._nextShuffleIndex = null;
+    this.notifyQueueChange();
+  }
+
   clearUpNext() {
     if (this.queue.length <= this.queueIndex + 1) return;
     this.queue = this.queue.slice(0, this.queueIndex + 1);

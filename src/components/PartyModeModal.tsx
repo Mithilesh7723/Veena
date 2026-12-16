@@ -1481,8 +1481,9 @@ export default function PartyModeModal({
               type="button"
               role="switch"
               aria-checked={isDjDemocracy}
+              aria-label="DJ Democracy"
               onClick={handleToggleDemocracy}
-              className="w-full text-left bg-black/40 backdrop-blur-2xl rounded-2xl p-4 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex items-center justify-between cursor-pointer active:scale-[0.98] transition-all"
+              className="veena-toggle w-full text-left bg-black/40 backdrop-blur-2xl rounded-2xl p-4 border border-white/15 shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_1.5px_rgba(255,255,255,0.2)] flex items-center justify-between cursor-pointer active:scale-[0.98] transition-all"
             >
               <div className="space-y-0.5 pr-2 min-w-0">
                 <div className="flex items-center gap-2">
@@ -1500,7 +1501,7 @@ export default function PartyModeModal({
                     : 'Only host controls playback (Party Broadcaster)'}
                 </p>
               </div>
-              <div className="p-1 text-white flex-shrink-0">
+              <div className="veena-toggle-thumb p-1 text-white flex-shrink-0" aria-hidden="true">
                 {isDjDemocracy ? (
                   <ToggleRight size={32} className="text-[#FA2D48]" />
                 ) : (

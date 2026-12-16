@@ -21,12 +21,13 @@ import ImportPlaylistModal from './ImportPlaylistModal';
 import { localMusicService } from '@/services/localMusicService';
 
 interface PlaylistViewProps {
+  onPlayTrack: (track: Track) => void;
   onPlayTracks: (tracks: Track[], title: string) => void;
   currentTrackId?: string;
   className?: string;
 }
 
-export default function PlaylistView({ onPlayTracks, currentTrackId, className }: PlaylistViewProps) {
+export default function PlaylistView({ onPlayTrack, onPlayTracks, currentTrackId, className }: PlaylistViewProps) {
   const [activeTab, setActiveTab] = useState<'playlists' | 'downloads'>('playlists');
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [likedPlaylist, setLikedPlaylist] = useState<Playlist | null>(null);
@@ -875,7 +876,7 @@ export default function PlaylistView({ onPlayTracks, currentTrackId, className }
           offlineTracks.map((tr) => (
             <div
               key={tr.id}
-              onClick={() => onPlayTracks([tr], tr.title)}
+              onClick={() => onPlayTrack(tr)}
               className="veena-list-row bg-[#121216]/90 border border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.4)] rounded-2xl p-3 flex items-center gap-3 cursor-pointer hover:border-white/30 transition-colors group"
             >
               <div className="w-10 h-10 rounded-xl bg-white/5 overflow-hidden flex-shrink-0">

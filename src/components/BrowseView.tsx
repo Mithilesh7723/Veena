@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Play, Radio, Loader2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Track, AudioQuality } from '@/types/music';
@@ -14,6 +14,8 @@ import {
   type RadioStation,
   type SearchResult,
 } from '@/services/musicApi';
+import { loadListeningTaste, rankLaunchFeed } from '@/services/recommendationEngine';
+import { recommendationWindow } from '@/services/musicRelevance';
 import { getSelectedMusicLanguages } from '@/services/saavnApi';
 import { CachedImage } from './ui/CachedImage';
 import MarqueeText from './ui/MarqueeText';
@@ -51,7 +53,7 @@ export default function BrowseView({
   const [launchData, setLaunchData] = useState<SaavnLaunchData | null>(() => {
     try {
       const langs = getSelectedMusicLanguages().join(',');
-      const cached = localStorage.getItem(`veena_launch_${langs}`);
+      const cached = localStorage.getItem(`veena_browse_${langs}`) ?? localStorage.getItem(`veena_launch_${langs}`);
       return cached ? JSON.parse(cached) : null;
     } catch {
       return null;
@@ -69,48 +71,57 @@ export default function BrowseView({
     }
   }, [initialFilter?.filter, initialFilter?.nonce]);
 
+  const feedRequest = useRef(0);
   const loadBrowseFeeds = useCallback(async () => {
+    const request = ++feedRequest.current;
     setLoadingFeed(true);
     setFeedError(null);
-    let anyFailed = false;
     try {
-      const launch = await saavnGetLaunchData('high');
+      const taste = await loadListeningTaste();
+      void fetchRadioStations().then(stations => {
+        if (request === feedRequest.current && stations.length) setRadioStations(stations);
+      }).catch(() => {});
+      const launch = await saavnGetLaunchData('high', [...taste.allowed].join(','));
+      if (request !== feedRequest.current) return;
       if (launch) {
-        setLaunchData(launch);
+        const ranked = rankLaunchFeed(launch, taste);
+        setLaunchData(ranked);
         try {
-          const langs = getSelectedMusicLanguages().join(',');
-          localStorage.setItem(`veena_launch_${langs}`, JSON.stringify(launch));
+          localStorage.setItem(`veena_browse_${getSelectedMusicLanguages().join(',')}`, JSON.stringify(ranked));
         } catch {}
       } else {
-        anyFailed = true;
-      }
-    } catch {
-      anyFailed = true;
-    }
-    try {
-      const stations = await fetchRadioStations();
-      if (stations?.length) {
-        setRadioStations(stations);
-      }
-    } catch {
-      anyFailed = true;
-    } finally {
-      setLoadingFeed(false);
-      if (anyFailed && !launchData) {
         setFeedError('Unable to refresh live charts right now.');
       }
+    } catch {
+      if (request === feedRequest.current) setFeedError('Unable to refresh live charts right now.');
+    } finally {
+      if (request === feedRequest.current) setLoadingFeed(false);
     }
-  }, [launchData]);
+  }, []);
 
   useEffect(() => {
     void loadBrowseFeeds();
-    const onLang = () => { void loadBrowseFeeds(); };
-    window.addEventListener('veena_languages_changed', onLang);
-    return () => {
-      window.removeEventListener('veena_languages_changed', onLang);
+    let rotation = recommendationWindow();
+    const onRefresh = (event: Event) => {
+      if (!(event as CustomEvent<{ provisional?: boolean }>).detail?.provisional) void loadBrowseFeeds();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const onRotation = () => {
+      if (document.hidden || rotation === recommendationWindow()) return;
+      rotation = recommendationWindow();
+      void loadBrowseFeeds();
+    };
+    const timer = window.setInterval(onRotation, 60_000);
+    document.addEventListener('visibilitychange', onRotation);
+    window.addEventListener('veena_languages_changed', onRefresh);
+    window.addEventListener('veena_taste_updated', onRefresh);
+    return () => {
+      ++feedRequest.current;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onRotation);
+      window.removeEventListener('veena_languages_changed', onRefresh);
+      window.removeEventListener('veena_taste_updated', onRefresh);
+    };
+  }, [loadBrowseFeeds]);
 
   const FALLBACK_CHARTS = [
     { id: 'chart_global', title: 'Top 100: Global', subtitle: 'The most-played tracks right now worldwide', artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=600&h=600&fit=crop&q=90', color: 'from-[#FA2D48] to-[#9B51E0]' },

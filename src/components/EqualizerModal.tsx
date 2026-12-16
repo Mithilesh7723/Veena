@@ -571,8 +571,9 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
               onClick={handleToggleEnable}
               role="switch"
               aria-checked={enabled}
+              aria-label="Graphic equalizer"
               className={cn(
-                'flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-semibold transition-all',
+                'veena-toggle flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-semibold transition-all',
                 'bg-black/40 border border-white/15 backdrop-blur-md shadow-[inset_0_1px_2px_rgba(0,0,0,0.5)] active:scale-95'
               )}
             >
@@ -587,10 +588,10 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
               >
                 <div
                   className={cn(
-                    'w-3.5 h-3.5 rounded-full bg-white shadow-md transition-transform duration-200',
+                    'veena-toggle-travel w-3.5 h-3.5 rounded-full transition-transform duration-200',
                     enabled ? 'translate-x-3.5' : 'translate-x-0'
                   )}
-                />
+                ><span className="veena-toggle-thumb" /></div>
               </div>
             </button>
 

@@ -1,5 +1,6 @@
+import { buildListeningTaste, rankDiscovery, feedLanguageAllowed, normalizeMusicLabel, radioCompatibility } from '@/services/musicRelevance';
 import {
-  CURATED_TRACKS,
+  buildSearchDedupKey,
   buildTrack,
   saavnSearchAlbums,
   saavnSearchArtists,
@@ -7,8 +8,8 @@ import {
   type SaavnCollectionItem,
   type SaavnLaunchData,
 } from '@/services/musicApi';
-import { getSelectedMusicLanguages, saavnSearchSongs } from '@/services/saavnApi';
-import { getHistory, getAllLikedTracks } from '@/services/offlineStorage';
+import { getSaavnLanguageCookieHeader, getSelectedMusicLanguages, saavnSearchSongs } from '@/services/saavnApi';
+import { getHistory, getAllLikedTracks, getAllOfflineTracks } from '@/services/offlineStorage';
 import { computePersona } from '@/services/tasteEngine';
 import type { Track } from '@/types/music';
 
@@ -36,6 +37,21 @@ const isWatermarkedEditorialArt = (url?: string) => !url || /\/editorial\/|saavn
 
 const FEED_CACHE = new Map<string, { feed: PersonalizedHomeFeed; ts: number }>();
 const FEED_TTL_MS = 4 * 60 * 1000;
+
+export async function loadListeningTaste() {
+  const [history, liked] = await Promise.all([getHistory(150), getAllLikedTracks()]).catch(() => [[], []] as const);
+  return buildListeningTaste([...history], [...liked], getSaavnLanguageCookieHeader().split(','));
+}
+
+export function rankLaunchFeed(launch: SaavnLaunchData, taste: Awaited<ReturnType<typeof loadListeningTaste>>) {
+  return {
+    ...launch,
+    albums: rankDiscovery(launch.albums, taste),
+    playlists: rankDiscovery(launch.playlists, taste),
+    trending: rankDiscovery(launch.trending, taste),
+    trendingSongs: rankDiscovery(launch.trendingSongs, taste),
+  };
+}
 
 const DAY_MS = 86_400_000;
 
@@ -65,7 +81,9 @@ export async function buildPersonalizedHomeFeed(
   launchData?: SaavnLaunchData | null
 ): Promise<PersonalizedHomeFeed> {
   try {
-    const [history, liked] = await Promise.all([getHistory(150), getAllLikedTracks()]);
+    const [history, liked] = await Promise.all([getHistory(250), getAllLikedTracks()]);
+
+    const taste = buildListeningTaste(history, liked, getSaavnLanguageCookieHeader().split(','));
 
     // Build weighted artist & seed song scores from user history + Liked Songs
     const artistWeights = new Map<string, number>();
@@ -77,6 +95,7 @@ export async function buildPersonalizedHomeFeed(
     const isNonCatalogId = (id: string) => !id || id.startsWith('am_') || id.startsWith('yt_') || id.startsWith('local_') || id.startsWith('web_local_');
 
     for (const tr of liked) {
+      if (!feedLanguageAllowed(tr, taste)) continue;
       const primary = (tr.artist || '').split(',')[0].trim();
       if (!isIgnoredArtist(primary)) {
         artistWeights.set(primary, (artistWeights.get(primary) || 0) + 2.8);
@@ -89,9 +108,10 @@ export async function buildPersonalizedHomeFeed(
 
     for (let i = 0; i < history.length; i++) {
       const h = history[i];
-      const recencyBoost = Math.max(0.4, 1.5 - i * 0.02);
-      const completionBoost = Math.max(0.2, Math.min(1.2, h.completionRatio || 0.6));
-      const weight = recencyBoost * completionBoost;
+      const recencyBoost = Math.exp(-Math.max(0, Date.now() - h.startedAt) / (28 * DAY_MS));
+      if (h.track && !feedLanguageAllowed(h.track, taste)) continue;
+      const completionBoost = h.durationPlayed >= 10 ? h.completionRatio : -0.18;
+      const weight = recencyBoost * completionBoost * (h.track?.queueOrigin === 'autoplay' ? 0.35 : 1);
       const primary = (h.artist || '').split(',')[0].trim();
       if (!isIgnoredArtist(primary)) {
         artistWeights.set(primary, (artistWeights.get(primary) || 0) + weight);
@@ -102,11 +122,13 @@ export async function buildPersonalizedHomeFeed(
     }
 
     const topArtists = [...artistWeights.entries()]
+      .filter(([, score]) => score > 0)
       .sort((a, b) => b[1] - a[1])
       .map(([name]) => name)
       .slice(0, 3);
 
     const topSeedIds = [...seedScores.entries()]
+      .filter(([, score]) => score > 0)
       .sort((a, b) => b[1] - a[1])
       .map(([id]) => id)
       .slice(0, 3);
@@ -126,7 +148,8 @@ export async function buildPersonalizedHomeFeed(
     const persona = computePersona(history);
     const langs = getSelectedMusicLanguages().join(',');
     const day = localRotationDay();
-    const cacheKey = `${day}:${langs}:${topArtists.join('|')}:${topSeedIds.join('|')}:${liked.length}`;
+    const cacheKey = JSON.stringify([taste.window, langs, topArtists, topSeedIds, liked.map(track => track.id),
+      history.slice(0, 12).map(h => [h.startedAt, h.durationPlayed]), launchData?.trendingSongs.map(track => track.id)]);
     const cached = FEED_CACHE.get(cacheKey);
     if (cached && Date.now() - cached.ts < FEED_TTL_MS) {
       return cached.feed;
@@ -156,41 +179,24 @@ export async function buildPersonalizedHomeFeed(
     const artistName = topArtists[0] || '';
     const profile = artistProfiles.find(item => item.title.trim().toLowerCase() === artistName.toLowerCase());
     const essentials = artistName ? selectArtistEssentials(
-      artistSongs, artistName, profile?.id.replace(/^art_/, ''), day,
+      artistSongs.filter(song => feedLanguageAllowed(song, taste)), artistName, profile?.id.replace(/^art_/, ''), day,
     ) : [];
     const artistEssentials = await Promise.all(essentials.map(song => buildTrack(song, 'lossless')));
 
-    const seenTrackIds = new Set<string>();
-    const combinedResults = [...recoLists.flat(), ...artistSongs.slice(0, 8)];
-    const recommendedTracks: Track[] = [];
-    for (const r of combinedResults) {
-      if (!r?.id || seenTrackIds.has(r.id)) continue;
-      seenTrackIds.add(r.id);
-      recommendedTracks.push(await buildTrack(r, 'lossless'));
-      if (recommendedTracks.length >= 12) break;
-    }
-
-    // Backfill slightly from liked tracks or regional trending if needed
-    for (const lt of liked) {
-      if (recommendedTracks.length >= 12) break;
-      if (!seenTrackIds.has(lt.id)) {
-        seenTrackIds.add(lt.id);
-        recommendedTracks.push(lt);
-      }
-    }
-    if (launchData?.trendingSongs) {
-      for (const s of launchData.trendingSongs) {
-        if (recommendedTracks.length >= 12) break;
-        if (!seenTrackIds.has(s.id)) {
-          seenTrackIds.add(s.id);
-          recommendedTracks.push(await buildTrack(s, 'lossless'));
-        }
-      }
-    }
+    const seenRecordings = new Set<string>();
+    const rankedSongs = rankDiscovery([
+      ...recoLists.flat(), ...artistSongs.slice(0, 16), ...(launchData?.trendingSongs ?? []),
+    ], taste).filter(song => {
+      const recording = buildSearchDedupKey(song);
+      if (seenRecordings.has(recording)) return false;
+      seenRecordings.add(recording);
+      return true;
+    });
+    const recommendedTracks = await Promise.all(rankedSongs.slice(0, 12).map(song => buildTrack(song, 'lossless')));
 
     const seenColIds = new Set<string>();
     const forYouCollections: SaavnCollectionItem[] = [];
-    for (const col of [...albumLists.flat(), ...artistProfiles]) {
+    for (const col of rankDiscovery([...albumLists.flat(), ...artistProfiles], taste)) {
       if (!col?.id || seenColIds.has(col.id)) continue;
       if (isWatermarkedEditorialArt(col.artworkUrl)) continue;
       seenColIds.add(col.id);
@@ -202,6 +208,14 @@ export async function buildPersonalizedHomeFeed(
     const heroItems: PersonalizedHeroItem[] = [];
     const primaryArtistName = topArtists[0] || '';
 
+    const recentlyPlayed = new Set(history.filter(session => Date.now() - session.startedAt < 7 * DAY_MS)
+      .map(session => normalizeMusicLabel(session.trackTitle)));
+    const rediscovery = history.filter(session =>
+      Date.now() - session.startedAt >= 14 * DAY_MS && session.completionRatio >= 0.75 &&
+      session.track && session.track.source !== 'local' && !isWatermarkedEditorialArt(session.track.artworkUrl) &&
+      !recentlyPlayed.has(normalizeMusicLabel(session.trackTitle))
+    ).flatMap(session => session.track ? [session.track] : []);
+    const rediscovered = rankDiscovery(rediscovery, taste)[0];
     const cleanPersonalAlbums = forYouCollections.filter((c) => c.type === 'album' && !isWatermarkedEditorialArt(c.artworkUrl));
     if (cleanPersonalAlbums.length > 0) {
       const topAlb = cleanPersonalAlbums[0];
@@ -222,12 +236,13 @@ export async function buildPersonalizedHomeFeed(
 
     if (recommendedTracks.length > 0) {
       const cleanMixTracks = recommendedTracks.filter((t) => !isWatermarkedEditorialArt(t.artworkUrl));
-      const heroLead = cleanMixTracks[1] || cleanMixTracks[0] || recommendedTracks[0];
+      const heroLead = cleanMixTracks[0];
       if (heroLead && !isWatermarkedEditorialArt(heroLead.artworkUrl)) {
-        const ordered = [heroLead, ...recommendedTracks.filter((t) => t.id !== heroLead.id)].slice(0, 15);
+        const compatible = recommendedTracks.filter(track => track.id !== heroLead.id && radioCompatibility(heroLead, track) > 0);
+        const ordered = [heroLead, ...compatible].slice(0, 15);
         heroItems.push({
           eyebrow: `HORIZON SESSION · ${persona.archetypeName.toUpperCase()}`,
-          title: `${heroLead.artist.split(',')[0].trim()} & Late Night Cuts`,
+          title: `${heroLead.artist.split(',')[0].trim()} & More`,
           artist: ordered.slice(0, 3).map((t) => t.artist.split(',')[0].trim()).filter((v, i, a) => a.indexOf(v) === i).join(', '),
           description: `Signature tracks anchored by "${heroLead.title}" — handpicked for uninterrupted listening.`,
           artworkUrl: heroLead.artworkUrl,
@@ -251,6 +266,17 @@ export async function buildPersonalizedHomeFeed(
       });
     }
 
+    if (rediscovered) {
+      heroItems.push({
+        eyebrow: 'REDISCOVER',
+        title: rediscovered.title,
+        artist: rediscovered.artist,
+        description: 'From your listening history.',
+        artworkUrl: rediscovered.artworkUrl,
+        tracks: [rediscovered],
+      });
+    }
+
     const feed: PersonalizedHomeFeed = {
       hasPersonalization: recommendedTracks.length > 0 || forYouCollections.length > 0,
       topArtists,
@@ -261,9 +287,13 @@ export async function buildPersonalizedHomeFeed(
       heroItems,
     };
 
+    if (FEED_CACHE.size >= 12) {
+      const oldest = FEED_CACHE.keys().next().value;
+      if (oldest) FEED_CACHE.delete(oldest);
+    }
     FEED_CACHE.set(cacheKey, { feed, ts: Date.now() });
     try {
-      localStorage.setItem(`veena_personalized_v3_${langs}`, JSON.stringify(feed));
+      localStorage.setItem(`veena_personalized_v4_${langs}`, JSON.stringify(feed));
     } catch {}
     return feed;
   } catch {
@@ -279,32 +309,28 @@ export async function buildPersonalizedHomeFeed(
   }
 }
 
-export async function getDynamicTopTracks(limit = 9): Promise<Track[]> {
-  try {
-    const [history, liked] = await Promise.all([getHistory(), getAllLikedTracks()]);
-    const likedById = new Map<string, Track>();
-    for (const tr of liked) {
-      if (tr?.id) likedById.set(tr.id, tr);
-    }
-    const counts = new Map<string, { track: Track; count: number }>();
-    history.forEach((h) => {
-      const hydrated = likedById.get(h.trackId);
-      if (!hydrated?.artworkUrl) return;
-      const existing = counts.get(h.trackId);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        counts.set(h.trackId, { track: hydrated, count: 1 });
-      }
-    });
-    const sorted = [...counts.values()].sort((a, b) => b.count - a.count).slice(0, limit).map((e) => e.track);
-    if (sorted.length >= 1) return sorted;
-    if (liked.length >= 1) return liked.filter((t) => !!t.artworkUrl).slice(0, limit);
-  } catch {}
-  return CURATED_TRACKS.filter((t) => !!t.artworkUrl).slice(0, limit).map((t) => ({
-    ...t,
-    source: 'lossless' as const,
-    quality: 'lossless' as const,
-    isLossless: true,
-  } as Track));
+export async function getRecentlyPlayed(limit = 500): Promise<Track[]> {
+  const [history, liked, offline] = await Promise.all([getHistory(), getAllLikedTracks(), getAllOfflineTracks()]);
+  const available = new Map([...liked, ...offline].map(track => [track.id, track]));
+  const seen = new Set<string>();
+  const sessions = history.filter(session => {
+    const key = buildSearchDedupKey({ title: session.trackTitle, artist: session.artist });
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, limit);
+  const tracks = sessions.map(session => {
+    const saved = available.get(session.trackId) ?? session.track;
+    if (saved) return saved;
+    const youtube = session.trackId.startsWith('yt_');
+    const source = youtube ? 'youtube' : 'lossless';
+    if (!youtube && !session.trackId.startsWith('js_')) return undefined;
+    return {
+      id: session.trackId, title: session.trackTitle, artist: session.artist,
+      album: '', artworkUrl: '', duration: session.completionRatio > 0
+        ? Math.round(session.durationPlayed / session.completionRatio) : 0,
+      quality: session.quality, source, ytVideoId: youtube ? session.trackId.slice(3) : undefined,
+    } satisfies Track;
+  });
+  return tracks.filter((track): track is Track => Boolean(track));
 }

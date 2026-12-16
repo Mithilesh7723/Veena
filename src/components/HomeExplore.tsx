@@ -5,6 +5,7 @@ import {
   Disc3, Radio, MoreHorizontal, Flame, Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { orderMix } from '@/services/mixOrder';
 import type { Track, AudioQuality } from '@/types/music';
 import { registerBackHandler } from '@/services/backHandler';
 import { hapticMedium, hapticSelection } from '@/services/haptics';
@@ -24,9 +25,12 @@ import { getSelectedMusicLanguages, saavnSearchSongs } from '@/services/saavnApi
 import {
   buildPersonalizedHomeFeed,
   localRotationDay,
-  getDynamicTopTracks,
+  getRecentlyPlayed,
   type PersonalizedHomeFeed,
+  loadListeningTaste,
+  rankLaunchFeed,
 } from '@/services/recommendationEngine';
+import { recommendationWindow } from '@/services/musicRelevance';
 import DiscCascadeCarousel, { type DiscCascadeItem } from '@/components/ui/disc-cascade-carousel';
 import { CachedImage } from './ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
@@ -264,7 +268,23 @@ export default function HomeExplore({
   onAddToLiked,
 }: HomeExploreProps) {
   const [menuTrack, setMenuTrack] = React.useState<Track | null>(null);
-  const [topTracks, setTopTracks] = React.useState<Track[]>(CURATED_TRACKS.slice(0,9).map(t=>({...t,source:'lossless' as const,quality:'lossless' as const,isLossless:true} as Track)));
+  const [recentTracks, setRecentTracks] = useState<Track[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  useEffect(() => {
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      void getRecentlyPlayed().then(tracks => {
+        if (request === generation) setRecentTracks(tracks);
+      }).catch(() => {});
+    };
+    refresh();
+    window.addEventListener('veena_taste_updated', refresh);
+    return () => {
+      generation++;
+      window.removeEventListener('veena_taste_updated', refresh);
+    };
+  }, []);
   const [launchData, setLaunchData] = useState<SaavnLaunchData | null>(() => {
     try {
       const langs = getSelectedMusicLanguages().join(',');
@@ -277,7 +297,7 @@ export default function HomeExplore({
   const [personalizedFeed, setPersonalizedFeed] = useState<PersonalizedHomeFeed | null>(() => {
     try {
       const langs = getSelectedMusicLanguages().join(',');
-      const cached = localStorage.getItem(`veena_personalized_v3_${langs}`);
+      const cached = localStorage.getItem(`veena_personalized_v4_${langs}`);
       return cached ? JSON.parse(cached) : null;
     } catch {
       return null;
@@ -290,58 +310,42 @@ export default function HomeExplore({
   useEffect(() => {
     let active = true;
     let latestRequest = 0;
-    let day = localRotationDay();
+    let rotation = recommendationWindow();
     const loadFeed = async () => {
       const request = ++latestRequest;
-      const launch = await saavnGetLaunchData('high');
+      const taste = await loadListeningTaste();
+      const launch = await saavnGetLaunchData('high', [...taste.allowed].join(','));
       if (!active || request !== latestRequest) return;
       if (launch) {
-        setLaunchData(launch);
+        setLaunchData(rankLaunchFeed(launch, taste));
         try {
           const langs = getSelectedMusicLanguages().join(',');
           localStorage.setItem(`veena_launch_${langs}`, JSON.stringify(launch));
         } catch {}
       }
 
-      const [personal, dyn] = await Promise.all([
-        buildPersonalizedHomeFeed(launch),
-        getDynamicTopTracks(9),
-      ]);
-      if (!active || request !== latestRequest) return;
-
-      setPersonalizedFeed(personal);
-      if (personal?.hasPersonalization) {
-        if (personal.recommendedTracks.length > 0) {
-          setTopTracks(personal.recommendedTracks.slice(0, 12));
-          return;
-        }
-      }
-
-      if (launch?.trendingSongs?.length) {
-        const built = await Promise.all(launch.trendingSongs.slice(0, 12).map((s) => buildTrack(s, 'lossless')));
-        if (active && request === latestRequest && built.length > 0) {
-          setTopTracks(built);
-          return;
-        }
-      }
-      if (active && request === latestRequest && dyn.length > 0) setTopTracks(dyn);
+      const personal = await buildPersonalizedHomeFeed(launch);
+      if (active && request === latestRequest) setPersonalizedFeed(personal);
     };
     loadFeed();
-    const onRefresh = () => { loadFeed(); };
-    const refreshAtDayChange = () => {
-      const today = localRotationDay();
-      if (today === day) return;
-      day = today;
+    const onRefresh = (event: Event) => {
+      const progress = (event as CustomEvent<{ provisional?: boolean }>).detail;
+      if (!progress?.provisional) void loadFeed();
+    };
+    const refreshAtRotation = () => {
+      const next = recommendationWindow();
+      if (next === rotation || document.hidden) return;
+      rotation = next;
       void loadFeed();
     };
-    const rotationTimer = window.setInterval(refreshAtDayChange, 60_000);
-    document.addEventListener('visibilitychange', refreshAtDayChange);
+    const rotationTimer = window.setInterval(refreshAtRotation, 60_000);
+    document.addEventListener('visibilitychange', refreshAtRotation);
     window.addEventListener('veena_languages_changed', onRefresh);
     window.addEventListener('veena_taste_updated', onRefresh);
     return () => {
       active = false;
       window.clearInterval(rotationTimer);
-      document.removeEventListener('visibilitychange', refreshAtDayChange);
+      document.removeEventListener('visibilitychange', refreshAtRotation);
       window.removeEventListener('veena_languages_changed', onRefresh);
       window.removeEventListener('veena_taste_updated', onRefresh);
     };
@@ -419,7 +423,15 @@ export default function HomeExplore({
   );
   const [loadingHero, setLoadingHero] = useState(false);
   const [loadingVinyl, setLoadingVinyl] = useState(false);
-  const collectionTracksRef = React.useRef<Map<string, Track[]>>(new Map());
+  const collectionTracksRef = React.useRef(new Map<string, { day: number; tracks: Track[] }>());
+  const lastMixOpener = React.useRef(new Map<string, string>());
+
+  const playMix = (tracks: Track[], title: string, artwork: string, featuredTrack = false) => {
+    const first = featuredTrack ? 1 : 0;
+    const mix = orderMix(tracks, lastMixOpener.current.get(title), featuredTrack);
+    if (mix[first]) lastMixOpener.current.set(title, mix[first].id);
+    onPlayAlbum(mix, title, artwork);
+  };
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -442,6 +454,7 @@ export default function HomeExplore({
       collection?: SaavnCollectionItem;
     }> = [];
 
+    const heroSlots = personalizedFeed?.hasPersonalization ? 5 : 3;
     const leadIndex = essentials.findIndex(track => !isWatermarkedEditorialArt(track.artworkUrl));
     if (leadIndex >= 0) {
       const lead = essentials[leadIndex];
@@ -458,10 +471,10 @@ export default function HomeExplore({
     // 1. User-personalized Hero posters first (from history, likes, top artists & taste archetype)
     if (personalizedFeed?.hasPersonalization && personalizedFeed.heroItems.length > 0) {
       for (const h of personalizedFeed.heroItems) {
-        if (!isWatermarkedEditorialArt(h.artworkUrl)) {
+        if (!isWatermarkedEditorialArt(h.artworkUrl) && !dynamicItems.some(item => item.artworkUrl === h.artworkUrl)) {
           dynamicItems.push(h);
         }
-        if (dynamicItems.length >= 2) break; // Leave 1 slot for a fresh regional release
+        if (dynamicItems.length >= heroSlots - 1) break;
       }
     }
 
@@ -480,7 +493,7 @@ export default function HomeExplore({
     );
 
     if (cleanAlbums.length > 0) {
-      cleanAlbums.slice(0, Math.max(0, 3 - dynamicItems.length)).forEach((col, idx) => {
+      cleanAlbums.slice(0, Math.max(0, heroSlots - dynamicItems.length)).forEach((col, idx) => {
         const prefix =
           dynamicItems.length > 0
             ? 'NEW EDITION · STUDIO CUTS'
@@ -508,7 +521,7 @@ export default function HomeExplore({
         arr.findIndex((x) => x.id === s.id) === idx
     );
 
-    for (let i = 0; i < cleanTrendingSongs.length && dynamicItems.length < 3; i++) {
+    for (let i = 0; i < cleanTrendingSongs.length && dynamicItems.length < heroSlots; i++) {
       const lead = cleanTrendingSongs[i];
       if (dynamicItems.some((d) => d.title.toLowerCase() === lead.title.toLowerCase())) continue;
       const ordered = [lead, ...cleanTrendingSongs.filter((s) => s.id !== lead.id)].slice(0, 12);
@@ -524,6 +537,7 @@ export default function HomeExplore({
         quality: 'lossless',
         isLossless: true,
         ytVideoId: s.ytVideoId,
+        language: s.saavnId ? s.genre : undefined,
       }));
       dynamicItems.push({
         eyebrow: dynamicItems.length === 0 ? 'VEENA PREMIERE · TRENDING NOW' : 'VEENA STUDIO · HOT ROTATION',
@@ -578,8 +592,9 @@ export default function HomeExplore({
 
   const fetchCollectionTracks = React.useCallback(async (col: SaavnCollectionItem): Promise<Track[]> => {
     const cacheKey = `${col.type}:${col.id}`;
+    const day = localRotationDay();
     const cached = collectionTracksRef.current.get(cacheKey);
-    if (cached && cached.length > 0) return cached;
+    if (cached?.day === day) return cached.tracks;
 
     let details = col.type === 'album'
       ? await saavnGetAlbumDetails(col.id, 'lossless')
@@ -588,7 +603,7 @@ export default function HomeExplore({
     const rawTracks = details?.tracks || [];
     const mapped = await Promise.all(rawTracks.slice(0, 40).map(r => buildTrack(r, 'lossless')));
     if (mapped.length > 0) {
-      collectionTracksRef.current.set(cacheKey, mapped);
+      collectionTracksRef.current.set(cacheKey, { day, tracks: mapped });
     }
     return mapped;
   }, []);
@@ -610,9 +625,10 @@ export default function HomeExplore({
   ) => {
     if (ogQueries && ogQueries.length > 0) {
       const cacheKey = `og:${ogQueries.join('|')}`;
+      const day = localRotationDay();
       const cached = collectionTracksRef.current.get(cacheKey);
-      if (cached && cached.length > 0) {
-        onPlayAlbum(cached, title || 'OG Indian Classics', art || '');
+      if (cached?.day === day) {
+        playMix(cached.tracks, title || 'OG Indian Classics', art || '');
         return;
       }
       kind === 'hero' ? setLoadingHero(true) : setLoadingVinyl(true);
@@ -627,8 +643,8 @@ export default function HomeExplore({
         });
         const mapped = await Promise.all(rawSongs.slice(0, 20).map((r) => buildTrack(r, 'lossless')));
         if (mapped.length > 0) {
-          collectionTracksRef.current.set(cacheKey, mapped);
-          onPlayAlbum(mapped, title || 'OG Indian Classics', art || mapped[0]?.artworkUrl || '');
+          collectionTracksRef.current.set(cacheKey, { day, tracks: mapped });
+          playMix(mapped, title || 'OG Indian Classics', art || mapped[0]?.artworkUrl || '');
           return;
         }
       } catch {
@@ -642,7 +658,8 @@ export default function HomeExplore({
       try {
         const tracks = await fetchCollectionTracks(col);
         if (tracks.length > 0) {
-          onPlayAlbum(tracks, col.title || title || 'Veena Mix', col.artworkUrl || art || '');
+          const play = col.type === 'album' ? onPlayAlbum : playMix;
+          play(tracks, col.title || title || 'Veena Mix', col.artworkUrl || art || '');
           return;
         }
       } catch {
@@ -663,7 +680,7 @@ export default function HomeExplore({
       quality: 'lossless' as const,
       isLossless: true,
     } as Track));
-    onPlayAlbum(safeTracks, title || currentHero.title, art || currentHero.artworkUrl);
+    playMix(safeTracks, title || currentHero.title, art || currentHero.artworkUrl, title === essentialsTitle);
   };
 
   const toggleLike = (track: Track, e: React.MouseEvent) => {
@@ -965,7 +982,7 @@ export default function HomeExplore({
             type="button"
             onClick={() => {
               hapticSelection();
-              if (essentials.length) onPlayAlbum(essentials, essentialsTitle, essentials[0].artworkUrl);
+              if (essentials.length) playMix(essentials, essentialsTitle, essentials[0].artworkUrl);
               else onNavigateTab('browse', { browseFilter: 'all' });
             }}
             className="flex items-center gap-1.5 min-w-0 flex-1 text-left group active:opacity-75"
@@ -1121,35 +1138,20 @@ export default function HomeExplore({
       )}
 
       {/* ========================================================= */}
-      {/* 3. TODAY'S TOP CHARTS (Numbered Ranked List) */}
-      {/* ========================================================= */}
+      {/* Recently played */}
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              hapticSelection();
-              onNavigateTab('browse', { browseFilter: 'charts' });
-            }}
-            className="flex items-center gap-1.5 min-w-0 flex-1 text-left group active:opacity-75"
-          >
-            <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white leading-tight group-hover:text-[#FA2D48] transition-colors">
-              {personalizedFeed?.hasPersonalization ? 'Midnight Selects' : 'Studio Picks'}
-            </h3>
-            <ChevronRight size={18} className="text-white/40 group-hover:text-[#FA2D48] group-hover:translate-x-0.5 transition-all shrink-0" />
-          </button>
-          <button
-            onClick={() => {
-              onPlayAlbum(topTracks, 'Fresh Picks & Trending');
-            }}
-            className="text-xs font-semibold text-[#FA2D48] hover:underline whitespace-nowrap shrink-0"
-          >
-            Play All
-          </button>
+          <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white">Recently Played</h3>
+          {recentTracks.length > 9 && (
+            <button type="button" onClick={() => setShowHistory(value => !value)}
+              aria-expanded={showHistory} className="text-xs font-semibold text-[#FA2D48]">
+              {showHistory ? 'Show less' : 'See all'}
+            </button>
+          )}
         </div>
-
+        {!recentTracks.length && <p className="text-sm text-white/55">Songs you listen to will appear here.</p>}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4 gap-2">
-          {topTracks.map((track, idx) => {
+          {(showHistory ? recentTracks : recentTracks.slice(0, 9)).map((track, idx) => {
             const isCurrent = currentTrackId === track.id;
             return (
               <div
@@ -1161,12 +1163,11 @@ export default function HomeExplore({
                   }
                   onPlayTrack({
                     ...track,
-                    source: 'lossless' as const,
                     quality,
                     isLossless: quality === 'lossless',
                   } as Track);
                 }}
-                onContextMenu={(e) => { e.preventDefault(); setMenuPos({ x: e.clientX, y: e.clientY }); setMenuTrack({ ...track, source: 'lossless' as const, quality, isLossless: quality === 'lossless' } as Track); }}
+                onContextMenu={(e) => { e.preventDefault(); setMenuPos({ x: e.clientX, y: e.clientY }); setMenuTrack({ ...track, quality, isLossless: quality === 'lossless' } as Track); }}
                 onTouchStart={(e) => {
                   longPressTriggeredRef.current = false;
                   const tx = e.touches[0]?.clientX ?? 24;
@@ -1176,7 +1177,7 @@ export default function HomeExplore({
                     longPressTriggeredRef.current = true;
                     hapticSelection();
                     setMenuPos({ x: tx, y: ty });
-                    setMenuTrack({ ...track, source: 'lossless' as const, quality, isLossless: quality === 'lossless' } as Track);
+                    setMenuTrack({ ...track, quality, isLossless: quality === 'lossless' } as Track);
                   }, 500);
                 }}
                 onTouchEnd={() => {
@@ -1275,7 +1276,7 @@ export default function HomeExplore({
                       hapticSelection();
                       const rect = e.currentTarget.getBoundingClientRect();
                       setMenuPos({ x: rect.left - 180, y: rect.bottom + 4 });
-                      setMenuTrack({ ...track, source: 'lossless' as const, quality, isLossless: quality === 'lossless' } as Track);
+                      setMenuTrack({ ...track, quality, isLossless: quality === 'lossless' } as Track);
                     }}
                     className="w-8 h-8 flex items-center justify-center rounded-full hover:text-white active:scale-90 transition-all shrink-0"
                     aria-label="More options"
@@ -1335,9 +1336,13 @@ export default function HomeExplore({
         collection={openCollection}
         quality={quality}
         currentTrackId={currentTrackId}
-        onPlayTracks={(tracks, title, art) => {
+        onPlayTracks={(tracks, title, art, selectedTrack) => {
           setOpenCollection(null);
-          onPlayAlbum(tracks, title, art);
+          if (!selectedTrack && (openCollection?.type === 'playlist' || openCollection?.type === 'chart')) {
+            playMix(tracks, title, art ?? '');
+          } else {
+            onPlayAlbum(tracks, title, art);
+          }
         }}
         onClose={() => setOpenCollection(null)}
       />

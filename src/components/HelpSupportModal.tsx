@@ -319,17 +319,19 @@ export default function HelpSupportModal({
               setIncludeDiagnostics((prev) => !prev);
             }}
             className={cn(
-              'w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
+              'veena-toggle w-10 h-5 rounded-full transition-colors relative flex items-center px-0.5',
               includeDiagnostics ? 'bg-white' : 'bg-white/20'
             )}
+            role="switch"
+            aria-checked={includeDiagnostics}
             aria-label="Toggle include diagnostics"
           >
             <div
               className={cn(
-                'w-4 h-4 rounded-full transition-transform',
-                includeDiagnostics ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+                'veena-toggle-travel w-4 h-4 rounded-full transition-transform',
+                includeDiagnostics ? 'translate-x-5 [--veena-thumb-color:#000]' : 'translate-x-0 [--veena-thumb-color:rgba(255,255,255,0.6)]'
               )}
-            />
+            ><span className="veena-toggle-thumb" /></div>
           </button>
         </div>
 

@@ -427,9 +427,9 @@ function rerankArtistsByRelevance(list: SaavnCollectionItem[], query: string): S
 
 async function callSaavnRaw(
   params: Record<string, string>,
-  options: { legacyVersion?: boolean; timeoutMs?: number; signal?: AbortSignal } = {}
+  options: { legacyVersion?: boolean; timeoutMs?: number; signal?: AbortSignal; languages?: string } = {}
 ): Promise<any> {
-  const lang = getSaavnLanguageCookieHeader();
+  const lang = options.languages || getSaavnLanguageCookieHeader();
   const qs = new URLSearchParams(params);
   if (!options.legacyVersion) {
     qs.set('api_version', '4');
@@ -985,14 +985,14 @@ function mapLaunchCollection(raw: any[], fallbackType: SaavnCollectionItem['type
     .filter((x) => x.title && x.artworkUrl);
 }
 
-export async function saavnGetLaunchData(quality: AudioQuality = 'high'): Promise<SaavnLaunchData | null> {
-  const langKey = getSaavnLanguageCookieHeader();
+export async function saavnGetLaunchData(quality: AudioQuality = 'high', languages?: string): Promise<SaavnLaunchData | null> {
+  const langKey = languages || getSaavnLanguageCookieHeader();
   const cacheKey = `${langKey}:${quality}`;
   const cached = LAUNCH_CACHE.get(cacheKey);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
 
   try {
-    const data = await callSaavnRaw({ __call: 'webapi.getLaunchData' }, { timeoutMs: 7000 });
+    const data = await callSaavnRaw({ __call: 'webapi.getLaunchData' }, { timeoutMs: 7000, languages: langKey });
     if (!data) return null;
 
     const newTrendingRaw = Array.isArray(data.new_trending) ? data.new_trending : [];
@@ -1009,10 +1009,10 @@ export async function saavnGetLaunchData(quality: AudioQuality = 'high'): Promis
     }
 
     const result: SaavnLaunchData = {
-      trending: mapLaunchCollection(newTrendingRaw, 'playlist').slice(0, 12),
+      trending: mapLaunchCollection(newTrendingRaw, 'playlist').slice(0, 30),
       trendingSongs,
-      albums: mapLaunchCollection(newAlbumsRaw, 'album').slice(0, 16),
-      playlists: mapLaunchCollection(data.top_playlists, 'playlist').slice(0, 16),
+      albums: mapLaunchCollection(newAlbumsRaw, 'album').slice(0, 36),
+      playlists: mapLaunchCollection(data.top_playlists, 'playlist').slice(0, 36),
       charts: mapLaunchCollection(data.charts, 'chart').slice(0, 16),
     };
     LAUNCH_CACHE.set(cacheKey, { data: result, ts: Date.now() });

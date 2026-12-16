@@ -3,6 +3,7 @@
 // Direct JioSaavn v4 + InnerTube Music + Google Suggestions
 // =========================================================
 
+import { musicStyles, radioCompatibility } from '@/services/musicRelevance';
 import { Capacitor } from '@capacitor/core';
 import type { ArtistRef, Track, AudioQuality, LyricLine } from '@/types/music';
 import { mediaNotificationService } from '@/services/mediaNotification';
@@ -452,7 +453,7 @@ function extractVariantTags(s: string): string {
   return m ? Array.from(new Set(m.map((x) => x.replace(/\s+/g, ' ').trim()))).sort().join('|') : '';
 }
 
-function buildSearchDedupKey(item: { title: string; artist: string }): string {
+export function buildSearchDedupKey(item: { title: string; artist: string }): string {
   const coreTitle = (item.title || '')
     .toLowerCase()
     .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
@@ -548,23 +549,31 @@ export async function sessionRadio(seed: Track, current: Track, queue: Track[], 
         (track.duration > 0 && Math.abs(track.duration - hit.duration) <= 6)));
     return match?.ytVideoId ? youtubeRadio(match.ytVideoId) : [];
   }
-  const mood = query.match(/\b(ghazals?|qawwalis?|bhajans?|romantic|love songs?|sad songs?|lo-?fi|classical|jazz|hip hop|workout|devotional)\b/i)?.[0];
+  const contextStyles = musicStyles({ title: query });
   const [anchor, recent, contextual] = await Promise.all([
     related(seed), seed.id === current.id ? [] : related(current),
-    mood ? saavnSearchSongs(query, quality, 20).catch(() => []) : [],
+    contextStyles.length ? saavnSearchSongs(query, quality, 20).catch(() => []) : [],
   ]);
-  const contextIds = new Set(contextual.map(hit => hit.id));
-  const recentIds = new Set(recent.map(hit => hit.id));
+  const scores = new Map<string, { hit: SearchResult; score: number }>();
+  [anchor, recent, contextual].forEach((pool, index) => {
+    const weight = [1, 0.55, 0.7][index];
+    pool.forEach((hit, rank) => {
+      if (hit.duration > 0 && hit.duration < 45) return;
+      const compatibility = radioCompatibility(seed, {
+        ...hit, language: hit.saavnId ? hit.genre : undefined,
+      }, query);
+      if (!compatibility) return;
+      const key = buildSearchDedupKey(hit);
+      const score = compatibility * weight / (1 + rank / 12);
+      const existing = scores.get(key);
+      if (existing) existing.score += score;
+      else scores.set(key, { hit, score });
+    });
+  });
   const seen = new Set(queue.map(buildSearchDedupKey));
   const ids = new Set(queue.map(track => track.id));
-  return [...anchor, ...contextual, ...recent].map((hit, index) => ({ hit, score: 1 / (1 + index / 8) +
-    Number(recentIds.has(hit.id)) + Number(contextIds.has(hit.id)) + Number(Boolean(seed.language && seed.language === hit.genre)) * 0.5 }))
-    .sort((a, b) => b.score - a.score).map(item => item.hit).filter(hit => {
-      const key = buildSearchDedupKey(hit);
-      if (ids.has(hit.id) || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    }).slice(0, 2);
+  return [...scores.values()].sort((a, b) => b.score - a.score)
+    .map(item => item.hit).filter(hit => !ids.has(hit.id) && !seen.has(buildSearchDedupKey(hit)));
 }
 
 export async function searchAll(query: string, quality: AudioQuality, signal?: AbortSignal, onPartial?: (hits: SearchResult[]) => void): Promise<SearchResult[]> {
