@@ -427,7 +427,7 @@ function rerankArtistsByRelevance(list: SaavnCollectionItem[], query: string): S
 
 async function callSaavnRaw(
   params: Record<string, string>,
-  options: { legacyVersion?: boolean; timeoutMs?: number; signal?: AbortSignal; languages?: string } = {}
+  options: { legacyVersion?: boolean; timeoutMs?: number; signal?: AbortSignal; languages?: string; forceRefresh?: boolean } = {}
 ): Promise<any> {
   const lang = options.languages || getSaavnLanguageCookieHeader();
   const qs = new URLSearchParams(params);
@@ -458,13 +458,17 @@ async function callSaavnRaw(
           Cookie: `L=${encodeURIComponent(lang)}; DL=english`,
         },
         signal: controller.signal,
+        cache: options.forceRefresh ? 'reload' : undefined,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     }
 
     qs.set('lang', lang);
-    const res = await fetch(`/api/saavn?${qs.toString()}`, { signal: controller.signal });
+    const res = await fetch(`/api/saavn?${qs.toString()}`, {
+      signal: controller.signal,
+      cache: options.forceRefresh ? 'reload' : undefined,
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } finally {
@@ -938,13 +942,13 @@ export async function saavnGetSongDetails(
   }
 }
 
-export async function saavnGetRecommendations(songId: string, quality: AudioQuality = 'high'): Promise<SearchResult[]> {
+export async function saavnGetRecommendations(songId: string, quality: AudioQuality = 'high', signal?: AbortSignal): Promise<SearchResult[]> {
   const cleanId = songId.replace(/^js_/, '');
   if (!cleanId || cleanId.startsWith('yt_') || cleanId.startsWith('apple_') || cleanId.startsWith('track_')) {
     return [];
   }
   try {
-    const data = await callSaavnRaw({ __call: 'reco.getreco', pid: cleanId }, { legacyVersion: true });
+    const data = await callSaavnRaw({ __call: 'reco.getreco', pid: cleanId }, { legacyVersion: true, signal });
     const rawList = Array.isArray(data?.[cleanId]) ? data[cleanId] : Array.isArray(data) ? data : [];
     return rawList.map((s: any) => normalizeSaavnSong(s, quality)).filter(Boolean) as SearchResult[];
   } catch {
@@ -987,15 +991,19 @@ function mapLaunchCollection(raw: any[], fallbackType: SaavnCollectionItem['type
     .filter((x) => x.title && x.artworkUrl);
 }
 
-export async function saavnGetLaunchData(quality: AudioQuality = 'high', languages?: string): Promise<SaavnLaunchData | null> {
+export async function saavnGetLaunchData(
+  quality: AudioQuality = 'high', languages?: string, options: { forceRefresh?: boolean; signal?: AbortSignal } = {},
+): Promise<SaavnLaunchData | null> {
   const langKey = languages || getSaavnLanguageCookieHeader();
   const cacheKey = `${langKey}:${quality}`;
   const cached = LAUNCH_CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
+  if (!options.forceRefresh && cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
 
   try {
-    const data = await callSaavnRaw({ __call: 'webapi.getLaunchData' }, { timeoutMs: 7000, languages: langKey });
-    if (!data) return null;
+    const data = await callSaavnRaw({ __call: 'webapi.getLaunchData' }, {
+      ...options, timeoutMs: 7000, languages: langKey,
+    });
+    if (!data || options.signal?.aborted) return null;
 
     const newTrendingRaw = Array.isArray(data.new_trending) ? data.new_trending : [];
     const newAlbumsRaw = Array.isArray(data.new_albums) ? data.new_albums : [];
@@ -1020,7 +1028,7 @@ export async function saavnGetLaunchData(quality: AudioQuality = 'high', languag
     LAUNCH_CACHE.set(cacheKey, { data: result, ts: Date.now() });
     return result;
   } catch (e) {
-    console.warn('[VEENA Saavn] Launch data failed:', e);
+    if (!options.signal?.aborted) console.warn('[VEENA Saavn] Launch data failed:', e);
     return null;
   }
 }

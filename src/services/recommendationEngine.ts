@@ -79,12 +79,15 @@ function selectArtistEssentials<T extends Pick<Track, 'id' | 'artist' | 'artistI
 }
 
 export async function buildPersonalizedHomeFeed(
-  launchData?: SaavnLaunchData | null
+  launchData?: SaavnLaunchData | null,
+  { rotation = 0, forceRefresh = false, signal }: { rotation?: number; forceRefresh?: boolean; signal?: AbortSignal } = {},
 ): Promise<PersonalizedHomeFeed> {
   try {
+    const langs = getSelectedMusicLanguages().join(',');
+    const allowed = getSaavnLanguageCookieHeader().split(',');
     const [history, liked] = await Promise.all([getHistory(250), getAllLikedTracks()]);
-
-    const taste = buildListeningTaste(history, liked, getSaavnLanguageCookieHeader().split(','));
+    const taste = buildListeningTaste(history, liked, allowed);
+    taste.window += rotation;
 
     // Build weighted artist & seed song scores from user history + Liked Songs
     const artistWeights = new Map<string, number>();
@@ -150,27 +153,26 @@ export async function buildPersonalizedHomeFeed(
     }
 
     const persona = computePersona(history);
-    const langs = getSelectedMusicLanguages().join(',');
     const day = localRotationDay();
     const cacheKey = JSON.stringify([taste.window, langs, topArtists, topSeedIds, liked.map(track => track.id),
       history.slice(0, 12).map(h => [h.startedAt, h.durationPlayed]), launchData?.trendingSongs.map(track => track.id)]);
     const cached = FEED_CACHE.get(cacheKey);
-    if (cached && Date.now() - cached.ts < FEED_TTL_MS) {
+    if (!forceRefresh && cached && Date.now() - cached.ts < FEED_TTL_MS) {
       return cached.feed;
     }
 
     // Fetch live personalized recommendations & artist albums/playlists in parallel
     const recoPromises = topSeedIds.slice(0, 2).map((id) =>
-      saavnGetRecommendations(id, 'lossless').catch(() => [])
+      saavnGetRecommendations(id, 'lossless', signal).catch(() => [])
     );
     const albumPromises = topArtists.slice(0, 2).map((artist) =>
-      saavnSearchAlbums(artist, 5).catch(() => [])
+      saavnSearchAlbums(artist, 5, signal).catch(() => [])
     );
     const artistSongPromise = topArtists[0]
-      ? saavnSearchSongs(topArtists[0], 'lossless', 40).catch(() => [])
+      ? saavnSearchSongs(topArtists[0], 'lossless', 40, signal).catch(() => [])
       : Promise.resolve([]);
     const artistInfoPromise = topArtists[0]
-      ? saavnSearchArtists(topArtists[0], 2).catch(() => [])
+      ? saavnSearchArtists(topArtists[0], 2, signal).catch(() => [])
       : Promise.resolve([]);
 
     const [recoLists, albumLists, artistSongs, artistProfiles] = await Promise.all([
@@ -183,7 +185,7 @@ export async function buildPersonalizedHomeFeed(
     const artistName = topArtists[0] || '';
     const profile = artistProfiles.find(item => item.title.trim().toLowerCase() === artistName.toLowerCase());
     const essentials = artistName ? selectArtistEssentials(
-      artistSongs.filter(song => feedLanguageAllowed(song, taste)), artistName, profile?.id.replace(/^art_/, ''), day,
+      artistSongs.filter(song => feedLanguageAllowed(song, taste)), artistName, profile?.id.replace(/^art_/, ''), day + rotation,
     ) : [];
     const artistEssentials = await Promise.all(distinctRecordings(essentials).map(song => buildTrack(song, 'lossless')));
 
@@ -291,6 +293,7 @@ export async function buildPersonalizedHomeFeed(
       heroItems,
     };
 
+    if (signal?.aborted) return feed;
     if (FEED_CACHE.size >= 12) {
       const oldest = FEED_CACHE.keys().next().value;
       if (oldest) FEED_CACHE.delete(oldest);

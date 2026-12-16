@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Play, Pause, ChevronRight, Heart, Volume2,
-  Disc3, Radio, MoreHorizontal, Flame, Loader2, X,
+  Disc3, Radio, MoreHorizontal, Flame, Loader2, ArrowDown, X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { orderMix } from '@/services/mixOrder';
@@ -48,6 +48,8 @@ const isFeatureArtwork = (url?: string): url is string => !!url &&
   !url.endsWith('/artwork/listen-now.webp') &&
   !/\/editorial\/|saavn.*logo/i.test(url);
 const portraitSizes = (url: string) => [upgradeSaavnImage(url), upgradeSaavnImage(url, 'thumb'), url];
+const HOME_PULL_THRESHOLD = 96;
+const HOME_REFRESH_OFFSET = 48;
 
 function RecentlyPlayedDialog({ tracks, currentTrackId, onPlay, onClose }: {
   tracks: Track[];
@@ -336,21 +338,21 @@ export default function HomeExplore({
   const [recentTracks, setRecentTracks] = useState<Track[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const closeHistory = React.useCallback(() => setShowHistory(false), []);
-  useEffect(() => {
-    let generation = 0;
-    const refresh = () => {
-      const request = ++generation;
-      void getRecentlyPlayed().then(tracks => {
-        if (request === generation) setRecentTracks(tracks);
-      }).catch(() => {});
-    };
-    refresh();
-    window.addEventListener('veena_taste_updated', refresh);
-    return () => {
-      generation++;
-      window.removeEventListener('veena_taste_updated', refresh);
-    };
+  const recentRequest = React.useRef(0);
+  const refreshHistory = React.useCallback(() => {
+    const request = ++recentRequest.current;
+    void getRecentlyPlayed().then(tracks => {
+      if (request === recentRequest.current) setRecentTracks(tracks);
+    }).catch(() => {});
   }, []);
+  useEffect(() => {
+    refreshHistory();
+    window.addEventListener('veena_taste_updated', refreshHistory);
+    return () => {
+      recentRequest.current++;
+      window.removeEventListener('veena_taste_updated', refreshHistory);
+    };
+  }, [refreshHistory]);
   const [launchData, setLaunchData] = useState<SaavnLaunchData | null>(() => {
     try {
       const langs = getSelectedMusicLanguages().join(',');
@@ -377,42 +379,79 @@ export default function HomeExplore({
   const essentials = React.useMemo(() => distinctRecordings(personalizedFeed?.artistEssentials ?? []), [personalizedFeed]);
   const essentialsTitle = essentials.length ? `${personalizedFeed?.topArtists[0]} Essentials` : '';
   const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
+  const [refreshStatus, setRefreshStatus] = useState<'idle' | 'refreshing' | 'error'>('idle');
+  const [releaseToRefresh, setReleaseToRefresh] = useState(false);
+  const refreshHome = React.useRef<(() => void) | null>(null);
+  const homeScroll = React.useRef<HTMLDivElement>(null);
+  const homeFeed = React.useRef<HTMLDivElement>(null);
+  const visibleHeroKey = React.useRef<string | null>(null);
+  const [activeHeroKey, setActiveHeroKey] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true;
-    let latestRequest = 0;
-    let rotation = recommendationWindow();
-    const loadFeed = async () => {
-      const request = ++latestRequest;
-      const taste = await loadListeningTaste();
-      const launch = await saavnGetLaunchData('high', [...taste.allowed].join(','));
-      if (!active || request !== latestRequest) return;
+    let controller: AbortController | undefined;
+    let manuallyRefreshing = false;
+    let refreshRotation = 0;
+    let lastWindow = recommendationWindow();
+    const loadFeed = async (mode: 'automatic' | 'manual' | 'languages' = 'automatic') => {
+      if (manuallyRefreshing && mode !== 'languages') return;
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      const manual = mode === 'manual';
+      manuallyRefreshing = manual;
+      const rotation = refreshRotation + Number(manual);
       const langs = getSelectedMusicLanguages().join(',');
-      let availableLaunch = launch;
+      if (manual) {
+        setRefreshStatus('refreshing');
+        refreshHistory();
+      }
       try {
-        if (launch) localStorage.setItem(`veena_launch_${langs}`, JSON.stringify(launch));
-        else {
-          const cached = localStorage.getItem(`veena_launch_${langs}`);
-          if (cached) availableLaunch = JSON.parse(cached);
+        const taste = await loadListeningTaste();
+        if (signal.aborted) return;
+        const launch = await saavnGetLaunchData('high', [...taste.allowed].join(','), { forceRefresh: manual, signal });
+        if (signal.aborted) return;
+        if (manual && (!launch || !Object.values(launch).some(items => items.length))) {
+          setRefreshStatus('error');
+          return;
         }
-      } catch {}
-      if (availableLaunch) setLaunchData(rankLaunchFeed(availableLaunch, taste));
-
-      const personal = await buildPersonalizedHomeFeed(availableLaunch);
-      if (active && request === latestRequest) {
+        let availableLaunch = launch;
+        try {
+          if (launch) localStorage.setItem(`veena_launch_${langs}`, JSON.stringify(launch));
+          else {
+            const cached = localStorage.getItem(`veena_launch_${langs}`);
+            if (cached) availableLaunch = JSON.parse(cached);
+          }
+        } catch {}
+        const rankedLaunch = availableLaunch && rankLaunchFeed(availableLaunch, { ...taste, window: taste.window + rotation });
+        if (!manual && rankedLaunch) setLaunchData(rankedLaunch);
+        const personal = await buildPersonalizedHomeFeed(availableLaunch, { forceRefresh: manual, rotation, signal });
+        if (signal.aborted) return;
+        if (manual) {
+          refreshRotation = rotation;
+          setActiveHeroKey(visibleHeroKey.current);
+          if (rankedLaunch) setLaunchData(rankedLaunch);
+          setRefreshStatus('idle');
+        }
         if (personal.hasPersonalization) setPersonalizedFeed(personal);
-        setFeedLoading(false);
+      } catch {
+        if (manual && !signal.aborted) setRefreshStatus('error');
+      } finally {
+        if (!signal.aborted) {
+          manuallyRefreshing = false;
+          setFeedLoading(false);
+        }
       }
     };
-    loadFeed();
+    void loadFeed();
+    refreshHome.current = () => void loadFeed('manual');
     const onRefresh = (event: Event) => {
       const progress = (event as CustomEvent<{ provisional?: boolean }>).detail;
       if (!progress?.provisional) void loadFeed();
     };
     const refreshAtRotation = () => {
       const next = recommendationWindow();
-      if (next === rotation || document.hidden) return;
-      rotation = next;
+      if (next === lastWindow || document.hidden) return;
+      lastWindow = next;
       void loadFeed();
     };
     const rotationTimer = window.setInterval(refreshAtRotation, 60_000);
@@ -421,22 +460,120 @@ export default function HomeExplore({
       setLaunchData(null);
       setPersonalizedFeed(null);
       setFeedLoading(true);
-      void loadFeed();
+      setRefreshStatus('idle');
+      refreshRotation = 0;
+      void loadFeed('languages');
     };
     window.addEventListener('veena_languages_changed', onLanguageChange);
     window.addEventListener('veena_taste_updated', onRefresh);
     return () => {
-      active = false;
+      controller?.abort();
+      refreshHome.current = null;
       window.clearInterval(rotationTimer);
       document.removeEventListener('visibilitychange', refreshAtRotation);
       window.removeEventListener('veena_languages_changed', onLanguageChange);
       window.removeEventListener('veena_taste_updated', onRefresh);
     };
-  }, []);
+  }, [refreshHistory]);
+
+  useEffect(() => {
+    if (refreshStatus !== 'error') return;
+    const timer = window.setTimeout(() => setRefreshStatus('idle'), 2400);
+    return () => window.clearTimeout(timer);
+  }, [refreshStatus]);
+
+  React.useLayoutEffect(() => {
+    const feed = homeFeed.current;
+    if (!feed) return;
+    const offset = refreshStatus === 'idle' ? 0 : HOME_REFRESH_OFFSET;
+    feed.style.removeProperty('transition');
+    feed.style.transform = `translate3d(0, ${offset}px, 0)`;
+    if (offset) feed.style.setProperty('--home-pull-opacity', '1');
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    const scroll = homeScroll.current;
+    const feed = homeFeed.current;
+    if (!scroll || !feed || refreshStatus === 'refreshing') return;
+    let start: { x: number; y: number } | null = null;
+    let distance = 0;
+    let startOffset = 0;
+    let armed = false;
+    let frame: number | null = null;
+    const settle = (offset: number) => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      start = null;
+      distance = 0;
+      feed.style.removeProperty('transition');
+      feed.style.transform = `translate3d(0, ${offset}px, 0)`;
+    };
+    const cancelPull = () => {
+      if (start) settle(refreshStatus === 'error' ? HOME_REFRESH_OFFSET : 0);
+    };
+    const startPull = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        cancelPull();
+        return;
+      }
+      if (scroll.scrollTop > 1) return;
+      start = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+      startOffset = Math.max(0, feed.getBoundingClientRect().top - scroll.getBoundingClientRect().top);
+      armed = false;
+      setReleaseToRefresh(false);
+    };
+    const movePull = (event: TouchEvent) => {
+      if (!start) return;
+      if (event.touches.length !== 1) {
+        cancelPull();
+        return;
+      }
+      const { clientX, clientY } = event.touches[0];
+      const x = Math.abs(clientX - start.x);
+      const y = clientY - start.y;
+      if (x < 8 && Math.abs(y) < 8) return;
+      if (!event.cancelable || scroll.scrollTop > 1 || y <= x * 1.4) {
+        cancelPull();
+        return;
+      }
+      event.preventDefault();
+      distance = y;
+      const ready = distance >= HOME_PULL_THRESHOLD;
+      if (ready !== armed) {
+        armed = ready;
+        setReleaseToRefresh(ready);
+        if (ready) hapticSelection();
+      }
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const offset = startOffset + (96 - startOffset) * (1 - Math.exp(-distance / 118));
+        feed.style.transition = 'none';
+        feed.style.transform = `translate3d(0, ${offset}px, 0)`;
+        feed.style.setProperty('--home-pull-opacity', String(Math.max(0, Math.min(1, (offset - 16) / 30))));
+      });
+    };
+    const finishPull = () => {
+      if (!start) return;
+      const ready = armed && !!refreshHome.current;
+      settle(ready || refreshStatus === 'error' ? HOME_REFRESH_OFFSET : 0);
+      if (ready) refreshHome.current?.();
+    };
+    scroll.addEventListener('touchstart', startPull, { passive: true });
+    scroll.addEventListener('touchmove', movePull, { passive: false });
+    scroll.addEventListener('touchend', finishPull, { passive: true });
+    scroll.addEventListener('touchcancel', cancelPull, { passive: true });
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      scroll.removeEventListener('touchstart', startPull);
+      scroll.removeEventListener('touchmove', movePull);
+      scroll.removeEventListener('touchend', finishPull);
+      scroll.removeEventListener('touchcancel', cancelPull);
+    };
+  }, [refreshStatus]);
   const [menuPos, setMenuPos] = React.useState<{x:number;y:number}>({x:0,y:0});
   const longPressTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTriggeredRef = React.useRef(false);
-  const [activeHeroKey, setActiveHeroKey] = useState<string | null>(null);
   const [activeVinylIdx, setActiveVinylIdx] = useState(0);
   const [localLikedIds, setLocalLikedIds] = useState<Set<string>>(new Set());
   const likedIds = propLikedIds ?? localLikedIds;
@@ -630,6 +767,7 @@ export default function HomeExplore({
   const heroItems = swipingHeroItems ?? dynamicHeroReleases;
   const activeHeroIdx = Math.max(0, heroItems.findIndex(item => item.key === activeHeroKey));
   const currentHero = heroItems[activeHeroIdx];
+  visibleHeroKey.current = currentHero?.key ?? null;
   const featuredArtist = heroItems.find(item => item.kind === 'artist');
   const portraitArtist = featuredArtist?.featuredArtist || '';
   const portraitName = normalizeArtistName(portraitArtist);
@@ -849,11 +987,33 @@ export default function HomeExplore({
   };
 
   return (
-    <div className="h-full overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y px-3 sm:px-6 md:px-8 pt-4 sm:pt-6 short-land:pt-2 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-8 sm:space-y-10 short-land:space-y-4 max-w-[1600px] mx-auto">
+    <div ref={homeScroll} className="h-full overflow-y-auto overflow-x-hidden overscroll-y-none touch-pan-y max-w-[1600px] mx-auto">
+      <div
+        ref={homeFeed}
+        className="relative transition-transform duration-300 ease-[cubic-bezier(0.18,0.82,0.22,1)] motion-reduce:transition-none"
+      >
+        <div className="pointer-events-none absolute inset-x-0 bottom-full flex h-12 items-center justify-center">
+          <div
+            role="status"
+            className="flex items-center gap-2 text-[11px] font-medium tracking-wide text-white/55"
+            style={{ opacity: 'var(--home-pull-opacity, 0)' }}
+          >
+            {refreshStatus === 'refreshing' ? (
+              <><Loader2 size={14} className="text-[#FA2D48] motion-safe:animate-spin" aria-hidden="true" />Refreshing…</>
+            ) : refreshStatus === 'error' ? 'Couldn’t refresh' : (
+              <span aria-hidden="true" className="flex items-center gap-2">
+                <ArrowDown size={14} className={cn('transition-transform duration-200 motion-reduce:transition-none',
+                  releaseToRefresh && 'rotate-180 text-[#FA2D48]')} />
+                {releaseToRefresh ? 'Release to refresh' : 'Pull to refresh'}
+              </span>
+            )}
+          </div>
+        </div>
+      <div className="px-3 sm:px-6 md:px-8 pt-4 sm:pt-6 short-land:pt-2 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28 space-y-8 sm:space-y-10 short-land:space-y-4">
       {/* ========================================================= */}
       {/* HEADER WITH LARGE TITLE */}
       {/* ========================================================= */}
-      <div className="flex items-center justify-between pb-1">
+      <div className="relative flex items-center justify-between pb-1">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
@@ -865,6 +1025,14 @@ export default function HomeExplore({
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => refreshHome.current?.()}
+            disabled={refreshStatus === 'refreshing'}
+            className="sr-only focus:not-sr-only focus:rounded-full focus:border focus:border-white/25 focus:px-3 focus:py-1.5 focus:text-xs focus:text-white"
+          >
+            Refresh Listen Now
+          </button>
           <button
             onClick={() => onNavigateTab('browse')}
             className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-white/80 bg-white/10 hover:bg-white/20 transition-all"
@@ -1408,6 +1576,8 @@ export default function HomeExplore({
             </div>
           ))}
         </div>
+      </div>
+      </div>
       </div>
       <CollectionDetailModal
         collection={openCollection}

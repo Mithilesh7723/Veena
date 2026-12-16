@@ -2163,7 +2163,7 @@ export default function App() {
 
   return (
       <div
-        className="flex h-[100dvh] w-full max-w-full overflow-hidden bg-black text-white selection:bg-[#FA2D48]/30"
+        className="flex h-full w-full max-w-full overflow-hidden bg-black text-white selection:bg-[#FA2D48]/30"
       >
       {/* ========================================================= */}
       {/* 1. macOS APPLE MUSIC DESKTOP SIDEBAR */}
