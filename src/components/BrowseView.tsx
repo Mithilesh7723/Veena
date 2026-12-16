@@ -554,22 +554,22 @@ export default function BrowseView({
               <div
                 key={station.id}
                 onClick={() => handlePlayStation(station)}
-                className="group cursor-pointer space-y-2 w-[144px] sm:w-[164px] short-land:w-[132px] flex-shrink-0 snap-start"
+                className="group mr-2.5 last:mr-0 cursor-pointer space-y-2 w-[144px] sm:w-[164px] short-land:w-[132px] flex-shrink-0 snap-start"
               >
-                <div className="relative aspect-square rounded-2xl overflow-hidden bg-black/40 border border-white/15 shadow-lg">
+                <div className="relative w-full shrink-0 rounded-2xl overflow-hidden bg-[#0D0D10] border border-white/10 shadow-lg before:block before:pt-[100%]">
                   {station.artworkUrl ? (
                     <CachedImage
                       src={station.artworkUrl}
                       alt={station.name}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                      className="absolute inset-0 h-full w-full object-cover group-hover:scale-105 transition-transform"
                     />
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-[#1B1116] text-[#FA2D48]" aria-hidden="true">
+                    <div className="absolute inset-0 flex items-center justify-center bg-[#1B1116] text-[#FA2D48]" aria-hidden="true">
                       <Radio size={32} />
                     </div>
                   )}
-                  <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-[#FA2D48] text-[9px] font-bold uppercase tracking-wider text-white flex items-center gap-1 shadow">
-                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/70 border border-white/10 text-[9px] font-semibold uppercase tracking-wider text-white/85 flex items-center gap-1 shadow">
+                    <span className="w-1 h-1 rounded-full bg-[#FA2D48]" />
                     LIVE
                   </div>
                   <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">

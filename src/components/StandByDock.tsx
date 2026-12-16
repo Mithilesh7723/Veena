@@ -64,46 +64,57 @@ export default function StandByDock({
   isLiked = false,
   onClose,
 }: StandByDockProps) {
-  const [showVolume, setShowVolume] = useState(false);
-  const volumeGesture = useRef<{ id: number; x: number; y: number; start: number; active: boolean } | null>(null);
+  const [gestureVolume, setGestureVolume] = useState<number | null>(null);
+  const volumeGesture = useRef<{ id: number; x: number; startY: number; lastY: number; active: boolean } | null>(null);
   const volumeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const volumeFrame = useRef<number | null>(null);
   const dockVolume = useRef(playerState.volume);
-  dockVolume.current = playerState.volume;
-  useEffect(() => () => clearTimeout(volumeTimer.current), []);
+  if (!volumeGesture.current?.active && gestureVolume === null) dockVolume.current = playerState.volume;
+  useEffect(() => () => {
+    clearTimeout(volumeTimer.current);
+    if (volumeFrame.current !== null) cancelAnimationFrame(volumeFrame.current);
+  }, []);
 
   const deferVolumeHide = () => {
     clearTimeout(volumeTimer.current);
-    volumeTimer.current = setTimeout(() => setShowVolume(false), 950);
+    volumeTimer.current = setTimeout(() => setGestureVolume(null), 950);
   };
 
-  const updateDockVolume = (value: number) => {
-    const volume = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
-    if (volume !== dockVolume.current) {
-      dockVolume.current = volume;
-      onVolumeChange(volume);
-    }
+  const updateDockVolume = (delta: number) => {
+    const level = Math.max(0, Math.min(1, dockVolume.current + delta));
+    if (level === dockVolume.current) return;
+    dockVolume.current = level;
+    if (volumeFrame.current !== null) return;
+    volumeFrame.current = requestAnimationFrame(() => {
+      volumeFrame.current = null;
+      setGestureVolume(dockVolume.current);
+      onVolumeChange(dockVolume.current);
+    });
   };
 
   const onDockPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     if (!event.isPrimary || event.button !== 0 || event.clientX - rect.left > rect.width * 0.42 ||
         (event.target as Element).closest('button, input, [role=slider], [role=button]')) return;
-    volumeGesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, start: dockVolume.current, active: false };
+    volumeGesture.current = { id: event.pointerId, x: event.clientX, startY: event.clientY, lastY: event.clientY, active: false };
   };
 
   const onDockPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const gesture = volumeGesture.current;
     if (!gesture || gesture.id !== event.pointerId) return;
-    const delta = gesture.y - event.clientY;
     if (!gesture.active) {
-      if (Math.abs(delta) < 10 || Math.abs(delta) < Math.abs(gesture.x - event.clientX) * 1.25) return;
+      const vertical = Math.abs(gesture.startY - event.clientY);
+      if (vertical < 8 || vertical < Math.abs(gesture.x - event.clientX) * 1.25) return;
       gesture.active = true;
+      // Count movement beyond the threshold even when the first event covers a fast swipe.
+      gesture.lastY = gesture.startY - Math.sign(gesture.startY - event.clientY) * 8;
       event.currentTarget.setPointerCapture(event.pointerId);
       clearTimeout(volumeTimer.current);
-      setShowVolume(true);
-      hapticSelection();
+      setGestureVolume(dockVolume.current);
     }
-    updateDockVolume(gesture.start + delta / Math.max(180, event.currentTarget.clientHeight * 0.65));
+    const delta = gesture.lastY - event.clientY;
+    gesture.lastY = event.clientY;
+    updateDockVolume(delta / Math.max(150, event.currentTarget.clientHeight * 0.6));
   };
 
   const onDockPointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -360,30 +371,33 @@ export default function StandByDock({
       onPointerMove={onDockPointerMove}
       onPointerUp={onDockPointerEnd}
       onPointerCancel={onDockPointerEnd}
-      onLostPointerCapture={onDockPointerEnd}
+      onLostPointerCapture={(event) => {
+        // Transferring implicit touch capture from a child to the dock also emits this event.
+        if (event.target === event.currentTarget) onDockPointerEnd(event);
+      }}
       onWheel={(event) => {
         const rect = event.currentTarget.getBoundingClientRect();
         if (event.clientX - rect.left > rect.width * 0.42 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-        setShowVolume(true);
-        updateDockVolume(dockVolume.current + (event.deltaY < 0 ? 0.035 : -0.035));
+        setGestureVolume(dockVolume.current);
+        updateDockVolume(event.deltaY < 0 ? 0.035 : -0.035);
         deferVolumeHide();
       }}
       onClick={() => {
         if (showBrightnessBar) setShowBrightnessBar(false);
       }}
     >
-      {showVolume && (
+      {gestureVolume !== null && (
         <div
           className="pointer-events-none absolute left-0 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-white/15 bg-black/80 px-2.5 py-3 shadow-xl"
           style={{ marginLeft: 'max(0.75rem, env(safe-area-inset-left, 0px))' }}
           role="meter" aria-label="Dock volume" aria-valuemin={0} aria-valuemax={100}
-          aria-valuenow={Math.round(playerState.volume * 100)}
+          aria-valuenow={Math.round(gestureVolume * 100)}
         >
-          <span className="text-[10px] tabular-nums text-white/80">{Math.round(playerState.volume * 100)}%</span>
+          <span className="text-[10px] tabular-nums text-white/80">{Math.round(gestureVolume * 100)}%</span>
           <div className="relative h-24 w-2 overflow-hidden rounded-full bg-white/15">
-            <div className="absolute inset-x-0 bottom-0 rounded-full bg-white" style={{ height: `${playerState.volume * 100}%` }} />
+            <div className="absolute inset-x-0 bottom-0 rounded-full bg-white" style={{ height: `${gestureVolume * 100}%` }} />
           </div>
-          {playerState.volume > 0 ? <Volume2 size={15} /> : <VolumeX size={15} />}
+          {gestureVolume > 0 ? <Volume2 size={15} /> : <VolumeX size={15} />}
         </div>
       )}
       {/* Absolute top controls with notch/cutout safe-area padding */}

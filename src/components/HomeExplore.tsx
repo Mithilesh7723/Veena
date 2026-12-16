@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Play, Pause, ChevronRight, Heart, Volume2,
-  Disc3, Radio, MoreHorizontal, Flame, Loader2,
+  Disc3, Radio, MoreHorizontal, Flame, Loader2, X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { orderMix } from '@/services/mixOrder';
@@ -13,6 +13,7 @@ import {
   CURATED_TRACKS,
   APPLE_CATEGORIES,
   saavnGetLaunchData,
+  saavnSearchArtists,
   saavnGetAlbumDetails,
   saavnGetPlaylistDetails,
   expandSparseCollectionDetails,
@@ -20,7 +21,7 @@ import {
   type SaavnCollectionItem,
   type SaavnLaunchData,
 } from '@/services/musicApi';
-import { getSelectedMusicLanguages, saavnSearchSongs } from '@/services/saavnApi';
+import { getSelectedMusicLanguages, isSaavnPlaceholderImage, saavnSearchSongs } from '@/services/saavnApi';
 import {
   buildPersonalizedHomeFeed,
   localRotationDay,
@@ -35,6 +36,62 @@ import { CachedImage } from './ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
 import MarqueeText from '@/components/ui/MarqueeText';
 import CollectionDetailModal from './CollectionDetailModal';
+
+const LISTEN_NOW_ART = '/artwork/listen-now.webp';
+const normalizeArtistName = (name: string) => name.trim().normalize('NFKC').toLocaleLowerCase();
+
+function RecentlyPlayedDialog({ tracks, currentTrackId, onPlay, onClose }: {
+  tracks: Track[];
+  currentTrackId?: string;
+  onPlay: (track: Track) => void;
+  onClose: () => void;
+}) {
+  const dialogRef = React.useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    const unregister = registerBackHandler(() => {
+      onClose();
+      return true;
+    }, 320);
+    return () => {
+      if (dialog?.open) dialog.close();
+      unregister();
+    };
+  }, [onClose]);
+
+  return createPortal(
+    <dialog ref={dialogRef} aria-labelledby="recently-played-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      className="m-auto w-[calc(100%-2rem)] max-w-xl rounded-3xl border border-white/10 bg-[#101014] p-0 text-white shadow-2xl backdrop:bg-black/75"
+    >
+      <div className="flex max-h-[min(82vh,44rem)] flex-col">
+        <div className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
+          <h2 id="recently-played-title" className="text-lg font-bold">Recently Played</h2>
+          <button type="button" onClick={onClose} aria-label="Close listening history" className="rounded-full bg-white/5 p-2.5 text-white/70 hover:text-white">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="min-h-0 overflow-y-auto overscroll-contain p-3">
+          {tracks.map((track) => (
+            <button key={track.id} type="button" onClick={() => onPlay(track)}
+              className="flex w-full items-center gap-3 rounded-xl p-2 text-left hover:bg-white/5"
+              aria-current={track.id === currentTrackId ? 'true' : undefined}>
+              <CachedImage src={track.artworkUrl} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" />
+              <span className="min-w-0 flex-1">
+                <span className={cn('block truncate text-sm font-semibold', track.id === currentTrackId && 'text-[#FA2D48]')}>{track.title}</span>
+                <span className="block truncate text-xs text-white/55">{track.artist}</span>
+              </span>
+              <Play size={16} className="shrink-0 text-white/50" />
+            </button>
+          ))}
+        </div>
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
 
 interface OgVinylCrate {
   id: string;
@@ -269,6 +326,7 @@ export default function HomeExplore({
   const [menuTrack, setMenuTrack] = React.useState<Track | null>(null);
   const [recentTracks, setRecentTracks] = useState<Track[]>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const closeHistory = React.useCallback(() => setShowHistory(false), []);
   useEffect(() => {
     let generation = 0;
     const refresh = () => {
@@ -560,6 +618,36 @@ export default function HomeExplore({
   const heroItems = dynamicHeroReleases;
   const currentHero = heroItems[activeHeroIdx % heroItems.length] || heroItems[0];
   const featuredHeroArtwork = heroItems[0]?.artworkUrl;
+  const portraitArtist = currentHero?.title === essentialsTitle
+    ? personalizedFeed?.topArtists[0]
+    : (currentHero?.tracks[0]?.artist || currentHero?.artist)?.split(',')[0]?.trim();
+  const portraitName = normalizeArtistName(portraitArtist || '');
+  const [heroPortrait, setHeroPortrait] = useState<{ name: string; url: string } | null>(null);
+  const [failedPortrait, setFailedPortrait] = useState('');
+  const portraitCache = React.useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!portraitName || !portraitArtist) return;
+    let active = true;
+    const findPortrait = (artists: SaavnCollectionItem[]) => artists.find(artist =>
+      artist.type === 'artist' && normalizeArtistName(artist.title) === portraitName &&
+      artist.artworkUrl && !isSaavnPlaceholderImage(artist.artworkUrl))?.artworkUrl;
+    const seeded = findPortrait(personalizedFeed?.forYouCollections || []);
+    const known = seeded || portraitCache.current.get(portraitName);
+    if (known) {
+      setHeroPortrait({ name: portraitName, url: known });
+      return;
+    }
+    void saavnSearchArtists(portraitArtist, 5).then(artists => {
+      const url = findPortrait(artists);
+      if (!url) return;
+      portraitCache.current.set(portraitName, url);
+      if (active) setHeroPortrait({ name: portraitName, url });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [portraitName, portraitArtist, personalizedFeed?.forYouCollections]);
+  const confirmedPortrait = heroPortrait?.name === portraitName && heroPortrait.url !== failedPortrait
+    ? heroPortrait.url : '';
+  const billboardArtwork = confirmedPortrait || LISTEN_NOW_ART;
   useEffect(() => setActiveHeroIdx(0), [featuredHeroArtwork]);
 
   const vinylPresents = React.useMemo(() => {
@@ -758,7 +846,7 @@ export default function HomeExplore({
           {/* Card-wide Ambient Artwork Canvas (Single GPU-cached blur layer) */}
           <div className="absolute inset-0 overflow-hidden pointer-events-none transform-gpu">
             <CachedImage
-              src={currentHero.artworkUrl}
+              src={LISTEN_NOW_ART}
               alt=""
               className="w-full h-full object-cover scale-125 blur-xl opacity-30 saturate-125 transform-gpu"
             />
@@ -771,10 +859,11 @@ export default function HomeExplore({
           <div className="relative flex flex-col short-land:flex-row lg:flex-row items-stretch h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px] overflow-hidden">
             {/* Billboard Image Banner */}
             <div className="lg:w-7/12 short-land:w-1/2 relative h-[270px] sm:h-[340px] short-land:h-full lg:h-full shrink-0 overflow-hidden order-1 short-land:order-2 lg:order-2">
-              <CachedImage
-                src={currentHero.artworkUrl}
-                alt={currentHero.title}
-                className="w-full h-full object-cover object-center transform scale-105 transition-transform duration-700 hover:scale-100"
+              <img
+                src={billboardArtwork}
+                alt={confirmedPortrait ? portraitArtist : ''}
+                onError={() => { if (confirmedPortrait) setFailedPortrait(confirmedPortrait); }}
+                className={cn('h-full w-full object-cover', confirmedPortrait ? 'object-[center_34%]' : 'object-center')}
               />
               {/* Smooth Liquid Glass Edge Gradients */}
               <div className="absolute inset-0 bg-gradient-to-t lg:bg-gradient-to-r from-transparent via-transparent to-black/20 pointer-events-none" />
@@ -1099,15 +1188,15 @@ export default function HomeExplore({
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white">Recently Played</h3>
           {recentTracks.length > 9 && (
-            <button type="button" onClick={() => setShowHistory(value => !value)}
-              aria-expanded={showHistory} className="text-xs font-semibold text-[#FA2D48]">
-              {showHistory ? 'Show less' : 'See all'}
+            <button type="button" onClick={() => setShowHistory(true)}
+              aria-haspopup="dialog" className="text-xs font-semibold text-[#FA2D48]">
+              See all
             </button>
           )}
         </div>
         {!recentTracks.length && <p className="text-sm text-white/55">Songs you listen to will appear here.</p>}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4 gap-2">
-          {(showHistory ? recentTracks : recentTracks.slice(0, 9)).map((track, idx) => {
+          {recentTracks.slice(0, 9).map((track, idx) => {
             const isCurrent = currentTrackId === track.id;
             return (
               <div
@@ -1302,6 +1391,13 @@ export default function HomeExplore({
         }}
         onClose={() => setOpenCollection(null)}
       />
+      {showHistory && (
+        <RecentlyPlayedDialog tracks={recentTracks} currentTrackId={currentTrackId} onClose={closeHistory}
+          onPlay={(track) => {
+            closeHistory();
+            onPlayTrack({ ...track, quality, isLossless: quality === 'lossless' });
+          }} />
+      )}
       {menuTrack && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[300] bg-black/35 backdrop-blur-[2px] veena-fade-in" onClick={() => setMenuTrack(null)}>
           <div

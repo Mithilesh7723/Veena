@@ -11,11 +11,13 @@ import {
   saavnSearchArtists,
   saavnTopSearches,
   fetchSearchSuggestions,
-  buildArtistMixTracks,
+  artistSearchKey,
+  loadCatalogArtistDetails,
   upgradeArtworkUrl,
   APPLE_CATEGORIES,
   type SearchResult,
   type SaavnCollectionItem,
+  type SaavnCollectionDetails,
 } from '@/services/musicApi';
 import type { AudioQuality, Track } from '@/types/music';
 import { hapticMedium, hapticSelection } from '@/services/haptics';
@@ -63,7 +65,8 @@ export default function SearchExplore({
   const [showSuggestions, setShowSuggestions] = useState(false);
 
   const [isSearching, setIsSearching] = useState(false);
-  const [loadingArtistMix, setLoadingArtistMix] = useState(false);
+  const [resolvedMix, setResolvedMix] = useState<{ key: string; details: SaavnCollectionDetails } | null>(null);
+  const [openMixDetails, setOpenMixDetails] = useState<SaavnCollectionDetails | null>(null);
   const [langVersion, setLangVersion] = useState(0);
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<SearchResult | null>(null);
@@ -242,20 +245,28 @@ export default function SearchExplore({
     };
   }, [activeTab, query]);
 
-  const handlePlayArtistMix = async (artist: SaavnCollectionItem, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (loadingArtistMix) return;
-    hapticMedium();
-    setLoadingArtistMix(true);
-    try {
-      const tracks = await buildArtistMixTracks(artist.id, quality);
-      const mix = orderMix(tracks, lastArtistMixOpener.current.get(artist.id));
-      if (mix.length) {
-        lastArtistMixOpener.current.set(artist.id, mix[0].id);
-        onSelectTrack(mix[0], mix, 'replace');
+  const topResult = results[0];
+  const exactArtist = artists.find(artist => artistSearchKey(artist.title) === artistSearchKey(query));
+  const mixKey = exactArtist ? JSON.stringify([exactArtist.id, artistSearchKey(query), quality, langVersion]) : '';
+  const readyMix = resolvedMix?.key === mixKey ? resolvedMix.details : null;
+  useEffect(() => {
+    if (!exactArtist || activeTab !== 'all') return;
+    const controller = new AbortController();
+    void loadCatalogArtistDetails(exactArtist, quality, controller.signal).then(details => {
+      if (!controller.signal.aborted && details && details.tracks.length >= 2) {
+        setResolvedMix({ key: mixKey, details });
       }
-    } finally {
-      setLoadingArtistMix(false);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [exactArtist, activeTab, quality, mixKey]);
+
+  const handlePlayArtistMix = (details: SaavnCollectionDetails, event: React.MouseEvent) => {
+    event.stopPropagation();
+    hapticMedium();
+    const mix = orderMix(details.tracks, lastArtistMixOpener.current.get(details.id));
+    if (mix.length) {
+      lastArtistMixOpener.current.set(details.id, mix[0].id);
+      onSelectTrack(mix[0], mix, 'replace');
     }
   };
 
@@ -263,13 +274,6 @@ export default function SearchExplore({
     hapticSelection();
     commitSearchText(sug);
   };
-
-  const topResult = results[0];
-  const primaryArtist = artists[0];
-  const artistMatchesQuery =
-    !!primaryArtist &&
-    (primaryArtist.title.toLowerCase().includes(query.trim().toLowerCase()) ||
-      query.trim().toLowerCase().includes(primaryArtist.title.toLowerCase().split(' ')[0] || ''));
 
   const displaySongs = activeTab === 'videos' ? videoResults : results;
   const hasAnyResults =
@@ -476,25 +480,22 @@ export default function SearchExplore({
       {query && hasAnyResults && (
         <div className="space-y-6 pb-12">
           {/* ALL TAB: Artist Essentials Mix Hero + Top Song */}
-          {activeTab === 'all' && (artistMatchesQuery || topResult) && (
+          {activeTab === 'all' && (readyMix || topResult) && (
             <div className="grid grid-cols-1 md:grid-cols-2 short-land:grid-cols-2 gap-3.5">
               {/* Matching Artist Hero + Auto-Queue Mix Card */}
-              {primaryArtist && artistMatchesQuery && (
+              {readyMix && exactArtist && (
                 <div
                   onClick={() => {
                     hapticSelection();
-                    setOpenCollection(primaryArtist);
+                    setOpenMixDetails(readyMix);
+                    setOpenCollection(exactArtist);
                   }}
                   className="group relative flex items-center gap-4 p-4 short-land:p-3 rounded-2xl bg-gradient-to-br from-[#FA2D48]/15 via-[#0E0E13] to-[#0B0B0F] border border-[#FA2D48]/30 cursor-pointer hover:border-[#FA2D48]/60 transition-colors shadow-[0_12px_40px_rgba(0,0,0,0.6)]"
                 >
                   <div className="w-20 h-20 sm:w-24 sm:h-24 short-land:w-16 short-land:h-16 rounded-full overflow-hidden flex-shrink-0 bg-black/50 border border-white/20 shadow-xl">
                     <CachedImage
-                      src={
-                        primaryArtist.artworkUrl && !/share-image|default/i.test(primaryArtist.artworkUrl)
-                          ? primaryArtist.artworkUrl
-                          : (topResult?.artworkUrl || primaryArtist.artworkUrl)
-                      }
-                      alt={primaryArtist.title}
+                      src={readyMix.artistImageUrl || exactArtist.artworkUrl}
+                      alt={exactArtist.title}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                     />
                   </div>
@@ -504,23 +505,18 @@ export default function SearchExplore({
                     </span>
                     <MarqueeText
                       as="h3"
-                      text={primaryArtist.title}
-                      active={loadingArtistMix}
+                      text={exactArtist.title}
                       className="text-lg sm:text-xl short-land:text-base font-extrabold text-white"
                     />
                     <div className="flex items-center gap-2 pt-0.5">
                       <button
-                        onClick={(e) => handlePlayArtistMix(primaryArtist, e)}
+                        onClick={(e) => handlePlayArtistMix(readyMix, e)}
                         className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#FA2D48] hover:bg-[#ff3b53] text-white text-xs font-bold shadow-md active:scale-95 transition-all whitespace-nowrap shrink-0"
                       >
-                        {loadingArtistMix ? (
-                          <Loader2 size={12} className="animate-spin shrink-0" />
-                        ) : (
-                          <Play size={12} fill="currentColor" className="shrink-0" />
-                        )}
+                        <Play size={12} fill="currentColor" className="shrink-0" />
                         <span>Play Mix</span>
                       </button>
-                      <span className="text-[11px] text-white/50 whitespace-nowrap">Artist Mix</span>
+                      <span className="text-[11px] text-white/50 whitespace-nowrap">{readyMix.tracks.length} tracks</span>
                     </div>
                   </div>
                 </div>
@@ -772,13 +768,15 @@ export default function SearchExplore({
       {/* Collection Detail Drawer (Album / Playlist / Artist) */}
       <CollectionDetailModal
         collection={openCollection}
+        prefetchedArtistDetails={openMixDetails}
         quality={quality}
         currentTrackId={currentTrackId}
         onPlayTracks={(tracks, title, art) => {
+          setOpenMixDetails(null);
           setOpenCollection(null);
           onPlayAlbum?.(tracks, title, art);
         }}
-        onClose={() => setOpenCollection(null)}
+        onClose={() => { setOpenMixDetails(null); setOpenCollection(null); }}
       />
 
       {/* Context Menu */}

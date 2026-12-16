@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { isLiveRadioTrack } from '@/types/music';
 import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
@@ -41,7 +42,7 @@ import { engine } from '@/services/audioEngine';
 import { publishPlaybackProgress } from '@/services/playbackProgress';
 import { buildTrack, fetchLyrics, sessionRadio, buildSearchDedupKey, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
 import { hapticSelection, hapticLight, hapticSuccess } from '@/services/haptics';
-import { mediaNotificationService } from '@/services/mediaNotification';
+import { mediaNotificationService, NativeMediaNotification } from '@/services/mediaNotification';
 import { partyClient, type PartyConnectionState } from '@/services/partySync';
 import { vLock } from '@/services/vLock';
 import {
@@ -462,6 +463,73 @@ export default function App() {
     setPlayerState(prev => ({ ...prev, ...patch }));
   }, []);
 
+  const androidVolume = Capacitor.getPlatform() === 'android';
+  const nativeVolumeAvailable = useRef(androidVolume);
+  const pendingVolume = useRef<number | null>(null);
+  const changingVolume = useRef(false);
+  const latestVolumeAt = useRef(0);
+  const controlVolume = useRef(playerState.volume);
+  controlVolume.current = playerState.volume;
+  const changePlaybackVolume = useCallback((volume: number) => {
+    const level = Math.max(0, Math.min(1, volume));
+    controlVolume.current = level;
+    updateState({ volume: level });
+    if (!nativeVolumeAvailable.current) {
+      engine.setVolume(level);
+      return;
+    }
+
+    latestVolumeAt.current = performance.now();
+    pendingVolume.current = level;
+    if (changingVolume.current) return;
+    changingVolume.current = true;
+    void (async () => {
+      try {
+        while (pendingVolume.current !== null) {
+          const next = pendingVolume.current;
+          pendingVolume.current = null;
+          await NativeMediaNotification.setMediaVolume({ level: next });
+          if (engine.volume !== 1) engine.setVolume(1);
+        }
+      } catch {
+        nativeVolumeAvailable.current = false;
+        pendingVolume.current = null;
+        engine.setVolume(controlVolume.current);
+      } finally {
+        changingVolume.current = false;
+      }
+    })();
+  }, [updateState]);
+
+  useEffect(() => {
+    if (!androidVolume) return;
+    let active = true;
+    let reading = false;
+    const read = async () => {
+      if (reading || changingVolume.current || document.hidden || !nativeVolumeAvailable.current) return;
+      const pendingSince = latestVolumeAt.current;
+      if (pendingSince && performance.now() - pendingSince < 850) return;
+      reading = true;
+      try {
+        const { level } = await NativeMediaNotification.getMediaVolume();
+        if (!active || changingVolume.current || pendingSince !== latestVolumeAt.current ||
+            Math.abs(controlVolume.current - level) < 0.001) return;
+        controlVolume.current = level;
+        updateState({ volume: level });
+      } catch {
+        nativeVolumeAvailable.current = false;
+      } finally {
+        reading = false;
+      }
+    };
+    void read();
+    const timer = window.setInterval(read, 850);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [androidVolume, updateState]);
+
   useEffect(() => {
     const track = playerState.currentTrack;
     if (!track || isLiveRadioTrack(track) || !playerState.isPlaying || !autoplayRadio) return;
@@ -846,7 +914,7 @@ export default function App() {
       engine.setQuality(DEFAULT_STATE.quality);
       engine.setLosslessHz(DEFAULT_STATE.losslessHz);
       updateState({
-        volume: engine.volume,
+        volume: androidVolume ? controlVolume.current : engine.volume,
         isMuted: engine.muted,
         shuffle: engine.shuffle,
         repeat: engine.repeat,
@@ -1555,18 +1623,14 @@ export default function App() {
         case 'ArrowUp': {
           e.preventDefault();
           hapticLight();
-          const nextVol = Math.min(1, Math.round((engine.volume + 0.05) * 100) / 100);
-          engine.setVolume(nextVol);
-          updateState({ volume: nextVol });
+          changePlaybackVolume(controlVolume.current + 0.08);
           break;
         }
 
         case 'ArrowDown': {
           e.preventDefault();
           hapticLight();
-          const nextVol = Math.max(0, Math.round((engine.volume - 0.05) * 100) / 100);
-          engine.setVolume(nextVol);
-          updateState({ volume: nextVol });
+          changePlaybackVolume(controlVolume.current - 0.08);
           break;
         }
 
@@ -2357,7 +2421,7 @@ export default function App() {
         onNext={handleNextTrack}
         onPrev={handlePrevTrack}
         onSeek={handleSeek}
-        onVolumeChange={(v) => { engine.setVolume(v); updateState({ volume: v }); }}
+        onVolumeChange={changePlaybackVolume}
         onToggleMute={() => { engine.toggleMute(); updateState({ isMuted: !playerState.isMuted }); }}
         onToggleShuffle={() => { engine.toggleShuffle(); updateState({ shuffle: !playerState.shuffle }); }}
         onCycleRepeat={() => { engine.cycleRepeat(); updateState({ repeat: engine.repeat }); }}
@@ -2390,7 +2454,7 @@ export default function App() {
             onNext={handleNextTrack}
             onPrev={handlePrevTrack}
             onSeek={handleSeek}
-            onVolumeChange={(v) => { engine.setVolume(v); updateState({ volume: v }); }}
+            onVolumeChange={changePlaybackVolume}
             onToggleMute={() => { engine.toggleMute(); updateState({ isMuted: !playerState.isMuted }); }}
             onToggleShuffle={() => { engine.toggleShuffle(); updateState({ shuffle: !playerState.shuffle }); }}
             onCycleRepeat={() => { engine.cycleRepeat(); updateState({ repeat: engine.repeat }); }}
@@ -2558,7 +2622,7 @@ export default function App() {
             onNext={handleNextTrack}
             onPrev={handlePrevTrack}
             onSeek={handleSeek}
-            onVolumeChange={(volume) => { engine.setVolume(volume); updateState({ volume }); }}
+            onVolumeChange={changePlaybackVolume}
             onToggleShuffle={() => { engine.toggleShuffle(); updateState({ shuffle: !playerState.shuffle }); }}
             onCycleRepeat={() => { engine.cycleRepeat(); updateState({ repeat: engine.repeat }); }}
             onOpenSleepTimer={() => setShowSleepTimer(true)}

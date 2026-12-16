@@ -1398,6 +1398,49 @@ public class MediaNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getMediaVolume(PluginCall call) {
+        updateMediaVolume(call, null);
+    }
+
+    @PluginMethod
+    public void setMediaVolume(PluginCall call) {
+        Double level = call.getDouble("level");
+        if (level == null || Double.isNaN(level) || Double.isInfinite(level)) {
+            call.reject("A valid volume level is required");
+            return;
+        }
+        updateMediaVolume(call, level);
+    }
+
+    private void updateMediaVolume(PluginCall call, Double level) {
+        AudioManager manager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        if (manager == null || manager.isVolumeFixed()) {
+            call.reject("Device media volume is unavailable");
+            return;
+        }
+
+        try {
+            final int stream = AudioManager.STREAM_MUSIC;
+            final int max = manager.getStreamMaxVolume(stream);
+            final int min = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? manager.getStreamMinVolume(stream) : 0;
+            if (max <= min) {
+                call.reject("Device media volume is unavailable");
+                return;
+            }
+            if (level != null) {
+                double normalized = Math.max(0, Math.min(1, level));
+                int index = min + (int) Math.round(normalized * (max - min));
+                if (index != manager.getStreamVolume(stream)) manager.setStreamVolume(stream, index, 0);
+            }
+            JSObject result = new JSObject();
+            result.put("level", (manager.getStreamVolume(stream) - min) / (double) (max - min));
+            call.resolve(result);
+        } catch (RuntimeException error) {
+            call.reject("Could not access Android media volume", error);
+        }
+    }
+
+    @PluginMethod
     public void getChargingStatus(PluginCall call) {
         boolean charging = lastChargingState;
         try {

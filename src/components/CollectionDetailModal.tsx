@@ -8,6 +8,7 @@ import {
   saavnGetPlaylistDetails,
   saavnGetArtistDetails,
   expandSparseCollectionDetails,
+  loadCatalogArtistDetails,
   saavnSearchArtists,
   searchAll,
   resolveFullTrackStream,
@@ -27,6 +28,7 @@ const AddToPlaylistModal = lazy(() => import('@/components/AddToPlaylistModal'))
 
 interface CollectionDetailModalProps {
   collection: SaavnCollectionItem | null;
+  prefetchedArtistDetails?: SaavnCollectionDetails | null;
   artistSource?: Track;
   onPlayTrack?: (track: SearchResult) => void;
   onPlayNext?: (track: SearchResult) => void;
@@ -98,6 +100,7 @@ async function loadArtistProfile(
 
 export default function CollectionDetailModal({
   collection,
+  prefetchedArtistDetails,
   artistSource,
   onPlayTrack,
   onPlayNext,
@@ -113,6 +116,7 @@ export default function CollectionDetailModal({
   const [artistProfile, setArtistProfile] = useState<SaavnCollectionItem | null>(null);
   const [details, setDetails] = useState<SaavnCollectionDetails | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [savedToLib, setSavedToLib] = useState(false);
   const [playlistSelection, setPlaylistSelection] = useState<{ title: string; tracks: Track[]; artworkUrl: string } | null>(null);
   const [artistPortraits, setArtistPortraits] = useState<Record<string, string>>({});
@@ -210,6 +214,11 @@ export default function CollectionDetailModal({
 
   useEffect(() => {
     if (!activeCollection) return;
+    if (prefetchedArtistDetails?.id === activeCollection.id && activeCollection.type === 'artist') {
+      setDetails(prefetchedArtistDetails);
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     setLoading(true);
     setDetails(null);
@@ -222,7 +231,7 @@ export default function CollectionDetailModal({
       } else if (activeCollection.type === 'artist') {
         res = artistSource
           ? await loadArtistProfile(activeCollection, artistSource, quality, controller.signal)
-          : await saavnGetArtistDetails(activeCollection.id, quality);
+          : await loadCatalogArtistDetails(activeCollection, quality, controller.signal);
       } else {
         res = await saavnGetPlaylistDetails(activeCollection.id, quality);
         res = await expandSparseCollectionDetails(res, activeCollection, quality);
@@ -236,7 +245,7 @@ export default function CollectionDetailModal({
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [activeCollection, artistSource, quality]);
+  }, [activeCollection, artistSource, quality, loadAttempt, prefetchedArtistDetails]);
 
   if (!activeCollection) {
     if (!artistSource) return null;
@@ -290,7 +299,7 @@ export default function CollectionDetailModal({
       )
     : rawSubtitle;
   const firstTrackArt = tracks.find((t) => t.artworkUrl)?.artworkUrl || '';
-  const artwork = artistSource && activeCollection.type === 'artist'
+  const artwork = activeCollection.type === 'artist'
     ? details?.artistImageUrl || activeCollection.artworkUrl
     : details?.artworkUrl || firstTrackArt || activeCollection.artworkUrl;
 
@@ -494,7 +503,11 @@ export default function CollectionDetailModal({
             ) : tracks.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-44 gap-2 text-white/40 text-center">
                 <Music size={26} />
-                <p className="text-xs">No playable tracks returned for this selection.</p>
+                <p className="text-xs">No playable tracks are available for this selection.</p>
+                <button type="button" onClick={() => setLoadAttempt(attempt => attempt + 1)}
+                  className="rounded-full border border-white/15 px-3 py-1.5 text-xs font-semibold text-white/75">
+                  Retry
+                </button>
               </div>
             ) : (
               <>

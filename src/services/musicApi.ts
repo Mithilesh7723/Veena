@@ -1251,7 +1251,7 @@ const FM_STATIONS: RadioStation[] = [
     id: 'india_vividh_bharati',
     name: 'Vividh Bharati',
     description: 'Hindi film music and entertainment · Akashvani',
-    artworkUrl: '',
+    artworkUrl: '/artwork/stations/vividh-bharati.webp',
     streamUrl: 'https://air.pc.cdn.bitgravity.com/air/live/pbaudio001/playlist.m3u8',
     backupStreamUrls: ['https://radio.wavespb.com/live/146ed6ec6dea5a24/146ed6ec6dea5a24.m3u8'],
     genre: 'Hindi',
@@ -1261,7 +1261,7 @@ const FM_STATIONS: RadioStation[] = [
     id: 'india_radio_maharani',
     name: 'Radio Maharani 89.6 FM',
     description: 'Faridabad · Regional music and talk',
-    artworkUrl: '',
+    artworkUrl: '/artwork/stations/radio-maharani.webp',
     streamUrl: 'https://streamasiacdn.atc-labs.com/radiomaharani.aac',
     genre: 'Haryanvi · Hindi · Punjabi',
     isLive: true,
@@ -1271,7 +1271,7 @@ const FM_STATIONS: RadioStation[] = [
     id: 'india_radio_rimjhim',
     name: 'Radio Rimjhim 90.4 FM',
     description: 'Community radio · Gopalganj, Bihar',
-    artworkUrl: '',
+    artworkUrl: '/artwork/stations/radio-rimjhim.webp',
     streamUrl: 'https://streamasiacdn.atc-labs.com/radiorimjhim.aac',
     genre: 'Bhojpuri · Hindi',
     isLive: true,
@@ -1280,7 +1280,7 @@ const FM_STATIONS: RadioStation[] = [
     id: 'punjabi_radio_usa',
     name: 'Punjabi Radio USA 92.3 FM',
     description: 'Punjabi music, Gurbani and news',
-    artworkUrl: '',
+    artworkUrl: '/artwork/stations/punjabi-radio.webp',
     streamUrl: 'https://s5.voscast.com:9281/stream',
     genre: 'Punjabi',
     isLive: true,
@@ -1290,7 +1290,7 @@ const FM_STATIONS: RadioStation[] = [
     id: 'english_classic_fm',
     name: 'Classic FM',
     description: 'Classical music and presenters · United Kingdom',
-    artworkUrl: '',
+    artworkUrl: '/artwork/stations/classic-fm.webp',
     streamUrl: 'https://media-ssl.musicradio.com/ClassicFM',
     genre: 'English',
     isLive: true,
@@ -1384,20 +1384,53 @@ export async function fetchSearchSuggestions(query: string, signal?: AbortSignal
   return Array.from(merged.values()).slice(0, 6);
 }
 
-export async function buildArtistMixTracks(artistId: string, quality: AudioQuality = 'high'): Promise<SearchResult[]> {
-  const details = await saavnGetArtistDetails(artistId, quality);
-  if (!details || details.tracks.length === 0) return [];
-  const seedTrack = details.tracks[0];
-  const reco = seedTrack?.id ? await saavnGetRecommendations(seedTrack.id, quality) : [];
-  const combined = [...details.tracks];
-  const seen = new Set(combined.map((t) => t.id));
-  for (const r of reco) {
-    if (!seen.has(r.id)) {
-      seen.add(r.id);
-      combined.push(r);
+export function artistSearchKey(name: string) {
+  return name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export async function loadCatalogArtistDetails(
+  artist: SaavnCollectionItem,
+  quality: AudioQuality = 'high',
+  signal?: AbortSignal,
+): Promise<SaavnCollectionDetails | null> {
+  const details = artist.id ? await saavnGetArtistDetails(artist.id, quality) : null;
+  if (signal?.aborted) return null;
+  const targetName = artistSearchKey(artist.title);
+  if (!targetName || targetName === 'unknown artist') return details;
+  const targetId = artist.id.replace(/^art_/, '');
+
+  const seen = new Set<string>();
+  const tracks: SearchResult[] = [];
+  const append = (hit: SearchResult) => {
+    if (!hit.id || !(hit.streamUrl || hit.saavnId || hit.ytVideoId)) return;
+    const key = buildSearchDedupKey(hit);
+    if (seen.has(key)) return;
+    seen.add(key);
+    tracks.push(hit);
+  };
+  details?.tracks.forEach(append);
+  if (tracks.length < 2) {
+    const candidates = await saavnSearchSongs(artist.title, quality, 25, signal);
+    if (signal?.aborted) return null;
+    for (const hit of candidates) {
+      const matchesCredit = hit.artists?.some(credit =>
+        (targetId && credit.id?.replace(/^art_/, '') === targetId) || artistSearchKey(credit.name) === targetName);
+      if (matchesCredit || hit.artist.split(',').some(name => artistSearchKey(name) === targetName)) append(hit);
     }
   }
-  return combined.slice(0, 30);
+
+  if (!tracks.length) return details;
+  const portrait = details?.artistImageUrl || artist.artworkUrl;
+  return {
+    id: artist.id,
+    type: 'artist',
+    title: artist.title,
+    subtitle: artist.subtitle,
+    artworkUrl: portrait,
+    artistImageUrl: portrait,
+    topAlbums: details?.topAlbums,
+    tracks: tracks.slice(0, 30),
+  };
 }
 
 const warmedYtKeys = new Map<string, number>();
