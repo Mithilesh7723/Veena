@@ -26,6 +26,7 @@ interface QueueDrawerProps {
   likedTrackIds?: Set<string>;
   onToggleLikeTrack?: (track: Track) => Promise<boolean> | boolean | void;
   autoplayRadio?: boolean;
+  autoplayLoading?: boolean;
   onToggleAutoplayRadio?: () => void;
 }
 
@@ -43,6 +44,7 @@ export default function QueueDrawer({
   likedTrackIds,
   onToggleLikeTrack,
   autoplayRadio = true,
+  autoplayLoading = false,
   onToggleAutoplayRadio,
 }: QueueDrawerProps) {
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -88,7 +90,7 @@ export default function QueueDrawer({
     if (!container) return;
     const el = container.querySelector(`[data-queue-index="${queueIndex}"]`) as HTMLElement | null;
     if (!el) return;
-    const targetTop = Math.max(0, el.offsetTop - container.clientHeight / 2 + el.offsetHeight / 2);
+    const targetTop = Math.max(0, container.scrollTop + el.getBoundingClientRect().top - container.getBoundingClientRect().top - (container.clientHeight - el.offsetHeight) / 2);
     if (!didInitialScrollRef.current) {
       didInitialScrollRef.current = true;
       container.scrollTop = targetTop;
@@ -497,6 +499,16 @@ export default function QueueDrawer({
             </p>
           </div>
 
+          {queue.length > 0 && onToggleAutoplayRadio && (
+            <button type="button" onPointerDown={(event) => event.stopPropagation()}
+              aria-pressed={autoplayRadio}
+              onClick={() => { hapticSelection(); onToggleAutoplayRadio(); }}
+              title="Automatically queue similar tracks when reaching the end"
+              className={cn('flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs font-semibold',
+                autoplayRadio ? 'bg-[#FA2D48]/15 border-[#FA2D48]/40 text-[#FA2D48]' : 'bg-white/5 border-white/10 text-white/50')}>
+              <Radio size={12} /><span>Autoplay</span>
+            </button>
+          )}
           <div
             className="flex items-center gap-2 shrink-0"
             onPointerDown={(e) => e.stopPropagation()}
@@ -554,7 +566,9 @@ export default function QueueDrawer({
               const isCurrent = idx === queueIndex;
               const isHistory = idx < queueIndex;
               const isFirstHistory = idx === 0 && historyCount > 0;
-              const isFirstUpNext = idx === queueIndex + 1;
+              const isAutoplay = track.queueOrigin === 'autoplay';
+              const startsSection = idx > queueIndex && (idx === queueIndex + 1 ||
+                isAutoplay !== (queue[idx - 1]?.queueOrigin === 'autoplay'));
               const isBeingDragged = idx === activeDragIndex;
 
               let translateY = 0;
@@ -591,35 +605,15 @@ export default function QueueDrawer({
                     </div>
                   )}
 
-                  {isFirstUpNext && (
-                    <div className="flex items-center justify-between px-1.5 pt-2.5 pb-1">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-white/45">
-                        Up Next · {upNextCount}
-                      </span>
-                      {onToggleAutoplayRadio && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            hapticSelection();
-                            onToggleAutoplayRadio();
-                          }}
-                          className={cn(
-                            'flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all active:scale-95',
-                            autoplayRadio
-                              ? 'bg-[#FA2D48]/15 border-[#FA2D48]/40 text-[#FA2D48]'
-                              : 'bg-white/[0.06] border-white/10 text-white/50 hover:text-white/80'
-                          )}
-                          title="Automatically queue similar tracks when reaching the end"
-                        >
-                          <Radio size={11} />
-                          <span>Autoplay</span>
-                        </button>
-                      )}
+                  {startsSection && (
+                    <div className="px-1.5 pt-2.5 pb-1 text-[10px] font-mono font-bold uppercase tracking-widest text-white/45">
+                      {isAutoplay ? 'Autoplay picks' : 'Up Next'}
                     </div>
                   )}
 
                   <div
                     data-queue-index={idx}
+                    data-queue-origin={track.queueOrigin}
                     onClick={() => {
                       if (isBeingDragged) return;
                       hapticSelection();
@@ -775,29 +769,10 @@ export default function QueueDrawer({
               );
             })
           )}
-          {queue.length > 0 && upNextCount === 0 && onToggleAutoplayRadio && (
-            <div className="flex items-center justify-between px-2 pt-3 pb-1 border-t border-white/[0.06] mt-2">
-              <span className="text-[11px] font-medium text-white/45">
-                Continue playing similar tracks
-              </span>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  hapticSelection();
-                  onToggleAutoplayRadio();
-                }}
-                className={cn(
-                  'flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all active:scale-95',
-                  autoplayRadio
-                    ? 'bg-[#FA2D48]/15 border-[#FA2D48]/40 text-[#FA2D48]'
-                    : 'bg-white/[0.06] border-white/10 text-white/50 hover:text-white/80'
-                )}
-                title="Automatically queue similar tracks when reaching the end"
-              >
-                <Radio size={11} />
-                <span>Autoplay</span>
-              </button>
-            </div>
+          {queue.length > 0 && autoplayRadio && !queue.slice(queueIndex + 1).some(track => track.queueOrigin === 'autoplay') && (
+            <p role="status" className="px-2 py-3 text-xs text-white/50">
+              {autoplayLoading ? 'Finding fresh Autoplay picks…' : 'No fresh Autoplay picks available.'}
+            </p>
           )}
         </div>
       </div>

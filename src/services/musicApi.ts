@@ -106,6 +106,7 @@ export function upgradeArtworkUrl(url?: string): string {
 export interface SearchResult {
   id: string;
   saavnId?: string;
+  isrc?: string;
   title: string;
   artist: string;
   album: string;
@@ -660,6 +661,7 @@ export async function buildTrack(
 
   return {
     id: result.id,
+    isrc: result.isrc,
     language: result.saavnId ? result.genre : undefined,
     title: result.title,
     artist: result.artist,

@@ -1,3 +1,4 @@
+import { distinctRecordings, sameRecording } from '@/services/recordingIdentity';
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -30,7 +31,7 @@ import {
   loadListeningTaste,
   rankLaunchFeed,
 } from '@/services/recommendationEngine';
-import { recommendationWindow } from '@/services/musicRelevance';
+import { musicStyles, radioCompatibility, recommendationWindow } from '@/services/musicRelevance';
 import DiscCascadeCarousel, { type DiscCascadeItem } from '@/components/ui/disc-cascade-carousel';
 import { CachedImage } from './ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
@@ -365,7 +366,7 @@ export default function HomeExplore({
       return null;
     }
   });
-  const essentials = React.useMemo(() => personalizedFeed?.artistEssentials ?? [], [personalizedFeed]);
+  const essentials = React.useMemo(() => distinctRecordings(personalizedFeed?.artistEssentials ?? []), [personalizedFeed]);
   const essentialsTitle = essentials.length ? `${personalizedFeed?.topArtists[0]} Essentials` : '';
   const [openCollection, setOpenCollection] = useState<SaavnCollectionItem | null>(null);
 
@@ -427,7 +428,7 @@ export default function HomeExplore({
   const [menuPos, setMenuPos] = React.useState<{x:number;y:number}>({x:0,y:0});
   const longPressTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTriggeredRef = React.useRef(false);
-  const [activeHeroIdx, setActiveHeroIdx] = useState(0);
+  const [activeHeroKey, setActiveHeroKey] = useState<string | null>(null);
   const [activeVinylIdx, setActiveVinylIdx] = useState(0);
   const [localLikedIds, setLocalLikedIds] = useState<Set<string>>(new Set());
   const likedIds = propLikedIds ?? localLikedIds;
@@ -435,7 +436,7 @@ export default function HomeExplore({
   const [touchStartY, setTouchStartY] = useState<number | null>(null);
   const [listenerName, setListenerName] = useState(() => {
     try {
-      return localStorage.getItem('veena_party_user_name') || '';
+      return localStorage.getItem('veena_profile_display_name')?.trim() || '';
     } catch (_) {
       return '';
     }
@@ -444,7 +445,7 @@ export default function HomeExplore({
   useEffect(() => {
     const syncName = () => {
       try {
-        setListenerName(localStorage.getItem('veena_party_user_name') || '');
+        setListenerName(localStorage.getItem('veena_profile_display_name')?.trim() || '');
       } catch (_) {}
     };
     window.addEventListener('storage', syncName);
@@ -489,138 +490,139 @@ export default function HomeExplore({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const isWatermarkedEditorialArt = (url?: string) => !url || /\/editorial\/|saavn.*logo/i.test(url);
-
   const dynamicHeroReleases = React.useMemo(() => {
-    const dynamicItems: Array<{
+    type Card = {
+      key: string;
+      kind: 'artist' | 'mix' | 'rotation' | 'rediscover' | 'release';
       eyebrow: string;
       title: string;
       artist: string;
+      featuredArtist?: string;
       description: string;
-      artworkUrl: string;
       tracks: Track[];
       collection?: SaavnCollectionItem;
-    }> = [];
+    };
+    const cards: Card[] = [];
+    const featuredNames = new Set<string>();
+    const featuredTracks: Track[] = [];
+    const titles = new Set<string>();
+    const limit = personalizedFeed?.hasPersonalization ? 5 : 3;
 
-    const heroSlots = personalizedFeed?.hasPersonalization ? 5 : 3;
-    const leadIndex = essentials.findIndex(track => !isWatermarkedEditorialArt(track.artworkUrl));
-    if (leadIndex >= 0) {
-      const lead = essentials[leadIndex];
-      dynamicItems.push({
+    const add = (card: Card) => {
+      if (cards.length >= limit || titles.has(normalizeArtistName(card.title))) return false;
+      const lead = card.tracks[0];
+      const subject = card.featuredArtist || (lead?.artist || card.artist).split(',')[0];
+      const name = normalizeArtistName(subject);
+      if (name && featuredNames.has(name)) return false;
+      if (lead && featuredTracks.some(track => sameRecording(track, lead))) return false;
+      cards.push({ ...card, tracks: distinctRecordings(card.tracks) });
+      titles.add(normalizeArtistName(card.title));
+      if (name) featuredNames.add(name);
+      if (lead) featuredTracks.push(lead);
+      return true;
+    };
+
+    const artist = personalizedFeed?.topArtists[0];
+    const essentialLead = essentials[0];
+    if (artist && essentialLead) {
+      add({
+        key: 'artist:' + normalizeArtistName(artist),
+        kind: 'artist',
         eyebrow: 'ARTIST ESSENTIALS',
         title: essentialsTitle,
-        artist: personalizedFeed?.topArtists[0] || lead.artist,
-        description: `Today’s selection opens with “${lead.title}”.`,
-        artworkUrl: lead.artworkUrl,
-        tracks: [...essentials.slice(leadIndex), ...essentials.slice(0, leadIndex)],
+        artist,
+        featuredArtist: artist,
+        description: `Start with “${essentialLead.title}”.`,
+        tracks: essentials,
       });
     }
 
-    // 1. User-personalized Hero posters first (from history, likes, top artists & taste archetype)
-    if (personalizedFeed?.hasPersonalization && personalizedFeed.heroItems.length > 0) {
-      for (const h of personalizedFeed.heroItems) {
-        if (!isWatermarkedEditorialArt(h.artworkUrl) && !dynamicItems.some(item => item.artworkUrl === h.artworkUrl)) {
-          dynamicItems.push(h);
-        }
-        if (dynamicItems.length >= heroSlots - 1) break;
+    const toHeroTrack = (song: SaavnLaunchData['trendingSongs'][number]): Track => ({
+      id: song.id,
+      isrc: song.isrc,
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      artworkUrl: song.artworkUrl,
+      streamUrl: song.streamUrl,
+      duration: song.duration,
+      source: song.ytVideoId ? 'youtube' : 'lossless',
+      quality: 'lossless',
+      ytVideoId: song.ytVideoId,
+      language: song.saavnId ? song.genre : undefined,
+    });
+    const trending = distinctRecordings((launchData?.trendingSongs ?? []).map(toHeroTrack));
+    const recommendations = distinctRecordings(personalizedFeed?.recommendedTracks ?? []);
+    const addMix = () => {
+      for (const lead of recommendations) {
+        const compatible = recommendations.filter(track => !sameRecording(track, lead) && radioCompatibility(lead, track) > 0);
+        if (!compatible.length) continue;
+        if (add({
+          key: 'mix:' + lead.id, kind: 'mix', eyebrow: 'BASED ON YOUR LISTENING',
+          title: `More like ${lead.title}`, artist: lead.artist,
+          description: 'A mix of related tracks.',
+          tracks: [lead, ...compatible].slice(0, 12),
+        })) break;
       }
-    }
+    };
+    const addRotation = () => {
+      for (const track of trending) {
+        if (add({
+          key: 'track:' + track.id, kind: 'rotation', eyebrow: 'IN ROTATION',
+          title: track.title, artist: track.artist,
+          description: track.album || 'Popular in your listening languages.',
+          tracks: [track],
+        })) break;
+      }
+    };
+    addMix();
+    addRotation();
 
-    // 2. Blend clean official record-label album releases (never JioSaavn watermarked /editorial/ covers in Hero)
-    const cleanAlbums = [
-      ...(launchData?.albums || []),
-      ...(launchData?.playlists || []),
-      ...(launchData?.charts || []),
-    ].filter(
-      (c, idx, arr) =>
-        c &&
-        c.id &&
-        !isWatermarkedEditorialArt(c.artworkUrl) &&
-        !dynamicItems.some((d) => d.collection?.id === c.id) &&
-        arr.findIndex((x) => x.id === c.id) === idx
-    );
-
-    if (cleanAlbums.length > 0) {
-      cleanAlbums.slice(0, Math.max(0, heroSlots - dynamicItems.length)).forEach((col, idx) => {
-        const prefix =
-          dynamicItems.length > 0
-            ? 'NEW EDITION · STUDIO CUTS'
-            : idx === 0
-            ? 'VEENA PREMIERE · FRESH RELEASE'
-            : 'NEW EDITION · HI-RES AUDIO';
-        dynamicItems.push({
-          eyebrow: prefix,
-          title: col.title,
-          artist: col.subtitle || 'Featured Release',
-          description: `Stream "${col.title}" mastered cleanly for uninterrupted listening across every room and road.`,
-          artworkUrl: col.artworkUrl,
-          tracks: [],
-          collection: col,
-        });
+    const rediscovered = personalizedFeed?.heroItems.find(item => item.eyebrow === 'REDISCOVER')?.tracks[0];
+    if (rediscovered) {
+      add({
+        key: 'rediscover:' + rediscovered.id, kind: 'rediscover', eyebrow: 'REDISCOVER',
+        title: rediscovered.title, artist: rediscovered.artist,
+        description: 'From your listening history.',
+        tracks: [rediscovered],
       });
     }
 
-    // Fill remaining Hero slots from clean trending song album artwork instead of watermarked editorial covers
-    const cleanTrendingSongs = (launchData?.trendingSongs || []).filter(
-      (s, idx, arr) =>
-        s &&
-        s.id &&
-        !isWatermarkedEditorialArt(s.artworkUrl) &&
-        arr.findIndex((x) => x.id === s.id) === idx
-    );
-
-    for (let i = 0; i < cleanTrendingSongs.length && dynamicItems.length < heroSlots; i++) {
-      const lead = cleanTrendingSongs[i];
-      if (dynamicItems.some((d) => d.title.toLowerCase() === lead.title.toLowerCase())) continue;
-      const ordered = [lead, ...cleanTrendingSongs.filter((s) => s.id !== lead.id)].slice(0, 12);
-      const tracks: Track[] = ordered.map((s) => ({
-        id: s.id,
-        title: s.title,
-        artist: s.artist || 'Featured Artist',
-        album: s.album || lead.title,
-        artworkUrl: s.artworkUrl || lead.artworkUrl || '',
-        streamUrl: s.streamUrl || '',
-        duration: s.duration || 210,
-        source: 'lossless',
-        quality: 'lossless',
-        isLossless: true,
-        ytVideoId: s.ytVideoId,
-        language: s.saavnId ? s.genre : undefined,
-      }));
-      dynamicItems.push({
-        eyebrow: dynamicItems.length === 0 ? 'VEENA PREMIERE · TRENDING NOW' : 'VEENA STUDIO · HOT ROTATION',
-        title: lead.title,
-        artist: lead.artist || 'Featured Artist',
-        description: `Listen to "${lead.title}" by ${lead.artist || 'top artists'} along with today's hottest studio cuts.`,
-        artworkUrl: lead.artworkUrl || '',
-        tracks,
-      });
+    for (const collection of launchData?.albums ?? []) {
+      if (collection.type !== 'album' || collection.songCount === 0) continue;
+      if (add({
+        key: 'release:' + collection.id, kind: 'release', eyebrow: 'NEW RELEASE',
+        title: collection.title, artist: collection.subtitle || 'Album',
+        description: 'Listen to the release.',
+        tracks: [], collection,
+      })) break;
+    }
+    // Smaller catalogs can still surface other distinct tracks without repeating a feature.
+    while (cards.length < limit) {
+      const previous = cards.length;
+      addRotation();
+      if (previous === cards.length) break;
     }
 
-    if (!dynamicItems.length) {
-      const recent = recentTracks.find(track => track.source !== 'local' && track.duration > 0 &&
-        !isWatermarkedEditorialArt(track.artworkUrl));
+    if (!cards.length) {
+      const recent = recentTracks.find(track => track.source !== 'local' && track.duration > 0);
       if (recent) {
-        dynamicItems.push({
-          eyebrow: 'RECENTLY PLAYED',
-          title: recent.title,
-          artist: recent.artist,
+        add({
+          key: 'recent:' + recent.id, kind: 'rediscover', eyebrow: 'RECENTLY PLAYED',
+          title: recent.title, artist: recent.artist,
           description: 'Play it again from your listening history.',
-          artworkUrl: recent.artworkUrl,
           tracks: [recent],
         });
       }
     }
-    return dynamicItems;
+    return cards;
   }, [launchData, personalizedFeed, essentials, essentialsTitle, recentTracks]);
 
-  // Keep alias compatible with dot indicators & JSX below
-  const heroItems = dynamicHeroReleases;
-  const currentHero = heroItems[activeHeroIdx % heroItems.length] || heroItems[0];
-  const featuredHeroArtwork = heroItems[0]?.artworkUrl;
-  const portraitArtist = currentHero?.title === essentialsTitle
-    ? personalizedFeed?.topArtists[0]
-    : (currentHero?.tracks[0]?.artist || currentHero?.artist)?.split(',')[0]?.trim();
+  const [swipingHeroItems, setSwipingHeroItems] = useState<typeof dynamicHeroReleases | null>(null);
+  const heroItems = swipingHeroItems ?? dynamicHeroReleases;
+  const activeHeroIdx = Math.max(0, heroItems.findIndex(item => item.key === activeHeroKey));
+  const currentHero = heroItems[activeHeroIdx];
+  const portraitArtist = currentHero?.kind === 'artist' ? currentHero.featuredArtist : undefined;
   const portraitName = normalizeArtistName(portraitArtist || '');
   const [heroPortrait, setHeroPortrait] = useState<{ name: string; url: string } | null>(null);
   const [failedPortrait, setFailedPortrait] = useState('');
@@ -648,7 +650,11 @@ export default function HomeExplore({
   const confirmedPortrait = heroPortrait?.name === portraitName && heroPortrait.url !== failedPortrait
     ? heroPortrait.url : '';
   const billboardArtwork = confirmedPortrait || LISTEN_NOW_ART;
-  useEffect(() => setActiveHeroIdx(0), [featuredHeroArtwork]);
+  const billboardTreatment = currentHero?.kind === 'mix' ? 'brightness(1.2) hue-rotate(332deg)'
+    : currentHero?.kind === 'release' ? 'brightness(1.25) hue-rotate(35deg)'
+    : currentHero?.kind === 'rediscover' ? 'sepia(.45) brightness(1.25)'
+    : currentHero?.tracks[0] && musicStyles(currentHero.tracks[0]).includes('devotional') ? 'sepia(.7) brightness(1.4)'
+    : undefined;
 
   const vinylPresents = React.useMemo(() => {
     return OG_INDIAN_VINYL_CRATES.map((og, idx) => {
@@ -679,7 +685,7 @@ export default function HomeExplore({
     let details = col.type === 'album'
       ? await saavnGetAlbumDetails(col.id, 'lossless')
       : await saavnGetPlaylistDetails(col.id, 'lossless');
-    details = await expandSparseCollectionDetails(details, col, 'lossless');
+    if (col.type !== 'album') details = await expandSparseCollectionDetails(details, col, 'lossless');
     const rawTracks = details?.tracks || [];
     const mapped = await Promise.all(rawTracks.slice(0, 40).map(r => buildTrack(r, 'lossless')));
     if (mapped.length > 0) {
@@ -701,7 +707,8 @@ export default function HomeExplore({
     title?: string,
     art?: string,
     kind: 'hero' | 'vinyl' = 'hero',
-    ogQueries?: string[]
+    ogQueries?: string[],
+    keepLead = false
   ) => {
     setCollectionError('');
     if (ogQueries && ogQueries.length > 0) {
@@ -753,7 +760,7 @@ export default function HomeExplore({
       setCollectionError('Couldn’t load the tracks for this collection. Tap Play to try again.');
       return;
     }
-    playMix(fallbackTracks, title || 'Veena Mix', art || '', title === essentialsTitle);
+    playMix(fallbackTracks, title || 'Veena Mix', art || '', keepLead || title === essentialsTitle);
   };
 
   const toggleLike = (track: Track, e: React.MouseEvent) => {
@@ -775,12 +782,15 @@ export default function HomeExplore({
       currentHero.collection,
       currentHero.tracks,
       currentHero.title,
-      currentHero.artworkUrl,
-      'hero'
+      currentHero.collection?.artworkUrl || currentHero.tracks[0]?.artworkUrl || billboardArtwork,
+      'hero',
+      undefined,
+      true
     );
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    setSwipingHeroItems(heroItems);
     setTouchStartX(e.touches[0].clientX);
     setTouchStartY(e.touches[0].clientY);
   };
@@ -789,13 +799,11 @@ export default function HomeExplore({
     if (touchStartX === null || touchStartY === null) return;
     const deltaX = touchStartX - e.changedTouches[0].clientX;
     const deltaY = Math.abs(touchStartY - e.changedTouches[0].clientY);
-    if (Math.abs(deltaX) > 48 && Math.abs(deltaX) > deltaY * 1.4) {
-      if (deltaX > 0) {
-        setActiveHeroIdx(prev => (prev + 1) % heroItems.length);
-      } else {
-        setActiveHeroIdx(prev => (prev - 1 + heroItems.length) % heroItems.length);
-      }
+    if (heroItems.length && Math.abs(deltaX) > 48 && Math.abs(deltaX) > deltaY * 1.4) {
+      const step = deltaX > 0 ? 1 : -1;
+      setActiveHeroKey(heroItems[(activeHeroIdx + step + heroItems.length) % heroItems.length].key);
     }
+    setSwipingHeroItems(null);
     setTouchStartX(null);
     setTouchStartY(null);
   };
@@ -811,16 +819,9 @@ export default function HomeExplore({
             <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
               Listen Now
             </h1>
-            {listenerName && (
-              <span className="hidden sm:inline-block px-2.5 py-0.5 rounded-full bg-white/[0.08] border border-white/10 text-xs font-semibold text-white/70">
-                For {listenerName}
-              </span>
-            )}
           </div>
           <p className="text-xs md:text-sm text-white/50 font-medium mt-0.5 leading-snug">
-            {listenerName
-              ? `Curated for ${listenerName} • Top picks & Veena Studio Masters`
-              : 'Top picks, new releases, and personalized Veena Studio Masters'}
+            {`Curated for ${listenerName || 'you'}`}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -841,6 +842,7 @@ export default function HomeExplore({
         <div
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
+          onTouchCancel={() => { setSwipingHeroItems(null); setTouchStartX(null); setTouchStartY(null); }}
           className="relative rounded-3xl overflow-hidden bg-black/60 border border-white/20 shadow-[0_16px_50px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.3),inset_0_-1px_1px_rgba(255,255,255,0.08)] select-none"
         >
           {/* Card-wide Ambient Artwork Canvas (Single GPU-cached blur layer) */}
@@ -862,6 +864,7 @@ export default function HomeExplore({
               <img
                 src={billboardArtwork}
                 alt={confirmedPortrait ? portraitArtist : ''}
+                style={confirmedPortrait ? undefined : { filter: billboardTreatment }}
                 onError={() => { if (confirmedPortrait) setFailedPortrait(confirmedPortrait); }}
                 className={cn('h-full w-full object-cover', confirmedPortrait ? 'object-[center_34%]' : 'object-center')}
               />
@@ -921,7 +924,7 @@ export default function HomeExplore({
             {heroItems.map((_, i) => (
               <button
                 key={i}
-                onClick={() => setActiveHeroIdx(i)}
+                onClick={() => setActiveHeroKey(heroItems[i].key)}
                 className={cn(
                   'w-2 h-2 rounded-full transition-all',
                   activeHeroIdx % heroItems.length === i ? 'w-6 bg-[#FA2D48]' : 'bg-white/40 active:bg-white/80'

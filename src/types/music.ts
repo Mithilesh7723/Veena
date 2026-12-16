@@ -94,6 +94,7 @@ export interface ArtistRef {
 export interface Track {
   language?: string;
   id: string;
+  isrc?: string;
   title: string;
   artist: string;
   artistId?: string;

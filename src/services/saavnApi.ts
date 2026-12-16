@@ -478,6 +478,7 @@ async function callSaavnRaw(
 export function normalizeSaavnSong(item: any, quality: AudioQuality = 'high'): SearchResult | null {
   if (!item || typeof item !== 'object') return null;
   const mi = item.more_info || {};
+  const isrc = String(mi.isrc || item.isrc || '').replace(/[^a-z0-9]/gi, '').toUpperCase();
   const enc = mi.encrypted_media_url || item.encrypted_media_url || '';
   const has320 = mi['320kbps'] === 'true' || mi['320kbps'] === true || item['320kbps'] === 'true';
   const targetQuality: AudioQuality = quality === 'low' ? 'low' : quality === 'medium' ? 'medium' : has320 ? 'high' : 'medium';
@@ -506,6 +507,7 @@ export function normalizeSaavnSong(item: any, quality: AudioQuality = 'high'): S
   return {
     id: `js_${item.id}`,
     saavnId: String(item.id),
+    isrc: /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc) ? isrc : undefined,
     title: decodeHtml(item.title || item.song || 'Unknown Title'),
     artist: primaryArtists || 'Unknown Artist',
     album: decodeHtml(mi.album || item.album || 'Single'),

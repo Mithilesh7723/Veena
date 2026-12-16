@@ -1,3 +1,4 @@
+import { recordingAliases, sameRecording } from '@/services/recordingIdentity';
 import { Capacitor } from '@capacitor/core';
 import { isLiveRadioTrack } from '@/types/music';
 import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
@@ -46,7 +47,7 @@ import { mediaNotificationService, NativeMediaNotification } from '@/services/me
 import { partyClient, type PartyConnectionState } from '@/services/partySync';
 import { vLock } from '@/services/vLock';
 import {
-  appendHistory, getAllLikedTrackIds, toggleLikeTrack,
+  appendHistory, getHistory, getAllLikedTrackIds, toggleLikeTrack,
   downloadTrack, isTrackDownloaded, toggleDownloadTrack,
   subscribeToDownloads, savePlaylist, deletePlaylist, deduplicateQueuePlaylists,
 } from '@/services/offlineStorage';
@@ -244,6 +245,7 @@ export default function App() {
   const radioExcluded = useRef(savedRadioKeys.excluded);
   const previousRadioBatch = useRef(savedRadioKeys.previousBatch);
   const radioGeneration = useRef(0);
+  const [autoplayLoading, setAutoplayLoading] = useState(false);
   const radioRequest = useRef<{ key: string; result: Promise<void> } | null>(null);
   const radioEnabled = useRef(autoplayRadio);
   radioEnabled.current = autoplayRadio;
@@ -252,6 +254,7 @@ export default function App() {
     for (const track of tracks) {
       radioExcluded.current.add(track.id);
       radioExcluded.current.add(buildSearchDedupKey(track));
+      for (const alias of recordingAliases(track)) radioExcluded.current.add(alias);
     }
     try { localStorage.setItem('veena_radio_exclusions', JSON.stringify([...radioExcluded.current])); } catch {}
   }, []);
@@ -261,6 +264,7 @@ export default function App() {
     previousRadioBatch.current = new Set();
     radioGeneration.current++;
     radioRequest.current = null;
+    setAutoplayLoading(false);
     try {
       localStorage.removeItem('veena_radio_exclusions');
       localStorage.removeItem('veena_radio_previous_batch');
@@ -565,36 +569,46 @@ export default function App() {
     if (radioRequest.current?.key === requestKey) return radioRequest.current.result;
     const excluded = radioExcluded.current;
     const previous = previousRadioBatch.current;
+    const blocked = (track: Track | SearchResult, keys: ReadonlySet<string>) =>
+      keys.has(track.id) || keys.has(buildSearchDedupKey(track)) || recordingAliases(track).some(alias => keys.has(alias));
+    setAutoplayLoading(true);
     const result = (async () => {
-      const recommendations = await sessionRadio(seed, engagedRadioTrack.current ?? seed, [...engine.queue],
-        playerState.quality, radioContext.current);
-      const fresh: typeof recommendations = [];
-      const shown: typeof recommendations = [];
-      for (const hit of recommendations) {
-        const recording = buildSearchDedupKey(hit);
-        if (excluded.has(hit.id) || excluded.has(recording)) continue;
-        (previous.has(recording) ? shown : fresh).push(hit);
-      }
-      // If the catalog returns no alternatives, advance the opener while preserving relevance.
-      if (!fresh.length && shown.length > 1) shown.push(...shown.splice(0, 1));
-      const tracks = await Promise.all([...fresh, ...shown].map(hit => buildTrack(hit, playerState.quality)));
-      if (!radioEnabled.current || radioGeneration.current !== generation ||
+      const [recommendations, history] = await Promise.all([
+        sessionRadio(seed, engagedRadioTrack.current ?? seed, [...engine.queue], playerState.quality, radioContext.current),
+        getHistory(48).catch(() => []),
+      ]);
+      const cutoff = Date.now() - 90 * 60_000;
+      const heard = history.filter(entry => entry.startedAt >= cutoff && entry.durationPlayed >= 10).map(entry =>
+        entry.track ?? { id: entry.trackId, title: entry.trackTitle, artist: entry.artist });
+      if (!radioEnabled.current || radioGeneration.current !== generation || radioRequest.current?.key !== requestKey ||
           radioExcluded.current !== excluded || radioSeed.current !== seed ||
           engine.currentTrack?.id !== current.id || (partyCodeRef.current && !isPartyHostRef.current)) return;
-      const ids = new Set(engine.queue.map(track => track.id));
-      const recordings = new Set(engine.queue.map(buildSearchDedupKey));
-      let slots = 8 - engine.queue.slice(engine.queueIndex + 1).filter(track => track.queueOrigin === 'autoplay').length;
-      for (const track of tracks) {
-        if (slots <= 0) break;
-        const recording = buildSearchDedupKey(track);
-        if (ids.has(track.id) || recordings.has(recording) || excluded.has(track.id) || excluded.has(recording)) continue;
-        ids.add(track.id);
-        recordings.add(recording);
-        engine.appendToQueue(track);
-        slots--;
+      const queue = [...engine.queue];
+      const selected: SearchResult[] = [];
+      const slots = 8 - queue.slice(engine.queueIndex + 1).filter(track => track.queueOrigin === 'autoplay').length;
+      for (const hit of recommendations) {
+        if (selected.length >= slots) break;
+        if (blocked(hit, excluded) || blocked(hit, previous) ||
+            queue.some(track => sameRecording(track, hit)) || heard.some(track => sameRecording(track, hit)) ||
+            selected.some(track => sameRecording(track, hit))) continue;
+        selected.push(hit);
       }
-    })().catch(() => {
-      if (radioRequest.current?.key === requestKey) radioRequest.current = null;
+      const tracks = await Promise.all(selected.map(hit => buildTrack(hit, playerState.quality)));
+      if (!radioEnabled.current || radioGeneration.current !== generation || radioRequest.current?.key !== requestKey ||
+          radioSeed.current !== seed || engine.currentTrack?.id !== current.id ||
+          (partyCodeRef.current && !isPartyHostRef.current)) return;
+      for (const track of tracks) {
+        if (!blocked(track, excluded) && !engine.queue.some(existing => sameRecording(existing, track))) {
+          engine.appendToQueue(track);
+        }
+      }
+      // Record the settled queue key so a sparse result does not immediately trigger the same fetch.
+      if (radioRequest.current?.key === requestKey) {
+        radioRequest.current.key = JSON.stringify([generation, seed.id, current.id, playerState.quality,
+          engine.queueIndex, engine.queue.map(track => track.id), [...excluded]]);
+      }
+    })().catch(() => {}).finally(() => {
+      if (radioRequest.current?.result === result) setAutoplayLoading(false);
     });
     radioRequest.current = { key: requestKey, result };
     return result;
@@ -953,9 +967,9 @@ export default function App() {
 
       const restored = engine.getRestoredSession();
       if (restored.track && restored.queue.length > 0) {
-        engine.queue = [...restored.queue];
+        engine.queue = restored.queue.filter((track, index) => radioEnabled.current || index <= restored.queueIndex || track.queueOrigin !== 'autoplay');
         engine.queueIndex = restored.queueIndex;
-        updateState({ queue: [...restored.queue], queueIndex: restored.queueIndex });
+        updateState({ queue: [...engine.queue], queueIndex: restored.queueIndex });
         await engine.loadTrack(restored.track, false);
         if (initCancelled || engine.isPartyGuest || partyCodeRef.current) return;
         const pendingWidgetAct = (window as any).__veenaPendingWidgetAction;
@@ -1471,7 +1485,7 @@ export default function App() {
     const saved = stashedMusicQueue;
     setStashedMusicQueue(null);
     const targetTrack = saved.queue[saved.queueIndex] || saved.queue[0];
-    engine.setQueue(saved.queue, saved.queueIndex);
+    engine.setQueue(saved.queue.filter((track, index) => radioEnabled.current || index <= saved.queueIndex || track.queueOrigin !== 'autoplay'), saved.queueIndex);
     if (targetTrack) {
       engine.loadTrack(targetTrack, true).then(() => {
         if (saved.positionSec > 1 && engine.currentTrack?.id === targetTrack.id) {
@@ -2663,6 +2677,7 @@ export default function App() {
             queueIndex={playerState.queueIndex ?? engine.queueIndex}
             isPlaying={playerState.isPlaying}
             autoplayRadio={autoplayRadio}
+            autoplayLoading={autoplayLoading}
             onToggleAutoplayRadio={() => {
               const next = !radioEnabled.current;
               radioEnabled.current = next;
@@ -2670,12 +2685,14 @@ export default function App() {
               radioRequest.current = null;
               setAutoplayRadio(next);
               if (!next) {
+                setAutoplayLoading(false);
                 const previous = engine.queue.slice(engine.queueIndex + 1)
                   .filter(track => track.queueOrigin === 'autoplay')
-                  .map(buildSearchDedupKey);
+                  .flatMap(track => [track.id, buildSearchDedupKey(track), ...recordingAliases(track)]);
                 if (previous.length) {
-                  previousRadioBatch.current = new Set(previous);
-                  try { localStorage.setItem('veena_radio_previous_batch', JSON.stringify(previous)); } catch {}
+                  const shown = [...new Set([...previousRadioBatch.current, ...previous])].slice(-512);
+                  previousRadioBatch.current = new Set(shown);
+                  try { localStorage.setItem('veena_radio_previous_batch', JSON.stringify(shown)); } catch {}
                 }
                 engine.clearUpcomingAutoplay();
               } else if (engine.currentTrack && (!partyCodeRef.current || isPartyHostRef.current)) {

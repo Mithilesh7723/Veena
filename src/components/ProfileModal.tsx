@@ -281,6 +281,7 @@ export default function ProfileModal({
       setName(trimmed);
       try {
         localStorage.setItem('veena_party_user_name', trimmed);
+        localStorage.setItem('veena_profile_display_name', trimmed);
         window.dispatchEvent(new Event('storage'));
         window.dispatchEvent(new CustomEvent('veena_profile_name_changed'));
       } catch (_) {}

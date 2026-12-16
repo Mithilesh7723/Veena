@@ -9,7 +9,7 @@ type MusicMetadata = {
 };
 
 const styles = {
-  devotional: /\b(bhajans?|bhakti|devotional|aarti|arti|chalisa|mantras?|kirtan|stotram|gospel|sukhmani|gurbani|shabad|jaikara|maiya ke|chhath|jai shree|jai shri|bol bam|hanuman chalisa|kanwar geet|mata ki bhetein|shiv tandav|hare krishna|krishna naam|ram dhun|durga puja)\b|भजन|आरती|चालीसा|मंत्र|छठ/i,
+  devotional: /\b(bhajans?|bhakti|devotional|aarti|arti|chalisa|mantras?|kirtan|stotram|gospel|sukhmani|gurbani|shabad|jaikara|maiya ke|chhath|jai shree|jai shri|bol bam|hanuman chalisa|kanwar geet|mata ki bhetein|shiv tandav|hare krishna|krishna naam|jai (?:jai )?(?:shri |shree )?ram|ram siya ram|ram dhun|durga puja)\b|भजन|आरती|चालीसा|मंत्र|छठ/i,
   ghazal: /\bghazals?\b|ग़ज़ल|गजल/i,
   qawwali: /\bqaww?alis?\b|कव्वाली/i,
   romantic: /\b(romantic|romance|love songs?|love ballads?)\b|प्रेम गीत/i,

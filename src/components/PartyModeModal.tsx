@@ -172,6 +172,8 @@ export default function PartyModeModal({
       setUserName(trimmed);
       try {
         localStorage.setItem('veena_party_user_name', trimmed);
+        localStorage.setItem('veena_profile_display_name', trimmed);
+        window.dispatchEvent(new CustomEvent('veena_profile_name_changed'));
       } catch (_) {}
       partyClient.updateName(trimmed);
       hapticSuccess();
@@ -1732,6 +1734,8 @@ export default function PartyModeModal({
                   setNameInput(val);
                   try {
                     localStorage.setItem('veena_party_user_name', val);
+                    localStorage.setItem('veena_profile_display_name', val.trim());
+                    window.dispatchEvent(new CustomEvent('veena_profile_name_changed'));
                   } catch (_) {}
                   partyClient.updateName(val);
                 }}

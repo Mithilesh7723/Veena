@@ -652,6 +652,7 @@ export class AudioEngine {
         void warmInnerTubeStream(nextTrack.ytVideoId, this._quality);
       }
       const variant = await resolveTrackQualityVariant(nextTrack, this._quality);
+      if (this.peekNextTrackIndex() !== nextIdx || this.queue[nextIdx] !== nextTrack) return;
       const url = variant.offlineBlob || variant.streamUrl || nextTrack.streamUrl || '';
       if (!url) return;
       nextTrack.streamUrl = variant.streamUrl || nextTrack.streamUrl;
@@ -2030,10 +2031,16 @@ export class AudioEngine {
           } else {
             preloaded.volume = this.getEffectiveVolume();
           }
+          const request = this._loadRequestId;
           preloaded.play().then(() => {
+            if (this._loadRequestId !== request || this.queue[nextIdx!] !== nextTrack ||
+                this._preloadedTrackId !== nextTrack.id) {
+              if (preloaded !== this.audioEl) preloaded.pause();
+              return;
+            }
             this.promotePreloadedDeck(preloaded, nextTrack, nextIdx!, !!deck);
           }).catch(() => {
-            this.next();
+            if (this._loadRequestId === request && this.queue[nextIdx!] === nextTrack) this.next();
           });
           return;
         }
@@ -2881,6 +2888,15 @@ export class AudioEngine {
   clearUpcomingAutoplay() {
     const kept = this.queue.filter((track, index) => index <= this.queueIndex || track.queueOrigin !== 'autoplay');
     if (kept.length === this.queue.length) return;
+    const next = this.peekNextTrackIndex();
+    if (this._crossfadeActive && next !== null && next > this.queueIndex && this.queue[next]?.queueOrigin === 'autoplay') {
+      this.cancelActiveCrossfade();
+    }
+    if (!kept.some(track => track.id === this._preloadedTrackId)) {
+      this._preloadedTrackId = null;
+      this._preloadedUrl = null;
+      if (this._preloadAudio !== this.audioEl && this._preloadAudio !== this._crossfadeInEl) this.clearAudioElement(this._preloadAudio);
+    }
     this.queue = kept;
     this._shuffleHistory = [];
     this._nextShuffleIndex = null;
@@ -3047,9 +3063,12 @@ export class AudioEngine {
     try {
       const sanitizeTrack = (t: Track): Track => ({
         id: t.id,
+        isrc: t.isrc,
         title: t.title,
         artist: t.artist,
+        artists: t.artists,
         album: t.album,
+        language: t.language,
         duration: t.duration,
         artworkUrl: t.artworkUrl,
         streamUrl:

@@ -1,3 +1,4 @@
+import { distinctRecordings } from './recordingIdentity';
 import { buildListeningTaste, rankDiscovery, feedLanguageAllowed, normalizeMusicLabel, radioCompatibility } from '@/services/musicRelevance';
 import {
   buildSearchDedupKey,
@@ -121,11 +122,14 @@ export async function buildPersonalizedHomeFeed(
       }
     }
 
-    const topArtists = [...artistWeights.entries()]
+    const rankedArtists = [...artistWeights.entries()]
       .filter(([, score]) => score > 0)
       .sort((a, b) => b[1] - a[1])
       .map(([name]) => name)
       .slice(0, 3);
+
+    const spotlightOffset = rankedArtists.length ? localRotationDay() % rankedArtists.length : 0;
+    const topArtists = [...rankedArtists.slice(spotlightOffset), ...rankedArtists.slice(0, spotlightOffset)];
 
     const topSeedIds = [...seedScores.entries()]
       .filter(([, score]) => score > 0)
@@ -181,7 +185,7 @@ export async function buildPersonalizedHomeFeed(
     const essentials = artistName ? selectArtistEssentials(
       artistSongs.filter(song => feedLanguageAllowed(song, taste)), artistName, profile?.id.replace(/^art_/, ''), day,
     ) : [];
-    const artistEssentials = await Promise.all(essentials.map(song => buildTrack(song, 'lossless')));
+    const artistEssentials = await Promise.all(distinctRecordings(essentials).map(song => buildTrack(song, 'lossless')));
 
     const seenRecordings = new Set<string>();
     const rankedSongs = rankDiscovery([
