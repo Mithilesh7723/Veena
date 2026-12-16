@@ -54,6 +54,7 @@ import {
 import { precacheAppImages } from '@/services/imageOfflineCache';
 import { sleepTimerService } from '@/services/sleepTimer';
 import { handleBackGesture, subscribeBackHandlerCount } from '@/services/backHandler';
+import { LauncherShortcuts, readLauncherPosition, saveLauncherPosition, type LauncherShortcut } from '@/services/launcherShortcuts';
 import type { PlayerState, Track, LyricLine, AudioQuality, PartyPeer, Playlist } from '@/types/music';
 
 type NavTab = 'home' | 'browse' | 'library' | 'search';
@@ -164,6 +165,11 @@ export default function App() {
   const guestPersonalPauseRef = useRef(false);
   const partyEventSeqRef = useRef(0);
   const [searchNavigation, setSearchNavigation] = useState(0);
+  const [playlistShortcutRequest, setPlaylistShortcutRequest] = useState(0);
+  const [searchShortcutRequest, setSearchShortcutRequest] = useState(0);
+  const [launcherShortcut, setLauncherShortcut] = useState<{ action: LauncherShortcut } | null>(null);
+  const [playbackRestored, setPlaybackRestored] = useState(false);
+  const playedTrackId = useRef<string | null>(null);
   const handlePlayRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -667,6 +673,16 @@ export default function App() {
     }
   }, []);
 
+  const enterStandByMode = useCallback(() => {
+    if (standByOrientTimerRef.current) {
+      clearTimeout(standByOrientTimerRef.current);
+      standByOrientTimerRef.current = null;
+    }
+    setStandByDismissed(false);
+    setManualStandBy(true);
+    mediaNotificationService.setScreenOrientation('landscape');
+  }, []);
+
   const dismissTopOverlay = useCallback(() => {
     // Match exact visual z-index stacking order (highest layer closes first)
     // 1. Track action menus & nested top dialogs (priority >= 251, z-[300])
@@ -937,6 +953,14 @@ export default function App() {
     mediaNotificationService.init();
 
     engine.onAnalyserChange = (a) => setAnalyser(a);
+    const position = androidVolume ? readLauncherPosition() : null;
+    let lastPositionSavedAt = 0;
+    const saveCurrentPosition = (track: Track, seconds: number) => {
+      if (!androidVolume) return;
+      playedTrackId.current = track.id;
+      lastPositionSavedAt = Date.now();
+      saveLauncherPosition(track.id, isLiveRadioTrack(track) ? 0 : seconds);
+    };
     let initCancelled = false;
     let activeUnlockHandler: (() => void) | null = null;
     const clearAutoplayUnlock = () => {
@@ -962,6 +986,7 @@ export default function App() {
 
       const hasPartyUrlParam = typeof window !== 'undefined' && /^\d{6}$/.test(new URLSearchParams(window.location.search).get('party') || '');
       if (engine.isPartyGuest || partyCodeRef.current || hasPartyUrlParam) {
+        setPlaybackRestored(true);
         return;
       }
 
@@ -971,7 +996,14 @@ export default function App() {
         engine.queueIndex = restored.queueIndex;
         updateState({ queue: [...engine.queue], queueIndex: restored.queueIndex });
         await engine.loadTrack(restored.track, false);
-        if (initCancelled || engine.isPartyGuest || partyCodeRef.current) return;
+        if (initCancelled) return;
+        if (!engine.isPartyGuest && !partyCodeRef.current && position?.trackId === restored.track.id) {
+          playedTrackId.current = position.trackId;
+          if (position.seconds > 0) await engine.restoreTrackPosition(position.trackId, position.seconds);
+        }
+        if (initCancelled) return;
+        setPlaybackRestored(true);
+        if (engine.isPartyGuest || partyCodeRef.current) return;
         const pendingWidgetAct = (window as any).__veenaPendingWidgetAction;
         if (pendingWidgetAct) {
           delete (window as any).__veenaPendingWidgetAction;
@@ -982,6 +1014,7 @@ export default function App() {
         return;
       }
 
+      setPlaybackRestored(true);
       // First launch / no valid prior session: hydrate silently from user's live regional trending feed
       try {
         const launch = await saavnGetLaunchData('high');
@@ -1007,9 +1040,15 @@ export default function App() {
           }
         }
       } catch {}
+    }).catch(() => {
+      if (!initCancelled) setPlaybackRestored(true);
     });
 
     engine.onPlayStateChange = (playing, origin = 'local') => {
+      const track = engine.currentTrack;
+      if (track && !engine.isPartyGuest && (playing || playedTrackId.current === track.id)) {
+        saveCurrentPosition(track, engine.currentTime);
+      }
       updateState({ isPlaying: playing });
       mediaNotificationService.syncPlayState(playing, engine.currentTime, engine.duration);
       if (partyCodeRef.current && isPartyHostRef.current && origin === 'local') {
@@ -1068,6 +1107,9 @@ export default function App() {
     engine.onProgressUpdate = (progress, cur, dur) => {
       publishPlaybackProgress(progress);
       const track = engine.currentTrack;
+      if (androidVolume && engine.isPlaying && !engine.isPartyGuest && track && Date.now() - lastPositionSavedAt >= 5000) {
+        saveCurrentPosition(track, cur);
+      }
       if (!historyRecorded && engine.isPlaying && track && cur >= 3) {
         historyRecorded = true;
         recordListening(track, cur, dur);
@@ -2082,6 +2124,56 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!androidVolume || isAndroidTv) return;
+    const subscription = LauncherShortcuts.addListener('shortcut', setLauncherShortcut);
+    return () => { void subscription.then(listener => listener.remove()).catch(() => {}); };
+  }, [androidVolume]);
+
+  useEffect(() => {
+    if (!launcherShortcut || isLoadingLaunch) return;
+    const { action } = launcherShortcut;
+    if (action === 'needle' && !playbackRestored) return;
+    setLauncherShortcut(null);
+
+    if (action === 'needle' && engine.isPlaying) return;
+    setFullscreen(false);
+    setArtistTrack(null);
+    setShowQueue(false);
+    setShowProfile(false);
+    setShowParty(false);
+    setShowQuality(false);
+    setShowEqualizer(false);
+    setShowSleepTimer(false);
+    setShowAddToPlaylist(false);
+    if (action === 'dock') {
+      enterStandByMode();
+      return;
+    }
+    exitStandByMode(stateRef.current.manualStandBy);
+    if (action === 'search') {
+      handleNavigateTab('search');
+      setSearchShortcutRequest(value => value + 1);
+    } else if (action === 'playlists') {
+      handleNavigateTab('library');
+      setPlaylistShortcutRequest(value => value + 1);
+    } else {
+      handleNavigateTab('home');
+      const track = engine.currentTrack;
+      if (!track) return;
+      if (playedTrackId.current === track.id || engine.isPartyGuest) {
+        handlePlayRef.current();
+      } else if (!readLauncherPosition()) {
+        // Older installs have listening history but no position saved for this shortcut.
+        void getHistory(1).then(([latest]) => {
+          if (latest?.trackId === track.id && engine.currentTrack?.id === track.id && !engine.isPlaying) {
+            handlePlayRef.current();
+          }
+        }).catch(() => {});
+      }
+    }
+  }, [launcherShortcut, isLoadingLaunch, playbackRestored, enterStandByMode, exitStandByMode, handleNavigateTab]);
+
   const handleAddTrackToQueue = useCallback((track: Track) => {
     try {
       if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
@@ -2384,6 +2476,7 @@ export default function App() {
                 currentTrackId={playerState.currentTrack?.id}
                 initialQuery={searchQueryState}
                 navigationRequest={searchNavigation}
+                focusRequest={searchShortcutRequest}
                 onSelectTrack={(result, list, mode, query) => handleSelectSearchResult(result, list, mode, undefined, query)}
                 onPlayAlbum={handlePlayAlbum}
                 onAddToQueue={handleAddResultToQueue}
@@ -2397,6 +2490,7 @@ export default function App() {
           <div className={activeTab === 'library' ? 'h-full' : 'hidden'}>
             <Suspense fallback={null}>
               <PlaylistView
+                playlistRequest={playlistShortcutRequest}
                 onPlayTracks={handlePlayAlbum}
                 onPlayTrack={handlePlaySingleTrack}
                 currentTrackId={playerState.currentTrack?.id}
@@ -2506,15 +2600,7 @@ export default function App() {
             isPartyActive={isSyncActive}
             onOpenSleepTimer={() => setShowSleepTimer(true)}
             onOpenAddToPlaylist={() => setShowAddToPlaylist(true)}
-            onOpenStandBy={() => {
-              if (standByOrientTimerRef.current) {
-                clearTimeout(standByOrientTimerRef.current);
-                standByOrientTimerRef.current = null;
-              }
-              setStandByDismissed(false);
-              setManualStandBy(true);
-              mediaNotificationService.setScreenOrientation('landscape');
-            }}
+            onOpenStandBy={enterStandByMode}
             onDownloadTrack={handleDownloadCurrent}
             isDownloaded={isCurrentDownloaded}
             downloadProgress={downloadProgress}
@@ -2621,15 +2707,7 @@ export default function App() {
               setShowProfile(false);
               setShowUpdateModal(true);
             }}
-            onOpenStandBy={() => {
-              if (standByOrientTimerRef.current) {
-                clearTimeout(standByOrientTimerRef.current);
-                standByOrientTimerRef.current = null;
-              }
-              setStandByDismissed(false);
-              setManualStandBy(true);
-              mediaNotificationService.setScreenOrientation('landscape');
-            }}
+            onOpenStandBy={enterStandByMode}
             onRestoreComplete={() => {
               getAllLikedTrackIds().then(setLikedIds);
               setShowProfile(false);

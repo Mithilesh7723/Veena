@@ -14,6 +14,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MediaNotificationPlugin.class);
+        registerPlugin(LauncherShortcutsPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Immersive fullscreen: hide status/notification bar in landscape & portrait
@@ -126,6 +127,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         checkFullscreenIntent(getIntent());
+        dispatchLauncherShortcut(getIntent());
     }
 
     @Override
@@ -146,6 +148,7 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         checkFullscreenIntent(intent);
+        dispatchLauncherShortcut(intent);
     }
 
     @Override
@@ -181,6 +184,22 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {}
         }
         checkFullscreenIntent(getIntent());
+    }
+
+    private void dispatchLauncherShortcut(Intent intent) {
+        if (intent == null || intent.getAction() == null || getBridge() == null) return;
+        String shortcut;
+        switch (intent.getAction()) {
+            case "com.veena.music.shortcut.NEEDLE": shortcut = "needle"; break;
+            case "com.veena.music.shortcut.PLAYLISTS": shortcut = "playlists"; break;
+            case "com.veena.music.shortcut.SEARCH": shortcut = "search"; break;
+            case "com.veena.music.shortcut.DOCK": shortcut = "dock"; break;
+            default: return;
+        }
+        intent.setAction(Intent.ACTION_MAIN);
+        LauncherShortcutsPlugin plugin =
+                (LauncherShortcutsPlugin) getBridge().getPlugin("LauncherShortcuts").getInstance();
+        if (plugin != null) plugin.dispatch(shortcut);
     }
 
     private void checkFullscreenIntent(android.content.Intent intent) {

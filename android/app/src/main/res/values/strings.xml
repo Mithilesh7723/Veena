@@ -10,4 +10,8 @@
     <string name="widget_name_2x2">Veena Vinyl Core</string>
     <string name="widget_2x2_name">Veena Vinyl Core</string>
     <string name="widget_desc_2x2">Compact modern-retro vinyl jewel box widget</string>
+    <string name="shortcut_needle">Drop the Needle</string>
+    <string name="shortcut_playlists">My Playlists</string>
+    <string name="shortcut_search">Find a Track</string>
+    <string name="shortcut_dock">Switch to Dock</string>
 </resources>

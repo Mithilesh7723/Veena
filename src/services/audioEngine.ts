@@ -1649,6 +1649,16 @@ export class AudioEngine {
     this.syncMediaSessionPosition();
   }
 
+  async restoreTrackPosition(trackId: string, seconds: number) {
+    const audio = this.audioEl;
+    const loadId = this._loadRequestId;
+    if (!audio || this._currentTrack?.id !== trackId || isLiveRadioTrack(this._currentTrack)) return;
+    await this.waitForSeekable(audio);
+    if (this.audioEl === audio && this._loadRequestId === loadId && !this._isPlaying) {
+      this.seekToTime(seconds);
+    }
+  }
+
   setPlaybackRate(rate: number) {
     if (this.audioEl) {
       this.audioEl.playbackRate = Math.max(0.5, Math.min(2.0, rate));

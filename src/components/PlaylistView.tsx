@@ -24,10 +24,11 @@ interface PlaylistViewProps {
   onPlayTrack: (track: Track) => void;
   onPlayTracks: (tracks: Track[], title: string) => void;
   currentTrackId?: string;
+  playlistRequest?: number;
   className?: string;
 }
 
-export default function PlaylistView({ onPlayTrack, onPlayTracks, currentTrackId, className }: PlaylistViewProps) {
+export default function PlaylistView({ onPlayTrack, onPlayTracks, currentTrackId, playlistRequest, className }: PlaylistViewProps) {
   const [activeTab, setActiveTab] = useState<'playlists' | 'downloads'>('playlists');
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [likedPlaylist, setLikedPlaylist] = useState<Playlist | null>(null);
@@ -50,6 +51,19 @@ export default function PlaylistView({ onPlayTrack, onPlayTracks, currentTrackId
   const [showTrackPicker, setShowTrackPicker] = useState(false);
   const [pickerSearchQuery, setPickerSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Track[]>([]);
+  const libraryScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!playlistRequest) return;
+    setActiveTab('playlists');
+    setSelectedPlaylist(null);
+    setShowLocalMusic(false);
+    setShowCreateModal(false);
+    setShowImportModal(false);
+    setShowTrackPicker(false);
+    setRenameTarget(null);
+    libraryScrollRef.current?.scrollTo({ top: 0 });
+  }, [playlistRequest]);
 
   // Safe 2-step delete confirmation state
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -749,7 +763,7 @@ export default function PlaylistView({ onPlayTrack, onPlayTracks, currentTrackId
       )}
 
       {/* Content list (multi-column grid on foldables/tablets/desktop & short-landscape) */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y space-y-2.5 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-3 md:auto-rows-max short-land:space-y-0 short-land:grid short-land:grid-cols-2 md:short-land:grid-cols-3 short-land:gap-2.5 short-land:auto-rows-max pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
+      <div ref={libraryScrollRef} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y space-y-2.5 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-3 md:auto-rows-max short-land:space-y-0 short-land:grid short-land:grid-cols-2 md:short-land:grid-cols-3 short-land:gap-2.5 short-land:auto-rows-max pb-[calc(10rem+env(safe-area-inset-bottom,0px))] short-land:pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-28">
         {activeTab === 'playlists' ? (
           <>
             {/* On This Device (Local Storage Hub Card) */}

@@ -22,6 +22,7 @@ import {
 import type { AudioQuality, Track } from '@/types/music';
 import { hapticMedium, hapticSelection } from '@/services/haptics';
 import { registerBackHandler } from '@/services/backHandler';
+import { LauncherShortcuts } from '@/services/launcherShortcuts';
 import { CachedImage } from './ui/CachedImage';
 import MarqueeText from './ui/MarqueeText';
 import CollectionDetailModal from './CollectionDetailModal';
@@ -30,6 +31,7 @@ interface SearchExploreProps {
   quality: AudioQuality;
   currentTrackId?: string;
   navigationRequest?: number;
+  focusRequest?: number;
   initialQuery?: { term: string; nonce: number } | null;
   onSelectTrack: (result: SearchResult, results?: SearchResult[], mode?: 'smart_insert' | 'replace', query?: string) => void;
   onPlayAlbum?: (tracks: Track[], title: string, artworkUrl?: string) => void;
@@ -46,6 +48,7 @@ export default function SearchExplore({
   currentTrackId,
   initialQuery,
   navigationRequest,
+  focusRequest,
   onSelectTrack,
   onPlayAlbum,
   onAddToQueue,
@@ -101,6 +104,20 @@ export default function SearchExplore({
       inputRef.current?.blur();
     }
   }, [navigationRequest]);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    setMenu(null);
+    setOpenMixDetails(null);
+    setOpenCollection(null);
+    const frame = requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (!input || !input.getClientRects().length) return;
+      input.focus({ preventScroll: true });
+      if (document.activeElement === input) void LauncherShortcuts.showSearchKeyboard().catch(() => {});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusRequest]);
 
   const commitSearchText = (text: string) => {
     const clean = text.trim();

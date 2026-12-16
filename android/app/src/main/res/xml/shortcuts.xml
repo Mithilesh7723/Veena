@@ -1,0 +1,30 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="needle"
+        android:icon="@drawable/shortcut_needle"
+        android:shortcutShortLabel="@string/shortcut_needle">
+        <intent android:action="com.veena.music.shortcut.NEEDLE"
+            android:targetPackage="com.veena.music"
+            android:targetClass="com.veena.music.LauncherShortcutActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="playlists"
+        android:icon="@drawable/shortcut_playlists"
+        android:shortcutShortLabel="@string/shortcut_playlists">
+        <intent android:action="com.veena.music.shortcut.PLAYLISTS"
+            android:targetPackage="com.veena.music"
+            android:targetClass="com.veena.music.LauncherShortcutActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="search"
+        android:icon="@drawable/shortcut_search"
+        android:shortcutShortLabel="@string/shortcut_search">
+        <intent android:action="com.veena.music.shortcut.SEARCH"
+            android:targetPackage="com.veena.music"
+            android:targetClass="com.veena.music.LauncherShortcutActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="dock"
+        android:icon="@drawable/shortcut_dock"
+        android:shortcutShortLabel="@string/shortcut_dock">
+        <intent android:action="com.veena.music.shortcut.DOCK"
+            android:targetPackage="com.veena.music"
+            android:targetClass="com.veena.music.LauncherShortcutActivity" />
+    </shortcut>
+</shortcuts>

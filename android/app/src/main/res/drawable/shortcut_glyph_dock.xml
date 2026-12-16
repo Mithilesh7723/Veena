@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="@color/shortcut_champagne"
+        android:strokeWidth="3.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M35,34 H73 Q77,34 77,38 V61 Q77,65 73,65 H35 Q31,65 31,61 V38 Q31,34 35,34 Z M54,65 V74 M43,74 H65" />
+    <path android:fillColor="@color/shortcut_champagne"
+        android:pathData="M51,44 Q50,43.5 50,45 V55 Q50,56.5 51,56 L60,51 Q61,50 60,49 Z" />
+</vector>
