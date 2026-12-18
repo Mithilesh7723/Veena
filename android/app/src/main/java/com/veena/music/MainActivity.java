@@ -15,6 +15,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MediaNotificationPlugin.class);
         registerPlugin(LauncherShortcutsPlugin.class);
+        registerPlugin(SongRecognitionPlugin.class);
+        registerPlugin(VoiceSearchPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Immersive fullscreen: hide status/notification bar in landscape & portrait
@@ -107,6 +109,15 @@ public class MainActivity extends BridgeActivity {
                                     if (androidx.core.content.ContextCompat.checkSelfPermission(
                                             MainActivity.this,
                                             android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                        grantedResources.add(res);
+                                    }
+                                } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                                    android.net.Uri origin = request.getOrigin();
+                                    android.net.Uri app = android.net.Uri.parse(getBridge().getAppUrl());
+                                    if (origin != null && java.util.Objects.equals(origin.getScheme(), app.getScheme())
+                                            && java.util.Objects.equals(origin.getEncodedAuthority(), app.getEncodedAuthority())
+                                            && ContextCompat.checkSelfPermission(MainActivity.this,
+                                                Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                                         grantedResources.add(res);
                                     }
                                 } else {

@@ -1,3 +1,4 @@
+import { selectRadio } from './services/radioRanking';
 import { recordingAliases, sameRecording } from '@/services/recordingIdentity';
 import { Capacitor } from '@capacitor/core';
 import { isLiveRadioTrack } from '@/types/music';
@@ -41,13 +42,14 @@ const MemoHomeExplore = React.memo(HomeExplore);
 
 import { engine } from '@/services/audioEngine';
 import { publishPlaybackProgress } from '@/services/playbackProgress';
-import { buildTrack, fetchLyrics, sessionRadio, buildSearchDedupKey, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
+import { buildTrack, sessionRadio, buildSearchDedupKey, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
+import { fetchLyricsForTrack } from '@/services/lyricsApi';
 import { hapticSelection, hapticLight, hapticSuccess } from '@/services/haptics';
 import { mediaNotificationService, NativeMediaNotification } from '@/services/mediaNotification';
 import { partyClient, type PartyConnectionState } from '@/services/partySync';
 import { vLock } from '@/services/vLock';
 import {
-  appendHistory, getHistory, getAllLikedTrackIds, toggleLikeTrack,
+  appendHistory, getHistory, getAllLikedTracks, getAllLikedTrackIds, toggleLikeTrack,
   downloadTrack, isTrackDownloaded, toggleDownloadTrack,
   subscribeToDownloads, savePlaylist, deletePlaylist, deduplicateQueuePlaylists,
 } from '@/services/offlineStorage';
@@ -130,7 +132,23 @@ export default function App() {
   const [browseFilterState, setBrowseFilterState] = useState<{ filter: BrowseTabId; nonce: number } | null>(null);
   const [searchQueryState, setSearchQueryState] = useState<{ term: string; nonce: number } | null>(null);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+  const lyricsRequest = useRef<AbortController | null>(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+  const loadTrackLyrics = useCallback((track: Track) => {
+    lyricsRequest.current?.abort();
+    if (isLiveRadioTrack(track)) {
+      setIsLoadingLyrics(false);
+      return;
+    }
+    const request = new AbortController();
+    lyricsRequest.current = request;
+    setIsLoadingLyrics(true);
+    fetchLyricsForTrack(track, request.signal).catch(() => []).then(lines => {
+      if (request.signal.aborted || engine.currentTrack?.id !== track.id) return;
+      setLyrics(lines);
+      setIsLoadingLyrics(false);
+    });
+  }, []);
   const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
   const [stashedMusicQueue, setStashedMusicQueue] = useState<{
     queue: Track[];
@@ -306,9 +324,9 @@ export default function App() {
         if (engine.onRemoteAction) {
           engine.onRemoteAction(act);
         } else if (act === 'play') {
-          engine.play();
+          engine.play('local', false, true);
         } else if (act === 'pause') {
-          engine.pause();
+          engine.pause('local', true);
         } else if (act === 'next') {
           engine.next();
         } else if (act === 'prev') {
@@ -579,9 +597,11 @@ export default function App() {
       keys.has(track.id) || keys.has(buildSearchDedupKey(track)) || recordingAliases(track).some(alias => keys.has(alias));
     setAutoplayLoading(true);
     const result = (async () => {
-      const [recommendations, history] = await Promise.all([
-        sessionRadio(seed, engagedRadioTrack.current ?? seed, [...engine.queue], playerState.quality, radioContext.current),
-        getHistory(48).catch(() => []),
+      const query = radioContext.current;
+      const [pools, history, liked] = await Promise.all([
+        sessionRadio(seed, engagedRadioTrack.current ?? seed, playerState.quality, query),
+        getHistory(120).catch(() => []),
+        getAllLikedTracks().catch(() => []),
       ]);
       const cutoff = Date.now() - 90 * 60_000;
       const heard = history.filter(entry => entry.startedAt >= cutoff && entry.durationPlayed >= 10).map(entry =>
@@ -590,15 +610,11 @@ export default function App() {
           radioExcluded.current !== excluded || radioSeed.current !== seed ||
           engine.currentTrack?.id !== current.id || (partyCodeRef.current && !isPartyHostRef.current)) return;
       const queue = [...engine.queue];
-      const selected: SearchResult[] = [];
       const slots = 8 - queue.slice(engine.queueIndex + 1).filter(track => track.queueOrigin === 'autoplay').length;
-      for (const hit of recommendations) {
-        if (selected.length >= slots) break;
-        if (blocked(hit, excluded) || blocked(hit, previous) ||
-            queue.some(track => sameRecording(track, hit)) || heard.some(track => sameRecording(track, hit)) ||
-            selected.some(track => sameRecording(track, hit))) continue;
-        selected.push(hit);
-      }
+      const queuedKeys = new Set(queue.map(buildSearchDedupKey));
+      const selected = selectRadio(seed, query, pools, history, liked, queue, slots, hit =>
+        !queuedKeys.has(buildSearchDedupKey(hit)) && !blocked(hit, excluded) && !blocked(hit, previous) &&
+        !queue.some(track => sameRecording(track, hit)) && !heard.some(track => sameRecording(track, hit)));
       const tracks = await Promise.all(selected.map(hit => buildTrack(hit, playerState.quality)));
       if (!radioEnabled.current || radioGeneration.current !== generation || radioRequest.current?.key !== requestKey ||
           radioSeed.current !== seed || engine.currentTrack?.id !== current.id ||
@@ -1007,7 +1023,7 @@ export default function App() {
         const pendingWidgetAct = (window as any).__veenaPendingWidgetAction;
         if (pendingWidgetAct) {
           delete (window as any).__veenaPendingWidgetAction;
-          if (pendingWidgetAct === 'play') engine.play();
+          if (pendingWidgetAct === 'play') engine.play('local', false, true);
           else if (pendingWidgetAct === 'next') engine.next();
           else if (pendingWidgetAct === 'prev') engine.prev();
         }
@@ -1032,7 +1048,7 @@ export default function App() {
               const pendingWidgetAct = (window as any).__veenaPendingWidgetAction;
               if (pendingWidgetAct) {
                 delete (window as any).__veenaPendingWidgetAction;
-                if (pendingWidgetAct === 'play') engine.play();
+                if (pendingWidgetAct === 'play') engine.play('local', false, true);
                 else if (pendingWidgetAct === 'next') engine.next();
                 else if (pendingWidgetAct === 'prev') engine.prev();
               }
@@ -1141,25 +1157,7 @@ export default function App() {
       mediaNotificationService.showTrackNotification(track.title, track.artist, track.artworkUrl);
       setLyrics([]);
       setLyricOffsetSec(0);
-      const isLive = isLiveRadioTrack(track);
-      if (isLive) {
-        setIsLoadingLyrics(false);
-      } else {
-        setIsLoadingLyrics(true);
-        fetchLyrics(track.title, track.artist, track.duration)
-          .then((lines) => {
-            if (engine.currentTrack?.id === track.id) {
-              setLyrics(lines);
-              setIsLoadingLyrics(false);
-            }
-          })
-          .catch(() => {
-            if (engine.currentTrack?.id === track.id) {
-              setLyrics([]);
-              setIsLoadingLyrics(false);
-            }
-          });
-      }
+      loadTrackLyrics(track);
       if (partyCodeRef.current && isPartyHostRef.current && origin === 'local') {
         if (partyClient.peers.length > 0) {
           // Pause cleanly until two-phase pre-buffered barrier aligns Host + all Guests
@@ -1220,6 +1218,7 @@ export default function App() {
 
     return () => {
       initCancelled = true;
+      lyricsRequest.current?.abort();
       clearAutoplayUnlock();
       mediaNotificationService.destroy();
       engine.destroy();
@@ -1361,7 +1360,7 @@ export default function App() {
     engine.prev();
   }, [showPartyToast, updateState]);
 
-  const handlePlay = useCallback(() => {
+  const handlePlay = useCallback((immediate = false) => {
     if (partyCodeRef.current && !isPartyHostRef.current) {
       guestPersonalPauseRef.current = false;
       if (partyClient.djDemocracy) {
@@ -1397,12 +1396,12 @@ export default function App() {
       engine.play('remote');
       return;
     }
-    engine.play('local');
+    engine.play('local', false, immediate);
   }, [showPartyToast]);
 
   handlePlayRef.current = handlePlay;
 
-  const handlePause = useCallback(() => {
+  const handlePause = useCallback((immediate = false) => {
     if (partyCodeRef.current && !isPartyHostRef.current) {
       if (partyClient.djDemocracy) {
         guestPersonalPauseRef.current = false;
@@ -1418,7 +1417,7 @@ export default function App() {
       }
       return;
     }
-    engine.pause('local');
+    engine.pause('local', immediate);
   }, [showPartyToast]);
 
   const handleSeek = useCallback((ratio: number) => {
@@ -1471,8 +1470,8 @@ export default function App() {
       }
     };
     mediaNotificationService.setActionHandlers({
-      play: handlePlay,
-      pause: handlePause,
+      play: () => handlePlay(true),
+      pause: () => handlePause(true),
       next: handleNextTrack,
       prev: handlePrevTrack,
       seek: seekSec,
@@ -1480,15 +1479,15 @@ export default function App() {
         const index = engine.queue.findIndex((track, position) => `${position}:${track.id}` === mediaId);
         if (index < 0) return;
         if (index === engine.queueIndex && engine.currentTrack?.id === engine.queue[index].id) {
-          handlePlay();
+          handlePlay(true);
         } else {
           selectQueuedTrack(index);
         }
       },
     });
     engine.onRemoteAction = (action, val) => {
-      if (action === 'play') handlePlay();
-      else if (action === 'pause') handlePause();
+      if (action === 'play') handlePlay(true);
+      else if (action === 'pause') handlePause(true);
       else if (action === 'next') handleNextTrack();
       else if (action === 'prev') handlePrevTrack();
       else if (action === 'seek' && val !== undefined) seekSec(val);
@@ -1539,6 +1538,7 @@ export default function App() {
   }, [stashedMusicQueue, showPartyToast]);
 
   const handleApplyLyricLines = useCallback((lines: LyricLine[]) => {
+    lyricsRequest.current?.abort();
     setLyrics(lines);
     setLyricOffsetSec(0);
     setIsLoadingLyrics(false);
@@ -2472,6 +2472,7 @@ export default function App() {
           <div className={activeTab === 'search' ? 'h-full' : 'hidden'}>
             <Suspense fallback={null}>
               <SearchExplore
+                visible={activeTab === 'search' && !fullscreen && !isStandByActive && !showQueue && !anyModalActive}
                 quality={playerState.quality}
                 currentTrackId={playerState.currentTrack?.id}
                 initialQuery={searchQueryState}
@@ -2576,6 +2577,7 @@ export default function App() {
             isLoadingLyrics={isLoadingLyrics}
             lyricOffsetSec={lyricOffsetSec}
             onChangeLyricOffset={setLyricOffsetSec}
+            onRequestLyrics={loadTrackLyrics}
             onApplyLyrics={handleApplyLyricLines}
             canRestoreQueue={!!stashedMusicQueue?.queue?.length}
             onRestoreQueue={handleRestoreStashedQueue}

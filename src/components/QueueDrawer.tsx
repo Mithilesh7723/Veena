@@ -67,6 +67,7 @@ export default function QueueDrawer({
   const lastClientYRef = React.useRef<number>(0);
   const scrollStartTopRef = React.useRef<number>(0);
   const initialMaxScrollRef = React.useRef<number>(0);
+  const firstVisibleIndex = Math.max(0, queueIndex - 30);
   const dragRowsRef = React.useRef<{ center: number; bottom: number }[]>([]);
   const dragQueueRef = React.useRef<{ tracks: Track[]; currentIndex: number } | null>(null);
   const autoScrollRafRef = React.useRef<number | null>(null);
@@ -287,13 +288,13 @@ export default function QueueDrawer({
     const container = scrollContainerRef.current;
     if (!container || isDraggingRef.current) return;
     const rows = [...container.querySelectorAll<HTMLElement>('[data-queue-index]')];
-    if (rows.length !== queue.length) return;
+    if (rows.length !== queue.length - firstVisibleIndex) return;
     dragRowsRef.current = rows.map(row => {
       const rect = row.getBoundingClientRect();
       return { center: rect.top + rect.height / 2, bottom: rect.bottom };
     });
     dragQueueRef.current = { tracks: queue, currentIndex: queueIndex };
-    itemHeightRef.current = rows[idx].offsetHeight + 6;
+    itemHeightRef.current = rows[idx - firstVisibleIndex].offsetHeight + 6;
     touchStartYRef.current = clientY;
     lastClientYRef.current = clientY;
     scrollStartTopRef.current = container.scrollTop;
@@ -306,7 +307,7 @@ export default function QueueDrawer({
     setDragOffsetY(0);
 
     hapticMedium();
-  }, [queue, queueIndex]);
+  }, [queue, queueIndex, firstVisibleIndex]);
 
   const updateGripDrag = React.useCallback((clientY: number) => {
     if (!isDraggingRef.current) return;
@@ -318,17 +319,18 @@ export default function QueueDrawer({
     const scrollDelta = currentScrollTop - scrollStartTopRef.current;
     const rows = dragRowsRef.current;
     const currentIndex = dragQueueRef.current?.currentIndex ?? queueIndex;
-    const minBound = from > currentIndex ? currentIndex + 1 : 0;
-    const source = rows[from].center;
-    const position = Math.max(rows[minBound].center - 12,
+    const offset = firstVisibleIndex;
+    const minBound = from > currentIndex ? currentIndex + 1 : offset;
+    const source = rows[from - offset].center;
+    const position = Math.max(rows[minBound - offset].center - 12,
       Math.min(rows[rows.length - 1].bottom, source + clientY - touchStartYRef.current + scrollDelta));
     setDragOffsetY(position - source);
 
     let matchedIdx = from;
-    while (matchedIdx > minBound && position <= rows[matchedIdx - 1].center) matchedIdx--;
-    while (matchedIdx < rows.length - 1) {
+    while (matchedIdx > minBound && position <= rows[matchedIdx - offset - 1].center) matchedIdx--;
+    while (matchedIdx < offset + rows.length - 1) {
       const nextIndex = matchedIdx + 1;
-      const target = nextIndex === currentIndex ? rows[nextIndex].bottom : rows[nextIndex].center;
+      const target = nextIndex === currentIndex ? rows[nextIndex - offset].bottom : rows[nextIndex - offset].center;
       if (position < target) break;
       matchedIdx = nextIndex;
     }
@@ -338,7 +340,7 @@ export default function QueueDrawer({
       setHoverTargetIndex(matchedIdx);
       hapticLight();
     }
-  }, [queueIndex]);
+  }, [queueIndex, firstVisibleIndex]);
 
   const finishGripDrag = (commit: boolean) => {
     if (autoScrollRafRef.current !== null) {
@@ -375,8 +377,8 @@ export default function QueueDrawer({
         const y = lastClientYRef.current;
         const from = activeDragIndexRef.current;
         const hover = hoverTargetIndexRef.current;
-        const minBound = from !== null && from > queueIndex ? queueIndex + 1 : 0;
-        const maxBound = dragRowsRef.current.length - 1;
+        const minBound = from !== null && from > queueIndex ? queueIndex + 1 : firstVisibleIndex;
+        const maxBound = firstVisibleIndex + dragRowsRef.current.length - 1;
 
         let speed = 0;
         if (y < rect.top + edgeZone && (hover === null || hover > minBound)) {
@@ -406,9 +408,9 @@ export default function QueueDrawer({
         autoScrollRafRef.current = null;
       }
     };
-  }, [activeDragIndex, queueIndex, updateGripDrag]);
+  }, [activeDragIndex, queueIndex, firstVisibleIndex, updateGripDrag]);
 
-  const historyCount = Math.max(0, Math.min(queueIndex, queue.length));
+  const historyCount = Math.max(0, Math.min(30, queueIndex, queue.length));
   const upNextCount = Math.max(0, queue.length - queueIndex - 1);
   const crossesNowPlaying = activeDragIndex !== null && hoverTargetIndex !== null &&
     activeDragIndex < queueIndex && hoverTargetIndex >= queueIndex;
@@ -539,10 +541,11 @@ export default function QueueDrawer({
               <p className="text-white/45 text-xs">Queue is empty</p>
             </div>
           ) : (
-            queue.map((track, idx) => {
+            queue.slice(firstVisibleIndex).map((track, visibleIndex) => {
+              const idx = firstVisibleIndex + visibleIndex;
               const isCurrent = idx === queueIndex;
               const isHistory = idx < queueIndex;
-              const isFirstHistory = idx === 0 && historyCount > 0;
+              const isFirstHistory = visibleIndex === 0 && historyCount > 0;
               const isAutoplay = track.queueOrigin === 'autoplay';
               const startsSection = idx === queueIndex + 1 ? isAutoplay :
                 idx > queueIndex + 1 && isAutoplay !== (queue[idx - 1]?.queueOrigin === 'autoplay');

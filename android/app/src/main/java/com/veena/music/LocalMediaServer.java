@@ -7,6 +7,8 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -174,7 +176,13 @@ public class LocalMediaServer {
                 }
             }
 
-            if (url.startsWith("/local-audio")) {
+            if (url.startsWith("/karaoke-audio?")) {
+                try {
+                    serveKaraokeAudio(url, headers.get("range"), out);
+                } catch (Exception e) {
+                    Log.w(TAG, "Audio range closed: " + e.getClass().getSimpleName());
+                }
+            } else if (url.startsWith("/local-audio")) {
                 PartyServer.serveLocalAudio(context, url, headers, out);
             } else if (url.startsWith("/local-art")) {
                 PartyServer.serveLocalArt(context, url, out);
@@ -195,6 +203,67 @@ public class LocalMediaServer {
             client.close();
         } catch (Exception ignored) {
             try { client.close(); } catch (Exception ignored2) {}
+        }
+    }
+
+    // Keep range requests on the same recording when the CDN omits CORS headers.
+    private static void serveKaraokeAudio(String request, String range, OutputStream out) throws Exception {
+        String source = android.net.Uri.parse(request).getQueryParameter("src");
+        if (source == null) return;
+        URI uri = new URI(source);
+        try {
+            serveSaavnRange(uri, range, out, 0);
+        } catch (java.net.ConnectException transientFailure) {
+            // A connection refusal occurs before any bytes reach the media decoder.
+            Thread.sleep(450);
+            serveSaavnRange(uri, range, out, 0);
+        }
+    }
+
+    private static void serveSaavnRange(URI uri, String range, OutputStream out, int redirects) throws Exception {
+        String host = uri.getHost();
+        if (!"https".equals(uri.getScheme()) || host == null || !host.endsWith(".saavncdn.com")
+                || uri.getUserInfo() != null || uri.getPort() != -1 || !uri.getPath().endsWith(".mp4")) return;
+        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(3000);
+            connection.setReadTimeout(8000);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("Referer", "https://www.jiosaavn.com/");
+            if (range != null && range.matches("bytes=[0-9]+-[0-9]*")) {
+                connection.setRequestProperty("Range", range);
+            }
+            int status = connection.getResponseCode();
+            if (status >= 300 && status < 400 && redirects < 3) {
+                String location = connection.getHeaderField("Location");
+                if (location != null) {
+                    serveSaavnRange(uri.resolve(location), range, out, redirects + 1);
+                    return;
+                }
+            }
+            if (status != 200 && status != 206) {
+                Log.w(TAG, "Audio range request failed: HTTP " + status);
+                out.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                return;
+            }
+            StringBuilder response = new StringBuilder(status == 206
+                    ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+            response.append("Content-Type: audio/mp4\r\nAccess-Control-Allow-Origin: https://localhost\r\n")
+                    .append("Accept-Ranges: bytes\r\nConnection: close\r\n");
+            for (String name : new String[]{"Content-Length", "Content-Range"}) {
+                String value = connection.getHeaderField(name);
+                if (value != null) response.append(name).append(": ").append(value).append("\r\n");
+            }
+            out.write(response.append("\r\n").toString().getBytes(StandardCharsets.US_ASCII));
+            try (InputStream input = connection.getInputStream()) {
+                byte[] buffer = new byte[32768];
+                int count;
+                while ((count = input.read(buffer)) != -1) out.write(buffer, 0, count);
+                out.flush();
+            }
+        } finally {
+            connection.disconnect();
         }
     }
 }

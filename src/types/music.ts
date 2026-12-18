@@ -92,6 +92,7 @@ export interface ArtistRef {
 }
 
 export interface Track {
+  genre?: string;
   language?: string;
   id: string;
   isrc?: string;
@@ -132,6 +133,7 @@ export interface LyricLine {
   time: number; // seconds
   text: string;
   words?: LyricWord[];
+  unsynced?: true;
 }
 
 export interface Album {

@@ -14,6 +14,7 @@ import {
   CURATED_TRACKS,
   APPLE_CATEGORIES,
   artistSearchKey as normalizeArtistName,
+  searchInnerTube,
   saavnGetLaunchData,
   saavnGetArtistDetails,
   saavnSearchArtists,
@@ -47,7 +48,25 @@ const isFeatureArtwork = (url?: string): url is string => !!url &&
   !url.endsWith(VEENA_DEFAULT_ARTWORK) &&
   !url.endsWith('/artwork/listen-now.webp') &&
   !/\/editorial\/|saavn.*logo/i.test(url);
-const portraitSizes = (url: string) => [upgradeSaavnImage(url), upgradeSaavnImage(url, 'thumb'), url];
+const coverSizes = (url: string) => [upgradeSaavnImage(url), upgradeSaavnImage(url, 'thumb'), url];
+function preloadCover(url: string, signal: AbortSignal): Promise<boolean> {
+  return new Promise(resolve => {
+    const image = new Image();
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+      image.onload = image.onerror = null;
+      resolve(ok);
+    };
+    const cancel = () => finish(false);
+    const timer = window.setTimeout(cancel, 4500);
+    signal.addEventListener('abort', cancel, { once: true });
+    image.onerror = cancel;
+    image.onload = () => finish(image.naturalWidth > 1 && image.naturalHeight > 1);
+    image.src = url;
+  });
+}
+
 const HOME_PULL_THRESHOLD = 136;
 const HOME_REFRESH_OFFSET = 48;
 const RECENT_HOME_PENALTIES = [2, 0.9, 0.45];
@@ -344,7 +363,7 @@ export default function HomeExplore({
   const recentRequest = React.useRef(0);
   const refreshHistory = React.useCallback(() => {
     const request = ++recentRequest.current;
-    void getRecentlyPlayed().then(tracks => {
+    void getRecentlyPlayed(30).then(tracks => {
       if (request === recentRequest.current) setRecentTracks(tracks);
     }).catch(() => {});
   }, []);
@@ -679,7 +698,7 @@ export default function HomeExplore({
     const featuredNames = new Set<string>();
     const featuredTracks: Track[] = [];
     const titles = new Set<string>();
-    const limit = personalizedFeed?.hasPersonalization ? 5 : 3;
+    const limit = (personalizedFeed?.hasPersonalization ? 5 : 3) + 3; // reserve replacements
 
     const add = (card: Card, allowSharedArtist = false) => {
       if (cards.length >= limit || titles.has(normalizeArtistName(card.title))) return false;
@@ -800,8 +819,96 @@ export default function HomeExplore({
     return cards;
   }, [launchData, personalizedFeed, essentials, essentialsTitle, recentTracks]);
 
-  const [swipingHeroItems, setSwipingHeroItems] = useState<typeof dynamicHeroReleases | null>(null);
-  const heroItems = swipingHeroItems ?? dynamicHeroReleases;
+  type ReadyCard = typeof dynamicHeroReleases[number] & { cover: { url: string; portrait: boolean } };
+  const [ready, setReady] = useState<ReadyCard[]>([]);
+  const [loadingCovers, setLoadingCovers] = useState(true);
+  const [failed, setFailed] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (!failed.size) return;
+    const retry = window.setTimeout(() => setFailed(new Set()), 30000);
+    return () => clearTimeout(retry);
+  }, [failed]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const catalog = [...(launchData?.albums ?? []), ...(personalizedFeed?.forYouCollections ?? [])];
+    const limit = personalizedFeed?.hasPersonalization ? 5 : 3;
+    const resolved = new Map<string, ReadyCard>();
+    setLoadingCovers(true);
+    const publish = () => {
+      const cards = dynamicHeroReleases.flatMap(card => resolved.get(card.key) ?? []).slice(0, limit);
+      setReady(cards);
+    };
+    const resolve = async (card: typeof dynamicHeroReleases[number]) => {
+      const lead = card.tracks[0];
+      const artist = card.featuredArtist || lead?.artist.split(',')[0]?.trim();
+      const name = normalizeArtistName(artist || '');
+      const tried = new Set(failed);
+      const load = async (urls: (string | undefined)[], portrait = false) => {
+        for (const url of urls.filter(isFeatureArtwork).flatMap(coverSizes)) {
+          if (signal.aborted || !isFeatureArtwork(url) || tried.has(url)) continue;
+          tried.add(url);
+          if (await preloadCover(url, signal) && !signal.aborted) {
+            resolved.set(card.key, { ...card, cover: { url, portrait } });
+            publish();
+            return true;
+          }
+        }
+        return false;
+      };
+      if (card.collection) return load([card.collection.artworkUrl]);
+      if (!lead) return;
+      const film = lead.title.match(/\(from\s+["“]([^"”]+)["”]\)/i)?.[1];
+      const album = normalizeAlbumName(film || lead.album || '');
+      const albumCover = album && !/^(single|unknown|unknown album|various artists)$/.test(album)
+        ? catalog.find(item => item.type === 'album' && normalizeAlbumName(item.title) === album)?.artworkUrl : undefined;
+      const covers = [lead.artworkUrl, albumCover];
+      if (!card.featuredArtist && await load(covers)) return;
+      if (!name || signal.aborted) return;
+      const credits = card.tracks.flatMap(t => t.artists ?? []).filter(c => normalizeArtistName(c.name) === name);
+      const id = (credits.find(c => c.id)?.id || card.tracks.find(t => t.artistId &&
+        normalizeArtistName(t.artist.split(',')[0]) === name)?.artistId)?.replace(/^art_/, '');
+      const matches = (item: SaavnCollectionItem) => item.type === 'artist' &&
+        normalizeArtistName(item.title) === name && (!id || item.id.replace(/^art_/, '') === id);
+      const portrait = async () => {
+        const profile = catalog.find(matches);
+        if (await load([profile?.artworkUrl, ...credits.filter(c => !id || !c.id ||
+          c.id.replace(/^art_/, '') === id).map(c => c.image)], true)) return true;
+        const artists = (await saavnSearchArtists(artist, 5, signal).catch(() => [])).filter(matches);
+        const match = artists.length === 1 ? artists[0] : undefined;
+        if (await load([match?.artworkUrl], true)) return true;
+        const key = id || match?.id;
+        if (!key || signal.aborted) return false;
+        const details = await saavnGetArtistDetails(key).catch(() => null);
+        return !!details && normalizeArtistName(details.title) === name && load([details.artistImageUrl], true);
+      };
+      if (card.featuredArtist && (await portrait() || await load(covers))) return;
+      if (signal.aborted) return;
+      const query = lead.title + ' ' + artist;
+      const songs = await saavnSearchSongs(query, 'high', 8, signal).catch(() => []);
+      if (await load(songs.filter(t => sameRecording(t, lead)).map(t => t.artworkUrl))) return;
+      if (signal.aborted) return;
+      const videos = await searchInnerTube(query, signal).catch(() => []);
+      if (await load(videos.filter(t => sameRecording(t, lead)).map(t => t.artworkUrl))) return;
+      if (!card.featuredArtist && !signal.aborted && await portrait()) return;
+      const related = [...card.tracks, ...songs, ...(personalizedFeed?.recommendedTracks ?? []),
+        ...(launchData?.trendingSongs ?? [])].filter(t => t.artist.split(',').some(a => normalizeArtistName(a) === name));
+      if (await load(related.map(t => t.artworkUrl).slice(0, 6)) || signal.aborted) return;
+      const more = await saavnSearchSongs(artist, 'high', 8, signal).catch(() => []);
+      await load(more.filter(t => t.artist.split(',').some(a => normalizeArtistName(a) === name)).map(t => t.artworkUrl));
+    };
+    const run = async () => {
+      // Preload spare slides too, so one slow provider never holds up the carousel.
+      await Promise.allSettled(dynamicHeroReleases.map(resolve));
+      if (!signal.aborted) { publish(); setLoadingCovers(false); }
+    };
+    void run();
+    const retry = () => setFailed(new Set());
+    window.addEventListener('online', retry);
+    return () => { controller.abort(); window.removeEventListener('online', retry); };
+  }, [dynamicHeroReleases, launchData, personalizedFeed, failed]);
+  const [swipingHeroItems, setSwipingHeroItems] = useState<ReadyCard[] | null>(null);
+  const heroItems = (swipingHeroItems ?? ready).filter(card => !failed.has(card.cover.url));
   const activeHeroIdx = Math.max(0, heroItems.findIndex(item => item.key === activeHeroKey));
   const currentHero = heroItems[activeHeroIdx];
   visibleHeroKey.current = currentHero?.key ?? null;
@@ -829,71 +936,10 @@ export default function HomeExplore({
       ...signaturePicks.map(item => item.id),
     ],
   };
-  const featuredArtist = heroItems.find(item => item.kind === 'artist');
-  const portraitArtist = featuredArtist?.featuredArtist || '';
-  const portraitName = normalizeArtistName(portraitArtist);
-  const [heroPortrait, setHeroPortrait] = useState<{ name: string; urls: string[] } | null>(null);
-  const [failedHeroArtwork, setFailedHeroArtwork] = useState<Set<string>>(() => new Set());
-  const creditedArtists = featuredArtist?.tracks.flatMap(track => track.artists ?? [])
-    .filter(credit => normalizeArtistName(credit.name) === portraitName) ?? [];
-  const creditedId = creditedArtists.find(credit => credit.id)?.id?.replace(/^art_/, '') ||
-    featuredArtist?.tracks.find(track =>
-      track.artistId && normalizeArtistName(track.artist.split(',')[0]) === portraitName)?.artistId?.replace(/^art_/, '');
-  const profile = personalizedFeed?.forYouCollections.find(artist =>
-    artist.type === 'artist' && normalizeArtistName(artist.title) === portraitName &&
-    (!creditedId || artist.id.replace(/^art_/, '') === creditedId));
-  const portraitId = creditedId || profile?.id.replace(/^art_/, '');
-  const creditPortraits = creditedArtists.filter(credit => !creditedId || !credit.id ||
-    credit.id.replace(/^art_/, '') === creditedId).map(credit => credit.image);
-  const portrait = [profile?.artworkUrl, ...creditPortraits,
-    ...(heroPortrait?.name === portraitName ? heroPortrait.urls : [])]
-    .filter(isFeatureArtwork)
-    .flatMap(portraitSizes)
-    .find(url => isFeatureArtwork(url) && !failedHeroArtwork.has(url));
+  const billboardArtwork = currentHero?.cover.url;
+  const billboardPortrait = currentHero?.cover.portrait;
+  const portraitArtist = currentHero?.featuredArtist;
 
-  useEffect(() => {
-    if (!portraitName || portrait) return;
-    const controller = new AbortController();
-    void (async () => {
-      const matches = (await saavnSearchArtists(portraitArtist, 5, controller.signal))
-        .filter(artist => normalizeArtistName(artist.title) === portraitName);
-      if (controller.signal.aborted) return;
-      const match = portraitId
-        ? matches.find(artist => artist.id.replace(/^art_/, '') === portraitId)
-        : matches.length === 1 ? matches[0] : undefined;
-      const id = portraitId || match?.id;
-      if (isFeatureArtwork(match?.artworkUrl) &&
-          portraitSizes(match.artworkUrl).some(url => isFeatureArtwork(url) && !failedHeroArtwork.has(url))) {
-        setHeroPortrait({ name: portraitName, urls: [match.artworkUrl] });
-        return;
-      }
-      if (!id) return;
-      const details = await saavnGetArtistDetails(id);
-      if (controller.signal.aborted || !details || normalizeArtistName(details.title) !== portraitName) return;
-      const urls = [match?.artworkUrl, details.artistImageUrl].filter(isFeatureArtwork);
-      if (urls.length) setHeroPortrait({ name: portraitName, urls });
-    })();
-    return () => controller.abort();
-  }, [portraitName, portraitArtist, portraitId, portrait, failedHeroArtwork]);
-  const heroLead = currentHero?.tracks[0];
-  const film = heroLead?.title.match(/\(from\s+["“]([^"”]+)["”]\)/i)?.[1];
-  const albumName = normalizeAlbumName(film || heroLead?.album || '');
-  const catalogCover = albumName && !/^(single|unknown|unknown album|various artists)$/.test(albumName)
-    ? [...(launchData?.albums ?? []), ...(personalizedFeed?.forYouCollections ?? [])]
-      .find(album => album.type === 'album' && normalizeAlbumName(album.title) === albumName &&
-        isFeatureArtwork(album.artworkUrl) && !failedHeroArtwork.has(album.artworkUrl))?.artworkUrl
-    : undefined;
-  const isArtistFeature = currentHero?.kind === 'artist';
-  const creditedTracks = isArtistFeature ? currentHero.tracks.filter(track =>
-    track.artists?.some(credit => normalizeArtistName(credit.name) === portraitName ||
-      (portraitId && credit.id?.replace(/^art_/, '') === portraitId)) ||
-    track.artist.split(',').some(name => normalizeArtistName(name) === portraitName)
-  ) : [];
-  const billboardPortrait = isArtistFeature && !!portrait;
-  const artworkCandidates = isArtistFeature
-    ? [portrait, ...(creditedTracks[0] === heroLead ? [catalogCover] : []), ...creditedTracks.map(track => track.artworkUrl)]
-    : [currentHero?.collection?.artworkUrl, catalogCover, heroLead?.artworkUrl];
-  const billboardArtwork = artworkCandidates.find(url => isFeatureArtwork(url) && !failedHeroArtwork.has(url));
 
   const vinylPresents = React.useMemo(() => {
     return OG_INDIAN_VINYL_CRATES.map((og, idx) => {
@@ -1117,13 +1163,13 @@ export default function HomeExplore({
           <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/50 to-transparent pointer-events-none z-20" />
 
           <div className={cn('relative flex flex-col short-land:flex-row lg:flex-row items-stretch overflow-hidden',
-            billboardArtwork ? 'h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px]' : 'min-h-40 pt-6')}>
+            'h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px]')}>
             {/* Billboard Image Banner */}
             {billboardArtwork && <div className="lg:w-7/12 short-land:w-1/2 relative h-[270px] sm:h-[340px] short-land:h-full lg:h-full shrink-0 overflow-hidden order-1 short-land:order-2 lg:order-2">
               <img
                 src={billboardArtwork}
                 alt={billboardPortrait ? portraitArtist : ''}
-                onError={() => setFailedHeroArtwork(previous => new Set(previous).add(billboardArtwork))}
+                onError={() => setFailed(previous => new Set(previous).add(billboardArtwork))}
                 className={cn('absolute inset-0 h-full w-full',
                   billboardPortrait ? 'object-cover object-[center_34%]' : 'object-fill')}
               />
@@ -1192,8 +1238,8 @@ export default function HomeExplore({
           </div>
         </div>
       </div> : (
-        <div role="status" className="rounded-3xl border border-white/10 bg-white/5 px-5 py-8 text-sm text-white/60">
-          {feedLoading ? 'Loading your recommendations…' : 'Recommendations are unavailable right now.'}
+        <div role="status" className="h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px] rounded-3xl border border-white/10 bg-white/5 px-5 py-8 text-sm text-white/60">
+          {feedLoading || loadingCovers ? 'Loading your recommendations…' : 'Recommendations are unavailable right now.'}
         </div>
       )}
       {collectionError && <p role="status" className="text-sm text-white/60">{collectionError}</p>}

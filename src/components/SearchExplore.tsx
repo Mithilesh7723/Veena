@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { Search, X, Loader2, Play, ListPlus, TrendingUp, Disc3, User2, ListMusic, Film } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { orderMix } from '@/services/mixOrder';
@@ -20,14 +20,20 @@ import {
   type SaavnCollectionDetails,
 } from '@/services/musicApi';
 import type { AudioQuality, Track } from '@/types/music';
-import { hapticMedium, hapticSelection } from '@/services/haptics';
+import { hapticLight, hapticMedium, hapticSelection } from '@/services/haptics';
 import { registerBackHandler } from '@/services/backHandler';
 import { LauncherShortcuts } from '@/services/launcherShortcuts';
+import { identifyNearbySong, songRecognitionUrl } from '@/services/songRecognition';
 import { CachedImage } from './ui/CachedImage';
 import MarqueeText from './ui/MarqueeText';
 import CollectionDetailModal from './CollectionDetailModal';
+import SongRecognitionOverlay, { type RecognitionState } from './SongRecognitionOverlay';
+import VoiceSearchOverlay from './VoiceSearchOverlay';
+import AcousticSearchIcon from './ui/AcousticSearchIcon';
+import VoiceSearchIcon from './ui/VoiceSearchIcon';
 
 interface SearchExploreProps {
+  visible?: boolean;
   quality: AudioQuality;
   currentTrackId?: string;
   navigationRequest?: number;
@@ -44,6 +50,7 @@ interface SearchExploreProps {
 type SearchTab = 'all' | 'songs' | 'albums' | 'playlists' | 'artists' | 'videos';
 
 export default function SearchExplore({
+  visible = true,
   quality,
   currentTrackId,
   initialQuery,
@@ -66,6 +73,11 @@ export default function SearchExplore({
   const [topSearches, setTopSearches] = useState<string[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [recognition, setRecognition] = useState<RecognitionState | null>(null);
+  const [voiceSearchOpen, setVoiceSearchOpen] = useState(false);
+  const [voiceSearchRevision, setVoiceSearchRevision] = useState(0);
+  const [recognizedSearch, setRecognizedSearch] = useState<{ query: string; title: string } | null>(null);
+  const recognitionRequest = useRef<AbortController | null>(null);
 
   const [isSearching, setIsSearching] = useState(false);
   const [resolvedMix, setResolvedMix] = useState<{ key: string; details: SaavnCollectionDetails } | null>(null);
@@ -84,6 +96,20 @@ export default function SearchExplore({
   const suggestSeqRef = useRef(0);
   const searchSeqRef = useRef(0);
   const suggestionDismissedAtRef = useRef(0);
+
+  const closeRecognition = useCallback(() => {
+    recognitionRequest.current?.abort();
+    recognitionRequest.current = null;
+    setRecognition(null);
+  }, []);
+
+  useEffect(() => {
+    if (!visible) {
+      closeRecognition();
+      setVoiceSearchOpen(false);
+    }
+    return () => recognitionRequest.current?.abort();
+  }, [visible, closeRecognition]);
 
   useEffect(() => {
     if (initialQuery?.term) {
@@ -129,6 +155,20 @@ export default function SearchExplore({
     }
     inputRef.current?.blur();
   };
+
+  const closeVoiceSearch = useCallback(() => setVoiceSearchOpen(false), []);
+
+  const submitVoiceSearch = useCallback((text: string) => {
+    setVoiceSearchOpen(false);
+    suggestionDismissedAtRef.current = Date.now();
+    setShowSuggestions(false);
+    setSuggestions([]);
+    setRecognizedSearch(null);
+    setActiveTab('all');
+    setQuery(text.trim());
+    setVoiceSearchRevision(value => value + 1);
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, []);
 
   useEffect(() => {
     if (!menu) return;
@@ -201,6 +241,7 @@ export default function SearchExplore({
 
     const seq = ++searchSeqRef.current;
     const controller = new AbortController();
+    const recognizedTitle = recognizedSearch?.query === trimmed ? recognizedSearch.title : undefined;
     setIsSearching(true);
     setVideoResults([]);
     let secondaryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -209,7 +250,10 @@ export default function SearchExplore({
       searchAll(trimmed, quality, controller.signal, hits => {
         if (searchSeqRef.current === seq && !controller.signal.aborted) { setResults(hits); setIsSearching(false); }
       })
-        .then((songsRes) => {
+        .then(async (songsRes) => {
+          if (!songsRes.length && recognizedTitle && recognizedTitle !== trimmed && !controller.signal.aborted) {
+            songsRes = await searchAll(recognizedTitle, quality, controller.signal);
+          }
           if (controller.signal.aborted || searchSeqRef.current !== seq) return;
           setResults(songsRes);
           setIsSearching(false);
@@ -239,7 +283,7 @@ export default function SearchExplore({
       if (debounceRef.current) clearTimeout(debounceRef.current);
       if (secondaryTimer) clearTimeout(secondaryTimer);
     };
-  }, [query, quality, langVersion]);
+  }, [query, quality, langVersion, recognizedSearch, voiceSearchRevision]);
 
   // Lazy-fetch InnerTube videos with AbortController when YouTube Audio tab is active
   useEffect(() => {
@@ -292,6 +336,51 @@ export default function SearchExplore({
     commitSearchText(sug);
   };
 
+  const handleIdentifySong = async () => {
+    if (recognitionRequest.current) return;
+    if (Capacitor.isNativePlatform()) void hapticLight();
+    const controller = new AbortController();
+    recognitionRequest.current = controller;
+    inputRef.current?.blur();
+    setShowSuggestions(false);
+    setRecognition({ phase: 'permission' });
+    try {
+      const { match, weakSignal } = await identifyNearbySong(
+        controller.signal,
+        (stream, config) => setRecognition({ phase: 'listening', stream, startedAt: performance.now(), ...config }),
+        () => setRecognition({ phase: 'matching' }),
+      );
+      if (controller.signal.aborted) return;
+      if (!match) {
+        setRecognition(weakSignal
+          ? { phase: 'retry', title: 'Music was too quiet', detail: 'Move the phone closer to the speaker and try again.' }
+          : { phase: 'retry', title: 'No match found', detail: 'The mic picked up audio, but the catalog returned no match.' });
+        return;
+      }
+      setActiveTab('all');
+      const searchText = `${match.title} ${match.artist}`.trim();
+      setResults([]);
+      setAlbums([]);
+      setPlaylists([]);
+      setArtists([]);
+      setRecognizedSearch({ query: searchText, title: match.title });
+      commitSearchText(searchText);
+      setRecognition({ phase: 'found', match });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        closeRecognition();
+        return;
+      }
+      const detail = error instanceof DOMException && error.name === 'NotAllowedError'
+        ? 'Allow microphone access to identify a song.'
+        : error instanceof Error ? error.message : 'Song recognition is unavailable.';
+      setRecognition({ phase: 'retry', title: 'Couldn’t identify the song', detail });
+    } finally {
+      if (recognitionRequest.current === controller) recognitionRequest.current = null;
+    }
+  };
+
   const displaySongs = activeTab === 'videos' ? videoResults : results;
   const hasAnyResults =
     displaySongs.length > 0 || albums.length > 0 || playlists.length > 0 || artists.length > 0;
@@ -308,9 +397,28 @@ export default function SearchExplore({
       {/* HEADER & SEARCH BAR + AUTOCOMPLETE */}
       {/* ========================================================= */}
       <div className="space-y-4 short-land:space-y-2 relative z-20">
-        <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
-          Search
-        </h1>
+        <div className="veena-search-heading">
+          <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
+            Search
+          </h1>
+          {songRecognitionUrl && (
+            <button
+              type="button"
+              data-no-global-haptic="true"
+              onClick={() => void handleIdentifySong()}
+              className="veena-recognition-launch"
+            >
+              <AcousticSearchIcon />
+              <span>What’s this song?</span>
+            </button>
+          )}
+        </div>
+        {recognition && (
+          <SongRecognitionOverlay state={recognition} onClose={closeRecognition} onRetry={() => void handleIdentifySong()} />
+        )}
+        {visible && voiceSearchOpen && (
+          <VoiceSearchOverlay onClose={closeVoiceSearch} onSearch={submitVoiceSearch} />
+        )}
 
         <div className="relative">
           <form
@@ -319,7 +427,7 @@ export default function SearchExplore({
               hapticSelection();
               commitSearchText(query);
             }}
-            className="flex items-center gap-3 w-full px-4 py-3 sm:py-3.5 short-land:py-2 rounded-2xl bg-[#0C0C10]/90 border border-white/20 focus-within:border-white/40 focus-within:bg-[#121218] transition-colors shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.22)]"
+            className="veena-search-field flex items-center gap-3 w-full px-4 py-3 sm:py-3.5 short-land:py-2 rounded-2xl bg-[#0C0C10]/90 border border-white/20 focus-within:border-white/40 focus-within:bg-[#121218] transition-colors shadow-[0_12px_40px_rgba(0,0,0,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.22)]"
           >
             <Search size={18} className="text-white/50 flex-shrink-0" />
             <input
@@ -340,11 +448,12 @@ export default function SearchExplore({
                 }
               }}
               onChange={(e) => {
+                setRecognizedSearch(null);
                 setQuery(e.target.value);
                 setShowSuggestions(true);
               }}
-              placeholder="Artists, Songs, Albums, or Playlists"
-              className="w-full bg-transparent text-sm md:text-base text-white placeholder-white/40 outline-none font-medium"
+              placeholder="Songs, artists, albums…"
+              className="veena-search-query min-w-0 w-full bg-transparent text-sm md:text-base text-white placeholder-white/40 font-medium"
             />
             {query && (
               <button
@@ -364,6 +473,24 @@ export default function SearchExplore({
               </button>
             )}
             {isSearching && <Loader2 size={16} className="text-[#FA2D48] animate-spin flex-shrink-0" />}
+            {Capacitor.getPlatform() === 'android' && (
+              <button
+                type="button"
+                aria-label="Search by voice"
+                aria-haspopup="dialog"
+                data-no-global-haptic="true"
+                onClick={() => {
+                  closeRecognition();
+                  inputRef.current?.blur();
+                  setShowSuggestions(false);
+                  void hapticLight();
+                  setVoiceSearchOpen(true);
+                }}
+                className="veena-voice-launch"
+              >
+                <VoiceSearchIcon />
+              </button>
+            )}
           </form>
 
           {/* Search Query Suggestions Dropdown (commits text query on click — never bleeds through to background tabs) */}

@@ -1,0 +1,51 @@
+.player-glass {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 999px;
+  height: 34px;
+  margin-block: 5px;
+  padding: 0 15px;
+  color: #cecbce;
+  -webkit-tap-highlight-color: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  background: linear-gradient(155deg, #ffffff0d, #ffffff02 52%, #ffffff06), #08090dc4;
+  backdrop-filter: blur(16px) saturate(125%) brightness(.72);
+  box-shadow: inset 0 2px 4px #ffffff0a, inset 0 -3px 5px #ffffff06, 0 4px 12px #0004;
+  transition: transform 260ms cubic-bezier(.2,.85,.3,1.45), background-color 180ms ease;
+}
+/* Extend the touch area without enlarging the visible capsule. */
+.player-glass::after {
+  content: '';
+  position: absolute;
+  inset: -5px 0;
+}
+.player-glass::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(150deg, #ffffff29, #ffffff4a 15%, #ffffff21 37%, #ffffff12 60%, #ffffff33 85%, #ffffff24);
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+  opacity: .75;
+  pointer-events: none;
+}
+.player-glass[aria-pressed="true"] {
+  background-color: #1a0e14d9;
+  color: #ec687c;
+}
+.player-glass:active {
+  transform: scale(.955);
+  background-color: #1b1b20dc;
+}
+.player-glass:focus-visible { outline: 2px solid #c68b95; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .player-glass { transition: none; }
+  .player-glass:active { transform: none; }
+}

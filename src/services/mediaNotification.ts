@@ -178,10 +178,10 @@ class MediaNotificationService {
     console.log('[VEENA Notifications] Executing native action:', action);
     switch (action) {
       case 'play':
-        this.actionHandlers.play ? this.actionHandlers.play() : engine.play();
+        this.actionHandlers.play ? this.actionHandlers.play() : engine.play('local', false, true);
         break;
       case 'pause':
-        this.actionHandlers.pause ? this.actionHandlers.pause() : engine.pause();
+        this.actionHandlers.pause ? this.actionHandlers.pause() : engine.pause('local', true);
         break;
       case 'next':
         this.actionHandlers.next ? this.actionHandlers.next() : engine.next();

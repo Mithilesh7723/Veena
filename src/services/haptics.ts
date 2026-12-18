@@ -23,6 +23,34 @@ export function setHapticsEnabled(enabled: boolean): void {
 // Web Audio subtle mechanical click synthesizer for desktop/browsers
 let audioCtx: AudioContext | null = null;
 
+export function playVoiceSearchCue(volume: number) {
+  if (volume <= 0) return;
+  try {
+    const context = audioCtx ??= new AudioContext();
+    if (context.state === 'suspended') void context.resume().catch(() => {});
+    const now = context.currentTime;
+    // A short rising fifth with rounded attacks and a quiet tail.
+    for (const [delay, frequency, peak] of [[0, 440, .15], [.105, 659.25, .105]]) {
+      const tone = context.createOscillator();
+      const envelope = context.createGain();
+      const start = now + delay;
+      tone.frequency.value = frequency;
+      envelope.gain.setValueAtTime(0, start);
+      envelope.gain.linearRampToValueAtTime(peak * volume, start + .026);
+      envelope.gain.exponentialRampToValueAtTime(.0001, start + .35);
+      tone.connect(envelope).connect(context.destination);
+      tone.onended = () => {
+        tone.disconnect();
+        envelope.disconnect();
+      };
+      tone.start(start);
+      tone.stop(start + .36);
+    }
+  } catch {
+    // Voice input remains available when Web Audio is unavailable.
+  }
+}
+
 function playMechanicalTick(freq = 900, duration = 0.008, vol = 0.04) {
   if (!isHapticsEnabled()) return;
   try {

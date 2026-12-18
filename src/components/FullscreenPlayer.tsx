@@ -1,21 +1,26 @@
+import './playerGlass.css';
+import { useVinylSeek } from './useVinylSeek';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronDown, ChevronUp, Play, Pause, SkipBack, SkipForward,
   Shuffle, Repeat, Repeat1, Volume2, VolumeX, Heart,
   ListMusic, Quote, Radio, SlidersHorizontal, Sparkles, X,
   Disc3, Layers, Moon, FolderPlus,
-  Clock, Loader2, Search,
+  Clock, Loader2, Search, Mic2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getQualityPillLabel, type PlayerState, type LyricLine, type Track } from '@/types/music';
+import { getQualityPillLabel, isLiveRadioTrack, type PlayerState, type LyricLine, type Track } from '@/types/music';
 import { hapticMedium, hapticLight, hapticSuccess, hapticSelection, hapticVolumeTick } from '@/services/haptics';
-import { searchLyricsCandidates, type LyricCandidate } from '@/services/musicApi';
+import KaraokeEntrance from './ui/KaraokeEntrance';
+import KaraokeWave from './ui/KaraokeWave';
+import { lyricsSearchTitle, searchLyricsCandidates, type LyricCandidate } from '@/services/lyricsApi';
 import { sleepTimerService, type SleepTimerOption } from '@/services/sleepTimer';
 import { usePlaybackProgress } from '@/services/playbackProgress';
 import CachedImage from '@/components/ui/CachedImage';
 import MusicalWaves from '@/components/ui/MusicalWaves';
 import MarqueeText from '@/components/ui/MarqueeText';
 import DownloadIndicator from '@/components/ui/DownloadIndicator';
+import { engine } from '@/services/audioEngine';
 
 interface FullscreenPlayerProps {
   state: PlayerState;
@@ -24,6 +29,7 @@ interface FullscreenPlayerProps {
   isLoadingLyrics?: boolean;
   lyricOffsetSec?: number;
   onChangeLyricOffset?: (offsetSec: number) => void;
+  onRequestLyrics?: (track: Track) => void;
   onApplyLyrics?: (lines: LyricLine[]) => void;
   canRestoreQueue?: boolean;
   onRestoreQueue?: () => void;
@@ -67,6 +73,7 @@ export default function FullscreenPlayer({
   isLoadingLyrics = false,
   lyricOffsetSec = 0,
   onChangeLyricOffset,
+  onRequestLyrics,
   onApplyLyrics,
   canRestoreQueue = false,
   onRestoreQueue,
@@ -102,7 +109,30 @@ export default function FullscreenPlayer({
   const cropThumbnailPadding = paddedThumbnailSource === coverSource;
   const liveProgress = usePlaybackProgress();
   const progress = liveProgress || stateProgress;
-  const [showLyrics, setShowLyrics] = useState(false);
+  const [showLyrics, setShowLyrics] = useState(() => engine.karaokeEnabled && lyrics.length > 0);
+  const openedLyricsFor = useRef<string>();
+  useEffect(() => {
+    if (!showLyrics || !currentTrack) {
+      openedLyricsFor.current = undefined;
+      return;
+    }
+    if (isLoadingLyrics || openedLyricsFor.current === currentTrack.id) return;
+    openedLyricsFor.current = currentTrack.id;
+    if (!lyrics.length) onRequestLyrics?.(currentTrack);
+  }, [showLyrics, currentTrack, isLoadingLyrics, lyrics.length, onRequestLyrics]);
+  const [transition, setTransition] = useState<'enter' | 'exit' | null>(null);
+  const followLyrics = useRef(false);
+  const stopCue = useRef<(() => void) | undefined>();
+  const [karaokePending, setKaraokePending] = useState(false);
+  const [karaokeMessage, setKaraokeMessage] = useState('');
+  const karaokeRequest = useRef(0);
+  const karaokeEnabled = engine.karaokeEnabled;
+  useEffect(() => {
+    if (karaokeEnabled && followLyrics.current && lyrics.length) {
+      followLyrics.current = false;
+      setShowLyrics(true);
+    }
+  }, [karaokeEnabled, lyrics]);
   const [showLyricSearch, setShowLyricSearch] = useState(false);
   const [customLyricQuery, setCustomLyricQuery] = useState('');
   const [lyricCandidates, setLyricCandidates] = useState<LyricCandidate[]>([]);
@@ -120,16 +150,16 @@ export default function FullscreenPlayer({
     const run = async () => {
       if (started) return;
       started = true;
-      const hits = await searchLyricsCandidates(q, currentTrack?.duration, controller.signal);
+      const hits = await searchLyricsCandidates(q, currentTrack, controller.signal, setLyricCandidates);
       if (controller.signal.aborted) return;
       setLyricCandidates(hits);
       setHasSearchedLyricsList(true);
       setSearchingLyricsList(false);
     };
     submitLyrics.current = run;
-    const timer = setTimeout(run, 280);
+    const timer = setTimeout(run, 350);
     return () => { clearTimeout(timer); controller.abort(); submitLyrics.current = () => {}; };
-  }, [customLyricQuery, showLyricSearch, currentTrack?.id, currentTrack?.duration]);
+  }, [customLyricQuery, showLyricSearch, currentTrack]);
   const [isFlipped, setIsFlipped] = useState(false);
   const [timelineStyle, setTimelineStyle] = useState<TimelineStyle>(() => {
     try {
@@ -185,7 +215,47 @@ export default function FullscreenPlayer({
     setCustomLyricQuery('');
     setLyricCandidates([]);
     setHasSearchedLyricsList(false);
+    setTransition(null);
+    followLyrics.current = false;
+    setKaraokePending(false);
+    setKaraokeMessage('');
+    return () => { karaokeRequest.current++; stopCue.current?.(); };
   }, [currentTrack?.id]);
+
+  useEffect(() => {
+    if (!karaokeMessage) return;
+    const timer = setTimeout(() => setKaraokeMessage(''), 4500);
+    return () => clearTimeout(timer);
+  }, [karaokeMessage]);
+
+  const toggleKaraoke = async () => {
+    if (!currentTrack || karaokePending || transition) return;
+    const request = ++karaokeRequest.current;
+    const enabled = !karaokeEnabled;
+    hapticSelection();
+    setKaraokeMessage('');
+    setKaraokePending(true);
+    setTransition(enabled ? 'enter' : 'exit');
+    if (enabled && !lyrics.length && !isLoadingLyrics) onRequestLyrics?.(currentTrack);
+    const switching = engine.setKaraokeEnabled(enabled).catch(() => false);
+    if (!isPartyActive) stopCue.current = engine.playKaraokeChime(!enabled);
+    const switched = await switching;
+    if (karaokeRequest.current !== request) return;
+    setKaraokePending(false);
+    if (!switched) {
+      stopCue.current?.();
+      setTransition(null);
+      setKaraokeMessage(isPartyActive ? 'Karaoke is unavailable during Sync.' : 'Karaoke couldn’t connect. Tap to retry.');
+    } else if (enabled) {
+      followLyrics.current = !lyrics.length;
+      setShowLyrics(lyrics.length > 0);
+      setShowLyricSearch(false);
+    } else {
+      followLyrics.current = false;
+      setShowLyrics(false);
+      setShowLyricSearch(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -196,15 +266,18 @@ export default function FullscreenPlayer({
 
   const duration = currentTrack?.duration ?? 0;
   const isLiveStream = !!currentTrack && (/live/i.test(currentTrack.formatBadge || '') || duration <= 0);
+  const vinyl = useVinylSeek(isFlipped && !showLyrics && !occluded && !!currentTrack, isPlaying,
+    currentTrack?.id, isLiveStream ? 0 : duration, progress, onSeek, formatTime);
   const currentDisplayProgress = previewProgress !== null ? previewProgress : progress;
   const currentTime = currentDisplayProgress * duration;
   const remainingTime = Math.max(0, duration - currentTime);
   const lyricSyncTime = currentTime + lyricOffsetSec;
+  const plainLyrics = lyrics[0]?.unsynced === true;
 
   // Active lyric index calculation
   let activeLyricIdx = -1;
   for (let i = lyrics.length - 1; i >= 0; i--) {
-    if (lyrics[i].time <= lyricSyncTime) {
+    if (!plainLyrics && lyrics[i].time <= lyricSyncTime) {
       activeLyricIdx = i;
       break;
     }
@@ -440,6 +513,9 @@ export default function FullscreenPlayer({
         occluded && 'veena-occluded'
       )}
     >
+      {transition && (
+        <KaraokeEntrance closing={transition === 'exit'} pending={karaokePending} onFinish={() => setTransition(null)} />
+      )}
       {/* ========================================================= */}
       {/* 1. DYNAMIC AMBIENT ARTWORK GLOW (GPU-promoted light blur) */}
       {/* ========================================================= */}
@@ -615,15 +691,19 @@ export default function FullscreenPlayer({
                       'shadow-[0_24px_70px_rgba(0,0,0,0.95)] ring-2 ring-white/10',
                       '[transform:rotateY(180deg)]'
                     )}
-                    style={{ backfaceVisibility: 'hidden' }}
+                    {...vinyl.handlers}
+                    data-no-global-haptic="true"
+                    style={{ backfaceVisibility: 'hidden', touchAction: 'none', pointerEvents: isFlipped ? 'auto' : 'none' }}
                   >
                     {/* Outer Vinyl Grooves */}
                     <div
+                      ref={vinyl.disc}
+                      style={{ willChange: isFlipped ? 'transform' : 'auto', pointerEvents: 'none' }}
                       className={cn(
                         'w-full h-full rounded-full relative flex items-center justify-center',
                         'bg-[radial-gradient(circle,rgba(255,255,255,0.08)_1px,transparent_1px)] bg-[length:4px_4px]',
                         'border-4 border-[#1c1c1f]',
-                        isPlaying && 'animate-[spin_4s_linear_infinite]'
+
                       )}
                     >
                       {/* Concentric Groove Rings */}
@@ -649,6 +729,7 @@ export default function FullscreenPlayer({
                       </div>
                     </div>
 
+                    <div ref={vinyl.label} hidden className="absolute bottom-[15%] left-1/2 -translate-x-1/2 z-30 rounded-full bg-black/85 px-3 py-1.5 text-xs font-medium tabular-nums text-white/95 whitespace-pre ring-1 ring-white/15 pointer-events-none" />
                     {/* Stylized Tonearm Over Disc */}
                     <div className="absolute top-2 right-2 w-14 h-24 sm:w-16 sm:h-28 pointer-events-none z-20">
                       <div className="w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-full bg-gradient-to-br from-[#997A15] to-[#FFE082] shadow-md border border-white/40 absolute top-0 right-0" />
@@ -663,6 +744,7 @@ export default function FullscreenPlayer({
             /* Synced Kinetic Lyrics View with Offset + Manual Search + Word Highlights */
             <div className="relative flex flex-col flex-1 w-full max-h-[50vh] landscape:max-h-full min-h-0">
               <div className="flex items-center justify-between pb-2 border-b border-white/[0.06] shrink-0">
+                {plainLyrics ? <span className="text-xs text-white/60">Plain lyrics</span> : (
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -703,6 +785,7 @@ export default function FullscreenPlayer({
                     +
                   </button>
                 </div>
+                )}
 
                 {onApplyLyrics && (
                   <button
@@ -713,8 +796,7 @@ export default function FullscreenPlayer({
                       const nextOpen = !showLyricSearch;
                       setShowLyricSearch(nextOpen);
                       if (nextOpen && currentTrack) {
-                        if (!customLyricQuery) setCustomLyricQuery(currentTrack.title);
-
+                        if (!customLyricQuery) setCustomLyricQuery(lyricsSearchTitle(currentTrack.title));
                       }
                     }}
                     className={cn(
@@ -741,21 +823,22 @@ export default function FullscreenPlayer({
                   >
                     <input
                       type="text"
+                      aria-label="Search lyrics by title or artist"
                       value={customLyricQuery}
                       onChange={(e) => setCustomLyricQuery(e.target.value)}
                       placeholder="Search song title or artist..."
-                      className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-white/35 outline-none focus:border-white/40"
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 text-xs text-white placeholder-white/35 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/45"
                     />
                     <button
                       type="submit"
-                      disabled={!customLyricQuery.trim()}
+                      disabled={customLyricQuery.trim().length < 2}
                       className="px-3 py-1.5 rounded-xl bg-[#F5F2EB] text-[#0A0A0C] text-xs font-semibold disabled:opacity-45 active:scale-95 shrink-0"
                     >
                       Search
                     </button>
                   </form>
 
-                  {searchingLyricsList ? (
+                  {searchingLyricsList && lyricCandidates.length === 0 ? (
                     <div className="flex items-center py-2 text-[11px] text-white/45">
                       <Loader2 size={12} className="animate-spin mr-2" />
                       <span>Finding available lyrics…</span>
@@ -781,6 +864,7 @@ export default function FullscreenPlayer({
                             <p className="text-xs font-medium text-white truncate">{cand.trackName}</p>
                             <p className="text-[10.5px] text-white/45 truncate">
                               {cand.artistName}
+                              {cand.albumName ? ` · ${cand.albumName}` : ''}
                               {cand.duration > 0 ? ` · ${formatTime(cand.duration)}` : ''}
                             </p>
                           </div>
@@ -811,7 +895,7 @@ export default function FullscreenPlayer({
                 {isLoadingLyrics ? (
                   <div className="flex flex-col items-center justify-center h-full text-center space-y-2.5 py-8">
                     <Loader2 size={26} className="animate-spin text-[#FA2D48]" />
-                    <p className="text-white/70 font-semibold text-xs sm:text-sm">Fetching synced lyrics...</p>
+                    <p className="text-white/70 font-semibold text-xs sm:text-sm">Finding lyrics…</p>
                   </div>
                 ) : lyrics.length > 0 ? (
                   lyrics.map((line, idx) => {
@@ -820,14 +904,15 @@ export default function FullscreenPlayer({
                       <p
                         key={idx}
                         onClick={() => {
-                          if (!duration || duration <= 0) return;
+                          if (plainLyrics || !duration || duration <= 0) return;
                           hapticSelection();
                           const targetSec = Math.max(0, line.time - lyricOffsetSec);
                           onSeek(Math.min(1, targetSec / duration));
                         }}
                         className={cn(
-                          'text-xl sm:text-2xl md:text-3xl font-extrabold cursor-pointer transition-all duration-300 leading-snug',
-                          isActive
+                          'text-xl sm:text-2xl md:text-3xl font-extrabold leading-snug',
+                          !plainLyrics && 'cursor-pointer transition-all duration-300',
+                          plainLyrics ? 'text-white/85' : isActive
                             ? 'text-white scale-100 drop-shadow-[0_0_28px_rgba(255,255,255,0.75)]'
                             : 'text-white/25 hover:text-white/60 blur-[0.6px]'
                         )}
@@ -855,8 +940,11 @@ export default function FullscreenPlayer({
                 ) : (
                   <div className="flex flex-col items-center justify-center h-full text-center space-y-2 py-8">
                     <Quote size={28} className="text-white/20" />
-                    <p className="text-white/60 font-semibold text-xs sm:text-sm">Lyrics are not available for this track.</p>
-                    <p className="text-white/30 text-[11px] sm:text-xs">Tap Find Lyrics above to try a custom title search.</p>
+                    <p className="text-white/60 font-semibold text-xs sm:text-sm">No matching lyrics found.</p>
+                    <button type="button" className="min-h-11 px-3 text-sm text-white/80" onClick={() => {
+                      setCustomLyricQuery(lyricsSearchTitle(currentTrack.title));
+                      setShowLyricSearch(true);
+                    }}>Search by song title</button>
                   </div>
                 )}
               </div>
@@ -866,6 +954,29 @@ export default function FullscreenPlayer({
 
         {/* RIGHT PANE: Track details, scrubber timeline, controls, and volume */}
         <div className="landscape:w-1/2 short-land:w-[56%] landscape:h-full short-land:overflow-y-auto overflow-x-hidden flex flex-col justify-center short-land:justify-start px-1 sm:px-4 md:px-6 pb-safe pb-4 landscape:pb-safe short-land:py-2 space-y-1.5 sm:space-y-4 short-land:space-y-1.5 max-w-xl landscape:max-w-none w-full flex-shrink-0 landscape:flex-shrink">
+        <div className="flex items-center gap-3 empty:hidden">
+          {currentTrack && !isLiveRadioTrack(currentTrack) && (
+            <button
+              type="button"
+              onClick={() => void toggleKaraoke()}
+              disabled={karaokePending}
+              aria-busy={karaokePending}
+              aria-pressed={karaokeEnabled}
+              aria-label={karaokeEnabled ? 'Exit karaoke' : 'Switch to karaoke'}
+              title={karaokeEnabled ? 'Exit karaoke' : 'Switch to karaoke'}
+              className={cn(
+                'inline-flex min-h-11 items-center gap-2 rounded-md text-xs font-semibold transition-colors active:scale-95 focus-visible:outline focus-visible:outline-2',
+                karaokeEnabled ? 'text-[#ff637b]' : 'text-white/70 hover:text-white',
+              )}
+            >
+              {karaokePending ? <Loader2 size={16} className="motion-safe:animate-spin" /> : <Mic2 size={16} />}
+              <span>{karaokePending ? 'Preparing…' : 'Karaoke'}</span>
+
+            </button>
+          )}
+          {karaokeEnabled && !karaokePending && <KaraokeWave playing={isPlaying && !isBuffering} />}
+          {karaokeMessage && <span role="status" className="text-xs text-white/75">{karaokeMessage}</span>}
+        </div>
         {/* Track Title, Artist & Like */}
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0 flex-1 pr-2 space-y-1 short-land:space-y-0.5">
@@ -1286,14 +1397,11 @@ export default function FullscreenPlayer({
           <button
             onClick={() => {
               hapticSelection();
+              followLyrics.current = false;
               setShowLyrics((prev) => !prev);
             }}
-            className={cn(
-              'flex items-center gap-1.5 px-4 py-2 short-land:py-1.5 rounded-full transition-all text-xs font-semibold active:scale-95 whitespace-nowrap shrink-0',
-              showLyrics
-                ? 'bg-white text-black shadow-[0_2px_12px_rgba(255,255,255,0.4)] font-bold'
-                : 'bg-[#121218]/75 border border-white/20 text-white shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.22)] hover:border-white/30'
-            )}
+            className="player-glass"
+            aria-pressed={showLyrics}
             aria-label="Toggle Lyrics"
           >
             <Quote size={14} />
@@ -1305,7 +1413,7 @@ export default function FullscreenPlayer({
               hapticSelection();
               onOpenQueue();
             }}
-            className="flex items-center gap-1.5 px-4 py-2 landscape:py-1.5 rounded-full bg-[#121218]/75 border border-white/20 text-white text-xs font-semibold shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.22)] hover:border-white/30 transition-all active:scale-95 whitespace-nowrap shrink-0"
+            className="player-glass"
             aria-label="View Queue"
           >
             <ListMusic size={14} />

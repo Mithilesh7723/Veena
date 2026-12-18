@@ -3,9 +3,9 @@
 // Direct JioSaavn v4 + InnerTube Music + Google Suggestions
 // =========================================================
 
-import { musicStyles, radioCompatibility } from '@/services/musicRelevance';
+import { radioIntent } from './radioRanking';
 import { Capacitor } from '@capacitor/core';
-import type { ArtistRef, Track, AudioQuality, LyricLine } from '@/types/music';
+import type { ArtistRef, Track, AudioQuality } from '@/types/music';
 import { mediaNotificationService } from '@/services/mediaNotification';
 import {
   getAllOfflineTracks,
@@ -524,7 +524,7 @@ async function youtubeRadio(videoId: string): Promise<SearchResult[]> {
   }
 }
 
-export async function sessionRadio(seed: Track, current: Track, queue: Track[], quality: AudioQuality, query: string) {
+export async function sessionRadio(seed: Track, current: Track, quality: AudioQuality, query: string) {
   async function related(track: Track) {
     let id = track.id;
     if (track.source === 'youtube') {
@@ -550,31 +550,11 @@ export async function sessionRadio(seed: Track, current: Track, queue: Track[], 
         (track.duration > 0 && Math.abs(track.duration - hit.duration) <= 6)));
     return match?.ytVideoId ? youtubeRadio(match.ytVideoId) : [];
   }
-  const contextStyles = musicStyles({ title: query });
-  const [anchor, recent, contextual] = await Promise.all([
-    related(seed), seed.id === current.id ? [] : related(current),
-    contextStyles.length ? saavnSearchSongs(query, quality, 20).catch(() => []) : [],
+  const { search } = radioIntent(seed, query);
+  return Promise.all([
+    related(seed).catch(() => []), seed.id === current.id ? [] : related(current).catch(() => []),
+    search ? saavnSearchSongs(search, quality, 35).catch(() => []) : [],
   ]);
-  const scores = new Map<string, { hit: SearchResult; score: number }>();
-  [anchor, recent, contextual].forEach((pool, index) => {
-    const weight = [1, 0.55, 0.7][index];
-    pool.forEach((hit, rank) => {
-      if (hit.duration > 0 && hit.duration < 45) return;
-      const compatibility = radioCompatibility(seed, {
-        ...hit, language: hit.saavnId ? hit.genre : undefined,
-      }, query);
-      if (!compatibility) return;
-      const key = buildSearchDedupKey(hit);
-      const score = compatibility * weight / (1 + rank / 12);
-      const existing = scores.get(key);
-      if (existing) existing.score += score;
-      else scores.set(key, { hit, score });
-    });
-  });
-  const seen = new Set(queue.map(buildSearchDedupKey));
-  const ids = new Set(queue.map(track => track.id));
-  return [...scores.values()].sort((a, b) => b.score - a.score)
-    .map(item => item.hit).filter(hit => !ids.has(hit.id) && !seen.has(buildSearchDedupKey(hit)));
 }
 
 export async function searchAll(query: string, quality: AudioQuality, signal?: AbortSignal, onPartial?: (hits: SearchResult[]) => void): Promise<SearchResult[]> {
@@ -663,6 +643,7 @@ export async function buildTrack(
     id: result.id,
     isrc: result.isrc,
     language: result.saavnId ? result.genre : undefined,
+    genre: result.saavnId ? undefined : result.genre,
     title: result.title,
     artist: result.artist,
     artistId: result.artistId,
@@ -1043,196 +1024,6 @@ export async function resolveFallbackStreamForTrack(
   }
 
   return null;
-}
-
-function extractLyricLinesFromRecord(record: any, duration?: number): LyricLine[] {
-  if (!record) return [];
-  if (record.syncedLyrics) {
-    const parsed = parseLrc(record.syncedLyrics);
-    if (parsed.length > 0) return parsed;
-  }
-  if (record.plainLyrics) {
-    const lines = String(record.plainLyrics)
-      .split('\n')
-      .map((t: string) => t.trim())
-      .filter(Boolean);
-    if (lines.length > 0) {
-      const span = Math.max(lines.length * 4, duration || 180);
-      const step = span / lines.length;
-      return lines.map((text: string, idx: number) => ({
-        time: Math.round(idx * step * 10) / 10,
-        text,
-      }));
-    }
-  }
-  return [];
-}
-
-export interface LyricCandidate {
-  id: string;
-  trackName: string;
-  artistName: string;
-  albumName?: string;
-  duration: number;
-  isSynced: boolean;
-  lines: LyricLine[];
-}
-
-export async function searchLyricsCandidates(
-  query: string,
-  duration?: number, signal?: AbortSignal
-): Promise<LyricCandidate[]> {
-  const q = query.trim();
-  if (q.length < 2) return [];
-  try {
-    const lookup = async (term: string) => {
-    const searchRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(term)}`, {
-      signal: getTimeoutSignal(4500, signal),
-    });
-    if (!searchRes.ok) return [];
-    return await searchRes.json();
-    };
-    let items = await lookup(q);
-    const shorter = words(q.replace(/\([^)]*\)|\[[^\]]*\]/g, " ")).sort((a,b) => b.length - a.length)[0];
-    if (!items?.length && shorter && shorter !== q && !signal?.aborted) items = await lookup(shorter);
-    if (!Array.isArray(items) || items.length === 0) return [];
-
-    const ranked = [...items].sort((a: any, b: any) => {
-      const difference = relevance(q, b.trackName || '', b.artistName || '') - relevance(q, a.trackName || '', a.artistName || '');
-      if (difference) return difference;
-      const aSynced = a?.syncedLyrics ? 1 : 0;
-      const bSynced = b?.syncedLyrics ? 1 : 0;
-      if (aSynced !== bSynced) return bSynced - aSynced;
-      if (duration && a?.duration && b?.duration) {
-        return Math.abs(Number(a.duration) - duration) - Math.abs(Number(b.duration) - duration);
-      }
-      return 0;
-    });
-
-    const seen = new Set<string>();
-    const results: LyricCandidate[] = [];
-    for (const item of ranked) {
-      const lines = extractLyricLinesFromRecord(item, duration);
-      if (lines.length === 0) continue;
-      const trackName = String(item?.trackName || item?.name || 'Unknown Track').trim();
-      const artistName = String(item?.artistName || 'Unknown Artist').trim();
-      const isSynced = Boolean(item?.syncedLyrics);
-      const dedupeKey = `${trackName.toLowerCase()}|${artistName.toLowerCase()}|${isSynced}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      results.push({
-        id: String(item?.id ?? `${dedupeKey}_${results.length}`),
-        trackName,
-        artistName,
-        albumName: item?.albumName ? String(item.albumName).trim() : undefined,
-        duration: Number(item?.duration) || 0,
-        isSynced,
-        lines,
-      });
-      if (results.length >= 8) break;
-    }
-    return results;
-  } catch (_) {
-    return [];
-  }
-}
-
-// Synced lyrics generator with LRCLib exact lookup + fuzzy /api/search fallback
-export async function fetchLyrics(
-  title: string,
-  artist: string,
-  duration?: number,
-  customQuery?: string
-): Promise<LyricLine[]> {
-  const cleanTitle = (customQuery || title).replace(/\(.*?\)|\[.*?\]/g, '').trim();
-  const cleanArtist = artist.split(',')[0].replace(/feat\..*/i, '').trim();
-
-  if (!customQuery) {
-    try {
-      const params = new URLSearchParams({ track_name: cleanTitle, artist_name: cleanArtist });
-      if (duration && Number.isFinite(duration) && duration > 0) {
-        params.set('duration', String(Math.round(duration)));
-      }
-      const res = await fetch(`https://lrclib.net/api/get?${params}`, { signal: getTimeoutSignal(3500) });
-      if (res.ok) {
-        const json = await res.json();
-        const extracted = extractLyricLinesFromRecord(json, duration);
-        if (extracted.length > 0) return extracted;
-      }
-    } catch (_) {}
-  }
-
-  // Fuzzy search fallback
-  try {
-    const q = customQuery ? cleanTitle : `${cleanTitle} ${cleanArtist}`.trim();
-    if (!q) return [];
-    const searchRes = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {
-      signal: getTimeoutSignal(4000),
-    });
-    if (searchRes.ok) {
-      const items = await searchRes.json();
-      if (Array.isArray(items) && items.length > 0) {
-        const ranked = [...items].sort((a: any, b: any) => {
-          const aSynced = a?.syncedLyrics ? 1 : 0;
-          const bSynced = b?.syncedLyrics ? 1 : 0;
-          if (aSynced !== bSynced) return bSynced - aSynced;
-          if (duration && a?.duration && b?.duration) {
-            return Math.abs(Number(a.duration) - duration) - Math.abs(Number(b.duration) - duration);
-          }
-          return 0;
-        });
-        for (const candidate of ranked) {
-          const extracted = extractLyricLinesFromRecord(candidate, duration);
-          if (extracted.length > 0) return extracted;
-        }
-      }
-    }
-  } catch (_) {}
-
-  return [];
-}
-
-function parseLrcTimeToSec(minStr: string, secStr: string, fracStr?: string): number {
-  const frac = fracStr ? Number(`0.${fracStr}`) : 0;
-  return parseInt(minStr, 10) * 60 + parseInt(secStr, 10) + frac;
-}
-
-function parseLrc(lrc: string): LyricLine[] {
-  const lines: LyricLine[] = [];
-  for (const rawLine of lrc.split('\n')) {
-    const lineTagRegex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
-    const wordTagRegex = /<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>/g;
-    const contentAfterLineTags = rawLine.replace(lineTagRegex, '').trim();
-    const cleanText = contentAfterLineTags.replace(wordTagRegex, '').replace(/\s+/g, ' ').trim();
-    if (!cleanText) continue;
-
-    // Parse optional enhanced word-level timestamps (<mm:ss.xx>word)
-    let words: Array<{ time: number; text: string }> | undefined;
-    if (/<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>/.test(contentAfterLineTags)) {
-      const parsedWords: Array<{ time: number; text: string }> = [];
-      const tokenRe = /<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>([^<]*)/g;
-      let wm: RegExpExecArray | null;
-      while ((wm = tokenRe.exec(contentAfterLineTags)) !== null) {
-        const wordText = wm[4].replace(/\s+/g, ' ').trim();
-        if (wordText) {
-          parsedWords.push({
-            time: parseLrcTimeToSec(wm[1], wm[2], wm[3]),
-            text: wordText,
-          });
-        }
-      }
-      if (parsedWords.length > 0) {
-        words = parsedWords;
-      }
-    }
-
-    let m: RegExpExecArray | null;
-    while ((m = lineTagRegex.exec(rawLine)) !== null) {
-      const time = parseLrcTimeToSec(m[1], m[2], m[3]);
-      lines.push(words ? { time, text: cleanText, words } : { time, text: cleanText });
-    }
-  }
-  return lines.sort((a, b) => a.time - b.time);
 }
 
 // ---- Live Radio Station Streams (Free 24/7 Internet Radio) ----------------

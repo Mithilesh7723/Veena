@@ -1,0 +1,166 @@
+.veena-recognition-launch,
+.veena-recognition-overlay {
+  --recognition-gold: #e3c694;
+}
+
+.veena-search-heading {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+
+.veena-recognition-launch {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: .5rem;
+  padding: .3rem .25rem .3rem .45rem;
+  border-radius: .5rem;
+  color: #eee5d6;
+  font-size: clamp(.75rem, 3.4vw, .875rem);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.veena-recognition-launch svg { flex: none; color: var(--recognition-gold); }
+.veena-recognition-launch:hover { color: var(--recognition-gold); }
+.veena-recognition-launch:active svg { opacity: .65; }
+
+.veena-recognition-overlay {
+  position: fixed;
+  z-index: 11000;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: max(1rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right))
+    max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  background: radial-gradient(ellipse at 50% 45%, #141319 0%, #0c0b0e 34%, #090909 68%);
+  color: #f8f4ed;
+  text-align: center;
+}
+
+.veena-recognition-header {
+  position: relative;
+  display: grid;
+  min-height: 3rem;
+  flex: none;
+  place-items: center;
+  color: #d0c4b2;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.veena-recognition-close {
+  position: absolute;
+  inset: 0 0 auto auto;
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  place-items: center;
+  border: 1px solid rgb(227 198 148 / 18%);
+  border-radius: 50%;
+  color: #e1d9cb;
+}
+
+.veena-recognition-close:hover { background: #ffffff12; }
+.veena-recognition-overlay button:focus-visible,
+.veena-recognition-launch:focus-visible { outline: 2px solid var(--recognition-gold); outline-offset: 3px; }
+
+.veena-recognition-body {
+  display: grid;
+  width: min(100%, 28rem);
+  grid-template-rows: auto minmax(4.75rem, auto) 3.5rem;
+  justify-items: center;
+  margin: auto;
+  padding-block: 1rem;
+}
+
+.veena-recognition-visual {
+  position: relative;
+  display: grid;
+  width: min(19rem, 44dvh, 100%);
+  aspect-ratio: 1;
+  margin-inline: auto;
+  place-items: center;
+}
+
+.veena-recognition-orb { position: absolute; inset: 0; }
+.veena-recognition-orb::before {
+  position: absolute;
+  inset: 12%;
+  border: 1px solid rgb(177 153 190 / 22%);
+  border-radius: 50%;
+  box-shadow: 0 0 40px rgb(115 102 183 / 13%), inset 0 0 26px rgb(183 106 155 / 11%);
+  content: '';
+}
+
+.veena-recognition-orb canvas { position: relative; display: block; }
+.veena-recognition-match-mark {
+  position: relative;
+  width: 4.5rem;
+  height: 4.5rem;
+  fill: none;
+  stroke: #f0dbb7;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.veena-recognition-spark { fill: #f0dbb7; stroke: none; }
+.veena-recognition-copy { padding-top: .25rem; }
+.veena-recognition-copy h2 { font-size: clamp(1.4rem, 4.4vw, 1.85rem); font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
+.veena-recognition-copy p { margin-top: .55rem; color: #bcb4a8; font-size: .95rem; line-height: 1.5; overflow-wrap: anywhere; }
+.veena-recognition-control { display: grid; width: 100%; place-items: start center; }
+
+.veena-recognition-wave {
+  display: block;
+  width: min(12rem, 72%);
+  height: 2.55rem;
+  margin-top: .2rem;
+}
+.veena-recognition-wave line { stroke: #5f5562; stroke-width: 2.5; stroke-linecap: round; }
+.veena-recognition-wave line.veena-recognition-wave-played { stroke: var(--recognition-gold); }
+.veena-recognition-credit {
+  flex: none;
+  padding-block: .35rem .15rem;
+  color: #978e96;
+  font-size: .72rem;
+}
+.veena-recognition-credit span { color: #c3b7bf; }
+.veena-recognition-credit sup { margin-left: .1em; }
+.veena-recognition-action {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: .55rem;
+  justify-content: center;
+  margin-top: .3rem;
+  padding: .45rem 1.2rem;
+  border: 1px solid rgb(227 198 148 / 35%);
+  border-radius: 2rem;
+  color: var(--recognition-gold);
+  font-size: .875rem;
+}
+
+.veena-recognition-action:hover { background: rgb(227 198 148 / 10%); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .veena-recognition-overlay { animation: veena-recognition-fade 200ms ease-out both; }
+  .veena-recognition-body { animation: veena-recognition-enter 330ms cubic-bezier(.22, 1, .36, 1) both; }
+  .veena-recognition-caption { animation: veena-recognition-fade 320ms ease-out both; }
+  .veena-recognition-match-mark { animation: veena-recognition-enter 280ms cubic-bezier(.22, 1, .36, 1) both; }
+}
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .veena-recognition-body { padding-block: 0; }
+  .veena-recognition-visual { width: min(19rem, 37dvh, 100%); }
+}
+
+@keyframes veena-recognition-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes veena-recognition-enter {
+  from { opacity: 0; transform: translateY(14px) scale(.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+

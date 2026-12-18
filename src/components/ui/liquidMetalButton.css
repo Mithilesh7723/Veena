@@ -1,0 +1,56 @@
+.veena-metal-button {
+  position: relative;
+  isolation: isolate;
+  display: inline-grid;
+  min-width: 142px;
+  min-height: 46px;
+  place-items: center;
+  padding: .6rem 1.25rem;
+  border-radius: 100px;
+  color: #f3eeeb;
+  background: #151314;
+  box-shadow: 0 4px 12px #0007;
+  font-size: .875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.veena-metal-button-rim {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(135deg, #645b5d, #e9ded7 27%, #6c6067 51%, #312b32 70%, #bdaaa2);
+  pointer-events: none;
+}
+
+.veena-metal-button-rim canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.veena-metal-button::after {
+  position: absolute;
+  z-index: -1;
+  inset: 2px;
+  border-radius: inherit;
+  background: linear-gradient(#242224, #0b0a0b);
+  content: '';
+  pointer-events: none;
+}
+
+.veena-metal-button:active {
+  transform: scale(.97);
+  box-shadow: 0 1px 4px #0008;
+}
+
+.veena-metal-button:focus-visible { outline: 2px solid #e7c69a; outline-offset: 3px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .veena-metal-button { transition: none; }
+}
