@@ -4,7 +4,16 @@ import {
   Bell, RefreshCw, Info, ImagePlus, Vibrate, LayoutGrid, Disc3,
   HelpCircle, Mail, Send, ShieldCheck, ChevronRight, MonitorDown, Languages
 } from 'lucide-react';
+import PureVoiceEmblem from '@/components/ui/PureVoiceEmblem';
 import { Capacitor } from '@capacitor/core';
+import {
+  deleteKaraokeAiPack,
+  downloadKaraokeAiPack,
+  getKaraokeAiStatus,
+  refreshKaraokeAiStatus,
+  subscribeKaraokeAiStatus,
+  type KaraokeAiPackStatus,
+} from '@/services/karaokeAiPack';
 import { pwaInstallService } from '@/services/pwaInstall';
 import {
   MUSIC_LANGUAGE_OPTIONS,
@@ -192,6 +201,13 @@ export default function ProfileModal({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
+  const [karaokeAiPack, setKaraokeAiPack] = useState<KaraokeAiPackStatus>(() => getKaraokeAiStatus());
+
+  useEffect(() => {
+    const unsub = subscribeKaraokeAiStatus(setKaraokeAiPack);
+    void refreshKaraokeAiStatus();
+    return unsub;
+  }, []);
 
   // Help & Support Modal state
   const [showHelpModal, setShowHelpModal] = useState(false);
@@ -836,6 +852,52 @@ export default function ProfileModal({
                 </div>
               </div>
 
+              {karaokeAiPack.supported && (
+              <div className="flex items-center justify-between gap-2 p-3">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="w-7 h-7 rounded-lg bg-white/[0.06] flex items-center justify-center text-white/75 flex-shrink-0">
+                    <PureVoiceEmblem
+                      size={14}
+                      state={karaokeAiPack.downloading ? 'syncing' : karaokeAiPack.downloaded ? 'active' : 'idle'}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-white font-semibold text-xs truncate">PureVoice Engine</p>
+                    <p className="text-white/40 text-[10px] truncate">
+                      {karaokeAiPack.downloading
+                        ? `Downloading… ${karaokeAiPack.progress}%`
+                        : karaokeAiPack.downloaded
+                          ? `${formatBytesCompact(karaokeAiPack.sizeBytes)} cached offline`
+                          : 'Open-Unmix · ~34 MB'}
+                    </p>
+                  </div>
+                </div>
+
+                {karaokeAiPack.downloaded ? (
+                  <button
+                    onClick={() => {
+                      hapticLight();
+                      void engine.setKaraokeAiActive(false).then(() => deleteKaraokeAiPack());
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-red-500/20 border border-white/12 text-[10px] font-medium text-white/75 hover:text-red-300 whitespace-nowrap active:scale-95 transition-all"
+                  >
+                    Remove
+                  </button>
+                ) : (
+                  <button
+                    disabled={karaokeAiPack.downloading}
+                    onClick={() => {
+                      hapticSelection();
+                      void downloadKaraokeAiPack();
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-medium text-white/90 whitespace-nowrap active:scale-95 disabled:opacity-50 transition-all"
+                  >
+                    {karaokeAiPack.downloading ? `${karaokeAiPack.progress}%` : 'Download'}
+                  </button>
+                )}
+              </div>
+
+              )}
               {/* Homescreen Widgets (Shown ONLY in Native Android App) */}
               {isNative && (
                 <div className="flex items-center justify-between gap-2 p-3 border-t border-white/[0.04]">

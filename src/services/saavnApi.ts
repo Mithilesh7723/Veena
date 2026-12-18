@@ -538,7 +538,7 @@ export function normalizeSaavnSong(item: any, quality: AudioQuality = 'high'): S
 export async function saavnGetLyrics(songId: string, signal?: AbortSignal): Promise<string> {
   if (!/^[A-Za-z\d_-]+$/.test(songId) || signal?.aborted) return '';
   try {
-    const data = await callSaavnRaw({ __call: 'lyrics.getLyrics', lyrics_id: songId }, { timeoutMs: 3000, signal });
+    const data = await callSaavnRaw({ __call: 'lyrics.getLyrics', lyrics_id: songId }, { timeoutMs: 5500, signal });
     if (typeof data?.lyrics !== 'string') return '';
     // The catalog uses HTML line breaks to separate verses.
     return decodeHtml(data.lyrics.replace(/<br\s*\/?\s*>/gi, '\n').replace(/<\/p\s*>/gi, '\n').replace(/<[^>]*>/g, ' '));

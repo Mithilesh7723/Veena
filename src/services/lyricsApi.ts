@@ -1,8 +1,10 @@
+import { preferredScript, scriptOf } from './lyricDisplay';
 import { fetchSearchSuggestions } from '@/services/musicApi';
 import { saavnGetLyrics, saavnSearchSongs } from '@/services/saavnApi';
 import type { LyricLine, Track } from '@/types/music';
 
 export interface LyricCandidate {
+  bestMatch?: boolean;
   id: string;
   trackName: string;
   artistName: string;
@@ -13,7 +15,7 @@ export interface LyricCandidate {
 }
 
 interface LyricRecord {
-  id?: number;
+  id?: number | string;
   trackName?: string;
   name?: string;
   artistName?: string;
@@ -59,9 +61,32 @@ function titleWithoutVersion(title: string) {
   ).trim();
 }
 
+function phoneticKey(w: string): string {
+  return w
+    .replace(/sh/g, 's')
+    .replace(/ph/g, 'f')
+    .replace(/bh/g, 'b')
+    .replace(/dh/g, 'd')
+    .replace(/th/g, 't')
+    .replace(/kh/g, 'k')
+    .replace(/gh/g, 'g')
+    .replace(/chh?/g, 'c')
+    .replace(/zh|z/g, 'j')
+    .replace(/w/g, 'v')
+    .replace(/ee|ei|ie|ey/g, 'i')
+    .replace(/oo|ou|uu/g, 'u')
+    .replace(/aa+/g, 'a')
+    .replace(/ai|ae/g, 'e');
+}
+
 function wordScore(term: string, word: string) {
   if (term === word) return 1;
   if (term.length >= 3 && word.startsWith(term)) return .8;
+  if (Math.min(term.length, word.length) >= 3) {
+    const pTerm = phoneticKey(term);
+    const pWord = phoneticKey(word);
+    if (pTerm.length >= 3 && pTerm === pWord) return .9;
+  }
   if (Math.min(term.length, word.length) < 3 || Math.abs(term.length - word.length) > 1) return 0;
   let i = 0;
   while (i < term.length && term[i] === word[i]) i++;
@@ -77,12 +102,27 @@ function coverage(terms: string[], tokens: string[]) {
   return terms.reduce((sum, term) => sum + Math.max(...tokens.map(word => wordScore(term, word))), 0) / terms.length;
 }
 
+function prefixContainmentScore(aWords: string[], bWords: string[]) {
+  const shorter = aWords.length <= bWords.length ? aWords : bWords;
+  const longer = aWords.length <= bWords.length ? bWords : aWords;
+  if (shorter.length < 2 || shorter.length === longer.length) return 0;
+  // Require at least 3 tokens, or >= 2 tokens totaling >= 9 chars to avoid short collisions like "Love".
+  if (shorter.length === 2 && shorter.join('').length < 9) return 0;
+  let scoreSum = 0;
+  for (let i = 0; i < shorter.length; i++) {
+    const s = Math.min(wordScore(shorter[i], longer[i]), wordScore(longer[i], shorter[i]));
+    if (s < .8) return 0;
+    scoreSum += s;
+  }
+  return (scoreSum / shorter.length) * .88;
+}
+
 function titleMatch(a: string, b: string) {
   const left = words(lyricsSearchTitle(a));
   const right = words(lyricsSearchTitle(b));
   if (!left.length || !right.length) return 0;
   if (left.join('') === right.join('')) return 1;
-  if (left.length !== right.length) return 0;
+  if (left.length !== right.length) return prefixContainmentScore(left, right);
   // Repeated or reordered words can turn a familiar title into a different song.
   const scores = left.map((word, index) => Math.min(
     wordScore(word, right[index]), wordScore(right[index], word),
@@ -101,10 +141,13 @@ function queryScore(query: string, title: string, artist: string, album = '') {
     ...names.map(word => wordScore(term, word)),
     ...metadata.map(word => wordScore(term, word) * .92),
   ), 0) / Math.max(1, terms.length);
+  const prefixScore = prefixContainmentScore(terms, names);
+  const candCoverage = names.length >= 2 && names.every(w => terms.some(t => wordScore(t, w) >= .84)) ? .84 : 0;
+  const effectiveMatch = Math.max(match, prefixScore, candCoverage);
   const otherTerms = terms.filter(term => !names.some(word => wordScore(term, word) >= .84));
   const creditMatch = coverage(otherTerms, credits) * coverage(names, terms);
   const uploadExtras = /\b(?:official (?:music )?video|lyrics? video|original version|lyrics)\b/i.test(title);
-  return match + .28 * titleSimilarity + .24 * creditMatch - (uploadExtras ? .14 : 0);
+  return effectiveMatch + .28 * titleSimilarity + .24 * creditMatch - (uploadExtras ? .14 : 0);
 }
 
 function plainLines(text: string): LyricLine[] {
@@ -242,9 +285,10 @@ async function searchLyricsByTitle(track: SongIdentity, signal?: AbortSignal): P
       albumName: candidate.albumName, duration: candidate.duration,
     };
     const trusted = recordingMatch(track, record);
-    const eligible = trusted || (titleScore === 1 && (
+    const eligible = trusted || (titleScore >= .84 && (
       credits >= .84 || sameAlbum || (closeDuration && (unknownArtist || distinctiveTitle)) ||
-      (alternateVersion && distinctiveTitle)
+      (alternateVersion && distinctiveTitle) ||
+      (distinctiveTitle && !versions(candidate.trackName) && !candidate.isSynced)
     ));
     if (!eligible) return [];
     return [{
@@ -275,7 +319,9 @@ export async function fetchLyricsForTrack(track: SongIdentity, signal?: AbortSig
   if (track.duration > 0 && track.duration <= 3600) params.duration = String(Math.max(1, Math.round(track.duration)));
   const exact = artist ? await readLrc('get', params, signal) : [];
   const first = exact.flatMap(record => trustedCandidate(track, record))[0]?.candidate;
-  if (first?.isSynced || signal?.aborted) return signal?.aborted ? [] : first?.lines ?? [];
+  const wanted = preferredScript();
+  const fits = (item: LyricCandidate) => wanted === 'Original' || scriptOf(item.lines) === wanted;
+  if ((first?.isSynced && fits(first)) || signal?.aborted) return signal?.aborted ? [] : first?.lines ?? [];
   const [broad, byTitle, byCredit, catalog] = await Promise.all([
     readLrc('search', { q: title }, signal),
     readLrc('search', { track_name: title }, signal),
@@ -285,8 +331,10 @@ export async function fetchLyricsForTrack(track: SongIdentity, signal?: AbortSig
   if (signal?.aborted) return [];
   const ranked = [...broad, ...byTitle, ...byCredit].flatMap(record => trustedCandidate(track, record))
     .sort((a, b) => b.score - a.score);
-  const lines = ranked.find(item => item.candidate.isSynced)?.candidate.lines ??
-    catalog?.lines ?? first?.lines ?? ranked[0]?.candidate.lines;
+  const options = [first, ...ranked.map(item => item.candidate), catalog].filter((item): item is LyricCandidate => !!item);
+  const lines = options.find(item => item.isSynced && fits(item))?.lines ??
+    options.find(item => item.isSynced)?.lines ??
+    options.find(fits)?.lines ?? catalog?.lines ?? first?.lines ?? ranked[0]?.candidate.lines;
   if (lines?.length) return lines;
   if (!track.id.startsWith('js_') && artist) {
     // YouTube and local tracks can use JioSaavn text if the catalog has the same recording.
@@ -340,6 +388,7 @@ export async function searchLyricsCandidates(
   };
   const relevance = (item: LyricCandidate) =>
     queryScore(term, item.trackName, item.artistName, item.albumName);
+  const preferred = preferredScript();
   const rank = () => {
     const unique = new Map<string, LyricCandidate>();
     const candidates = [...records.flatMap(record => asCandidate(record) ?? []), ...catalog]
@@ -350,44 +399,59 @@ export async function searchLyricsCandidates(
       .filter(({ score }) => score >= .66)
       .sort((a, b) => b.score - a.score ||
         Number(b.item.isSynced) - Number(a.item.isSynced) ||
+        (preferred === 'Original' ? 0 : Number(scriptOf(b.item.lines) === preferred) - Number(scriptOf(a.item.lines) === preferred)) ||
         (forCurrent ? distance(track.duration, a.item.duration) - distance(track.duration, b.item.duration) : 0));
     for (const { item } of candidates) {
       const artist = [...new Set(words(item.artistName))].sort().join(' ');
       // Group near-identical releases while preserving noticeably different versions.
-      const recording = [key(item.trackName), artist, Math.round(item.duration / 10)].join('|');
+      const recording = [key(item.trackName), artist, Math.round(item.duration / 10), scriptOf(item.lines), item.isSynced].join('|');
       if (!unique.has(recording)) unique.set(recording, item);
     }
-    return [...unique.values()].slice(0, 16);
+    const matches = [...unique.values()].slice(0, 16);
+    if (track && matches[0] && recordingMatch(track, matches[0])?.timed) {
+      matches[0] = {...matches[0], bestMatch: true};
+    }
+    return matches;
   };
 
-  await Promise.all([collect({ q: term }),
+  const prefixes = [5, 4, 3].filter(n => n < terms.length).map(n => terms.slice(0, n).join(' '));
+  const [ , , songsDirect, shorterPrefix, shorterLead ] = await Promise.all([
+    collect({ q: term }),
     forCurrent ? collect({ track_name: lyricsSearchTitle(track.title) }) : Promise.resolve(),
+    saavnSearchSongs(term, 'medium', 8, signal),
+    prefixes[0] ? saavnSearchSongs(prefixes[0], 'medium', 6, signal) : Promise.resolve([]),
+    lead ? saavnSearchSongs(lead, 'medium', 6, signal) : Promise.resolve([]),
   ]);
   const initial = rank();
   if (initial.length && !signal?.aborted) onPartial?.(initial);
-  if (initial.length < 6 && !signal?.aborted) {
+
+  const matchingSongs = [...songsDirect, ...shorterPrefix, ...shorterLead]
+    .filter(song => queryScore(term, song.title, song.artist, song.album) >= .71)
+    .sort((a, b) => queryScore(term, b.title, b.artist, b.album) - queryScore(term, a.title, a.artist, a.album));
+
+  if ((initial.length < 6 || matchingSongs.length > 0) && !signal?.aborted) {
     const anchors = [...new Set(lead ? terms.slice(0, 2) : terms)].filter(word => word.length >= 4)
       .sort((a, b) => b.length - a.length).slice(0, 2);
-    const [songs, shorter] = await Promise.all([
-      saavnSearchSongs(term, 'medium', 8, signal),
-      lead ? saavnSearchSongs(lead, 'medium', 6, signal) : Promise.resolve([]),
-      lead ? collect({ track_name: lead }) : Promise.resolve(),
-      ...anchors.filter(word => word !== term.toLowerCase()).map(word => collect({ track_name: word })),
-    ]);
-    const matchingSongs = [...songs, ...shorter].filter(song => queryScore(term, song.title, song.artist, song.album) >= .71)
-      .sort((a, b) => queryScore(term, b.title, b.artist, b.album) - queryScore(term, a.title, a.artist, a.album));
     const best = matchingSongs[0];
     const fromCurrent = forCurrent ? [track, ...matchingSongs] : matchingSongs;
-    const expanded = rank();
-    if (expanded.length && !signal?.aborted) onPartial?.(expanded);
+
     await Promise.all([
+      ...prefixes.map(p => collect({ q: p })),
+      lead ? collect({ track_name: lead }) : Promise.resolve(),
+      ...anchors.filter(word => word !== term.toLowerCase()).map(word => collect({ track_name: word })),
       best ? collect({ track_name: lyricsSearchTitle(best.title) }) : Promise.resolve(),
-      ...[...new Map(fromCurrent.map(song => [song.id, song])).values()].slice(0, 2)
+      ...[...new Map(fromCurrent.map(song => [song.id, song])).values()].slice(0, 6)
         .map(async song => {
           const hit = await catalogLyrics({ ...song, album: song.album || '' }, signal);
-          if (hit) catalog.push(hit);
+          if (hit && !signal?.aborted) {
+            catalog.push(hit);
+            const live = rank();
+            if (live.length) onPartial?.(live);
+          }
         }),
     ]);
+    const expanded = rank();
+    if (expanded.length && !signal?.aborted) onPartial?.(expanded);
   }
   if (!rank().some(item => relevance(item) >= .88) && !signal?.aborted) {
     const [full, short] = await Promise.all([
@@ -396,7 +460,19 @@ export async function searchLyricsCandidates(
     const corrected = (suggestions: string[], source: string) => suggestions.map(lyricsSearchTitle)
       .find(value => key(value) !== key(source) && queryScore(source, value, '') >= .72);
     const next = corrected(full, term) || corrected(short, lead);
-    if (next) await collect({ q: next.replace(/\s+lyrics?$/i, '') });
+    if (next && !signal?.aborted) {
+      const cleanNext = next.replace(/\s+lyrics?$/i, '');
+      const [, sugSongs] = await Promise.all([
+        collect({ q: cleanNext }),
+        saavnSearchSongs(cleanNext, 'medium', 5, signal),
+      ]);
+      const matchingSug = sugSongs.filter(s => queryScore(term, s.title, s.artist, s.album) >= .71);
+      await Promise.all(matchingSug.slice(0, 4).map(async song => {
+        if (catalog.some(c => c.id === song.id)) return;
+        const hit = await catalogLyrics({ ...song, album: song.album || '' }, signal);
+        if (hit) catalog.push(hit);
+      }));
+    }
   }
   return signal?.aborted ? [] : rank();
 }

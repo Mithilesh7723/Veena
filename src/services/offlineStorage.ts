@@ -1,3 +1,4 @@
+import { files, nativeFiles, readPrivateFile, savePrivateFile } from './offlineFiles';
 // =========================================================
 // VEENA — Offline Storage (IndexedDB)
 // Download tracks and playlists for offline playback
@@ -210,8 +211,10 @@ export async function downloadTrack(
       }
 
       const blob = new Blob(chunks, { type: contentType });
-      const objectUrl = URL.createObjectURL(blob);
-      setOfflineBlobCache(track.id, objectUrl);
+      if (nativeFiles) {
+        await migrations.get(track.id);
+        await savePrivateFile('song:' + track.id, await blob.arrayBuffer());
+      }
 
       // Atomic multi-store transaction (do not store ephemeral session blob URL in persistent metadata)
       const db = await openDb();
@@ -220,7 +223,8 @@ export async function downloadTrack(
         const now = Date.now();
         const { offlineBlob: _omit, ...cleanTrack } = track as Track & { offlineBlob?: string };
         t.objectStore(STORES.TRACKS).put({ ...cleanTrack, downloadedAt: now });
-        t.objectStore(STORES.BLOBS).put({ id: track.id, blob, downloadedAt: now });
+        if (nativeFiles) t.objectStore(STORES.BLOBS).put({ id: track.id, mime: blob.type, downloadedAt: now });
+        else t.objectStore(STORES.BLOBS).put({ id: track.id, blob, downloadedAt: now });
         t.oncomplete = () => {
           invalidateOfflineIndexCache();
           resolve();
@@ -229,6 +233,7 @@ export async function downloadTrack(
         t.onabort = () => reject(t.error);
       });
 
+      setOfflineBlobCache(track.id, URL.createObjectURL(blob));
       onProgress?.({ trackId: track.id, trackTitle: track.title, loaded, total, percent: 100, done: true });
     } finally {
       if (stallTimer) clearTimeout(stallTimer);
@@ -356,7 +361,11 @@ export async function getOfflineAudioUrl(trackId: string): Promise<string | null
   if (cached) return cached;
   if (knownOfflineIds !== null && !knownOfflineIds.has(trackId)) return null;
   try {
-    const rec = await idbGet<{ id: string; blob?: Blob }>(STORES.BLOBS, trackId);
+    const rec = await idbGet<{ id: string; blob?: Blob; mime?: string }>(STORES.BLOBS, trackId);
+    if (nativeFiles && rec && !rec.blob) {
+      const buffer = await readPrivateFile('song:' + trackId);
+      if (buffer) rec.blob = new Blob([buffer], { type: rec.mime || 'audio/mpeg' });
+    }
     if (rec?.blob instanceof Blob && rec.blob.size > 0) {
       const url = URL.createObjectURL(rec.blob);
       setOfflineBlobCache(trackId, url);
@@ -367,8 +376,29 @@ export async function getOfflineAudioUrl(trackId: string): Promise<string | null
   return null;
 }
 
+const migrations = new Map<string, Promise<void>>();
+let scanned = false;
+async function migrateDownloads(rows: Track[]) {
+  for (const { id } of rows) {
+    if (inFlightDownloads.has(id)) continue;
+    const job = (async () => {
+      const rec = await idbGet<{ id: string; blob?: Blob; downloadedAt?: number }>(STORES.BLOBS, id);
+      if (!rec?.blob?.size) return;
+      const key = 'song:' + id;
+      await savePrivateFile(key, await rec.blob.arrayBuffer());
+      if ((await readPrivateFile(key))?.byteLength === rec.blob.size) {
+        await idbPut(STORES.BLOBS, { id, mime: rec.blob.type, downloadedAt: rec.downloadedAt });
+      }
+    })();
+    migrations.set(id, job);
+    try { await job; } catch { /* Keep the original blob and retry next launch. */ }
+    finally { migrations.delete(id); }
+  }
+}
+
 export async function getAllOfflineTracks(): Promise<Track[]> {
   const rows = await idbGetAll<Track>(STORES.TRACKS);
+  if (nativeFiles && !scanned) { scanned = true; void migrateDownloads(rows); }
   knownOfflineIds = new Set(rows.map((t) => t.id));
   knownOfflineCount = rows.length;
   return rows;
@@ -382,6 +412,8 @@ export function evictOfflineBlobUrl(trackId: string, activeAudioSrc?: string): v
 }
 
 export async function deleteOfflineTrack(trackId: string, activeAudioSrc?: string): Promise<void> {
+  await migrations.get(trackId)?.catch(() => {});
+  if (nativeFiles) await files.file({ key: 'song:' + trackId, op: 'delete' });
   evictOfflineBlobUrl(trackId, activeAudioSrc);
   await idbDelete(STORES.TRACKS, trackId);
   await idbDelete(STORES.BLOBS, trackId);

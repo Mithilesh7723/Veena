@@ -923,9 +923,6 @@ export default function PlaylistView({ onPlayTrack, onPlayTracks, currentTrackId
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <span className="text-emerald-400 text-[10px] flex items-center gap-1 font-medium">
-                  <CheckCircle2 size={11} /> Saved
-                </span>
                 <button
                   onClick={(e) => handleDeleteOfflineTrack(tr.id, e)}
                   className={cn(

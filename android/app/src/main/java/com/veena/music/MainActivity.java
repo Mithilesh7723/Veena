@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LauncherShortcutsPlugin.class);
         registerPlugin(SongRecognitionPlugin.class);
         registerPlugin(VoiceSearchPlugin.class);
+        registerPlugin(OfflineFilesPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Immersive fullscreen: hide status/notification bar in landscape & portrait
@@ -92,6 +93,14 @@ public class MainActivity extends BridgeActivity {
                 getBridge().getWebView().getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             }
             getBridge().getWebView().setWebChromeClient(new com.getcapacitor.BridgeWebChromeClient(getBridge()) {
+                @Override
+                public boolean onConsoleMessage(android.webkit.ConsoleMessage cm) {
+                    if (cm != null && cm.message() != null && cm.message().contains("[VEENA")) {
+                        android.util.Log.i("VEENA_JS", cm.message());
+                    }
+                    return super.onConsoleMessage(cm);
+                }
+
                 @Override
                 public void onPermissionRequest(final PermissionRequest request) {
                     if (request == null) return;

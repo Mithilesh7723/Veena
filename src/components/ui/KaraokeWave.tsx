@@ -49,5 +49,5 @@ export default function KaraokeWave({ playing }: { playing: boolean }) {
     };
   }, [playing]);
 
-  return <canvas ref={canvas} width={360} height={80} className="min-w-0 w-44 h-10" role="img" aria-label="Karaoke enabled" />;
+  return <canvas ref={canvas} width={360} height={80} className="flex-1 min-w-[28px] max-w-[168px] h-9" role="img" aria-label="Karaoke enabled" />;
 }

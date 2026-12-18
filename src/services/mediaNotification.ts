@@ -105,7 +105,7 @@ interface MediaNotificationPluginType {
   }>;
   addListener(
     eventName: 'onMediaAction',
-    listenerFunc: (data: { action: NativeMediaAction; positionMs?: number; mediaId?: string }) => void
+    listenerFunc: (data: { action: NativeMediaAction; positionMs?: number; mediaId?: string; actionSeq?: number }) => void
   ): Promise<any>;
   addListener(
     eventName: 'onChargingChanged',
@@ -156,8 +156,17 @@ class MediaNotificationService {
   private chargingListeners = new Set<(charging: boolean) => void>();
   private lastDurationSyncMs = 0;
   private notifPromptInFlight = false;
+  private handledActionSeqs = new Set<number>();
 
-  private dispatchNativeAction(action: NativeMediaAction, positionMs?: number, mediaId?: string) {
+  private dispatchNativeAction(action: NativeMediaAction, positionMs?: number, mediaId?: string, actionSeq?: number) {
+    if (typeof actionSeq === 'number' && Number.isFinite(actionSeq)) {
+      if (this.handledActionSeqs.has(actionSeq)) return;
+      this.handledActionSeqs.add(actionSeq);
+      if (this.handledActionSeqs.size > 48) {
+        const oldest = this.handledActionSeqs.values().next().value;
+        if (oldest !== undefined) this.handledActionSeqs.delete(oldest);
+      }
+    }
     if (action === 'queueItem') {
       if (mediaId) this.actionHandlers.queueItem?.(mediaId);
       return;
@@ -171,7 +180,7 @@ class MediaNotificationService {
       return;
     }
     const now = Date.now();
-    if (action !== 'seek' && this.lastNativeAction.action === action && now - this.lastNativeAction.ts < 140) {
+    if (typeof actionSeq !== 'number' && action !== 'seek' && this.lastNativeAction.action === action && now - this.lastNativeAction.ts < 140) {
       return;
     }
     this.lastNativeAction = { action, ts: now };
@@ -250,7 +259,7 @@ class MediaNotificationService {
     if (!Capacitor.isNativePlatform()) return;
     try {
       const handle = await NativeMediaNotification.addListener('onMediaAction', (data) => {
-        this.dispatchNativeAction(data.action, data.positionMs, data.mediaId);
+        this.dispatchNativeAction(data.action, data.positionMs, data.mediaId, data.actionSeq);
       });
       if (!this.isInitialized || epoch !== this.initEpoch) {
         try { handle?.remove?.(); } catch {}
@@ -278,7 +287,7 @@ class MediaNotificationService {
       this.mediaActionWindowHandler = (ev: any) => {
         const action = ev?.detail?.action;
         if (action) {
-          this.dispatchNativeAction(action, ev?.detail?.positionMs);
+          this.dispatchNativeAction(action, ev?.detail?.positionMs, ev?.detail?.mediaId, ev?.detail?.actionSeq);
         }
       };
       window.addEventListener('veena:media_action', this.mediaActionWindowHandler);

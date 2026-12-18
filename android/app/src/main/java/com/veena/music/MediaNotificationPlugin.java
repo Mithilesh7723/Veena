@@ -193,6 +193,7 @@ public class MediaNotificationPlugin extends Plugin {
     private volatile Bitmap cachedArtBitmap = null;
     private volatile Bitmap defaultArtBitmap = null;
     private static volatile boolean sEqEnabled = true;
+    private final AtomicInteger actionSeq = new AtomicInteger(0);
 
     private Bitmap getDefaultArtBitmap() {
         Bitmap existing = defaultArtBitmap;
@@ -305,16 +306,9 @@ public class MediaNotificationPlugin extends Plugin {
                 wakeCpuBriefly();
                 cachedPositionMs = Math.max(0L, pos);
                 cachedPositionTs = SystemClock.elapsedRealtime();
+                final int seq = actionSeq.incrementAndGet();
                 mainHandler.post(() -> {
-                    try {
-                        if (getBridge() != null && getBridge().getWebView() != null) {
-                            getBridge().getWebView().resumeTimers();
-                        }
-                    } catch (Exception ignored) {}
-                    JSObject ret = new JSObject();
-                    ret.put("action", "seek");
-                    ret.put("positionMs", pos);
-                    notifyListeners("onMediaAction", ret);
+                    dispatchToWebView("seek", pos, null, seq);
                 });
             }
         });
@@ -475,6 +469,39 @@ public class MediaNotificationPlugin extends Plugin {
         return Math.max(0L, base);
     }
 
+    private void dispatchToWebView(String action, Long positionMs, String mediaId, int seq) {
+        try {
+            android.webkit.WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView != null) {
+                webView.resumeTimers();
+                if (webView instanceof PlaybackWebView && ("play".equals(action) || "next".equals(action) || "prev".equals(action))) {
+                    ((PlaybackWebView) webView).wakeForPlayback();
+                }
+                StringBuilder detail = new StringBuilder("{action:")
+                        .append(org.json.JSONObject.quote(action))
+                        .append(",actionSeq:").append(seq);
+                if (positionMs != null) {
+                    detail.append(",positionMs:").append(positionMs.longValue());
+                }
+                if (mediaId != null) {
+                    detail.append(",mediaId:").append(org.json.JSONObject.quote(mediaId));
+                }
+                detail.append("}");
+                final String script = "window.dispatchEvent(new CustomEvent('veena:media_action',{detail:" + detail + "}));";
+                webView.evaluateJavascript(script, val ->
+                    Log.i(TAG, "dispatchToWebView(" + action + ", seq=" + seq + ") eval=" + val)
+                );
+            }
+        } catch (Exception ignored) {}
+
+        JSObject ret = new JSObject();
+        ret.put("action", action);
+        ret.put("actionSeq", seq);
+        if (positionMs != null) ret.put("positionMs", positionMs.longValue());
+        if (mediaId != null) ret.put("mediaId", mediaId);
+        notifyListeners("onMediaAction", ret);
+    }
+
     private void sendActionToJs(String action) {
         wakeCpuBriefly();
         long currentPos = ("next".equals(action) || "prev".equals(action)) ? 0L : estimateCurrentPositionMs();
@@ -494,16 +521,8 @@ public class MediaNotificationPlugin extends Plugin {
             }
         }
 
-        mainHandler.post(() -> {
-            try {
-                if (getBridge() != null && getBridge().getWebView() != null) {
-                    getBridge().getWebView().resumeTimers();
-                }
-            } catch (Exception ignored) {}
-            JSObject ret = new JSObject();
-            ret.put("action", action);
-            notifyListeners("onMediaAction", ret);
-        });
+        final int seq = actionSeq.incrementAndGet();
+        mainHandler.post(() -> dispatchToWebView(action, null, null, seq));
     }
 
     private void handleNotificationDismissed(Context ctx) {
@@ -525,11 +544,8 @@ public class MediaNotificationPlugin extends Plugin {
         try {
             VeenaWidgetProvider.syncProgress(ctx != null ? ctx : getContext(), estimateCurrentPositionMs(), cachedDurationMs, false);
         } catch (Exception ignored) {}
-        mainHandler.post(() -> {
-            JSObject ret = new JSObject();
-            ret.put("action", "pause");
-            notifyListeners("onMediaAction", ret);
-        });
+        final int seq = actionSeq.incrementAndGet();
+        mainHandler.post(() -> dispatchToWebView("pause", null, null, seq));
     }
 
     private void postNotificationInternal(

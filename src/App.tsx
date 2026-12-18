@@ -43,6 +43,7 @@ const MemoHomeExplore = React.memo(HomeExplore);
 import { engine } from '@/services/audioEngine';
 import { publishPlaybackProgress } from '@/services/playbackProgress';
 import { buildTrack, sessionRadio, buildSearchDedupKey, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
+import { displayLines, lyricChoice, readDisplay, saveChoice, saveDisplay, type DisplayScript } from '@/services/lyricDisplay';
 import { fetchLyricsForTrack } from '@/services/lyricsApi';
 import { hapticSelection, hapticLight, hapticSuccess } from '@/services/haptics';
 import { mediaNotificationService, NativeMediaNotification } from '@/services/mediaNotification';
@@ -131,12 +132,24 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [browseFilterState, setBrowseFilterState] = useState<{ filter: BrowseTabId; nonce: number } | null>(null);
   const [searchQueryState, setSearchQueryState] = useState<{ term: string; nonce: number } | null>(null);
-  const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+  const [sourceLyrics, setLyrics] = useState<LyricLine[]>([]);
+  const [lyricDisplay, setLyricDisplay] = useState<DisplayScript>(readDisplay);
+  const [manualLyrics, setManualLyrics] = useState(false);
+  const lyrics = React.useMemo(() => displayLines(sourceLyrics, lyricDisplay), [sourceLyrics, lyricDisplay]);
   const lyricsRequest = useRef<AbortController | null>(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
   const loadTrackLyrics = useCallback((track: Track) => {
     lyricsRequest.current?.abort();
     if (isLiveRadioTrack(track)) {
+      setIsLoadingLyrics(false);
+      return;
+    }
+    const saved = lyricChoice(track.id);
+    setManualLyrics(!!saved.lines);
+    setLyricOffsetSec(saved.offset);
+    setLyricDisplay(saved.lines ? saved.view ?? 'Original' : readDisplay());
+    if (saved.lines) {
+      setLyrics(saved.lines);
       setIsLoadingLyrics(false);
       return;
     }
@@ -1537,11 +1550,16 @@ export default function App() {
     showPartyToast('Resumed previous music queue', 'info');
   }, [stashedMusicQueue, showPartyToast]);
 
-  const handleApplyLyricLines = useCallback((lines: LyricLine[]) => {
+  const handleApplyLyricLines = useCallback((lines: LyricLine[], trackId: string) => {
+    if (engine.currentTrack?.id !== trackId) return;
+    const persisted = saveChoice(trackId, {lines, offset: 0, view: 'Original'}, true);
+    setManualLyrics(true);
+    setLyricDisplay('Original');
     lyricsRequest.current?.abort();
     setLyrics(lines);
     setLyricOffsetSec(0);
     setIsLoadingLyrics(false);
+    return persisted;
   }, []);
 
   const handleSelectSearchResult = useCallback(async (
@@ -2576,7 +2594,41 @@ export default function App() {
             lyrics={lyrics}
             isLoadingLyrics={isLoadingLyrics}
             lyricOffsetSec={lyricOffsetSec}
-            onChangeLyricOffset={setLyricOffsetSec}
+            onChangeLyricOffset={offset => {
+              const id = playerState.currentTrack?.id;
+              if (!id || id !== engine.currentTrack?.id) return;
+              setLyricOffsetSec(offset);
+              saveChoice(id, {...lyricChoice(id), offset});
+            }}
+            lyricDisplay={lyricDisplay}
+            manualLyrics={manualLyrics}
+            onDisplayChange={view => {
+              const id = playerState.currentTrack?.id;
+              if (!id || id !== engine.currentTrack?.id) return;
+              setLyricDisplay(view);
+              if (manualLyrics) saveChoice(id, {lines: sourceLyrics, offset: lyricOffsetSec, view});
+              else {
+                saveDisplay(view);
+                const track = playerState.currentTrack;
+                // Keep the current text visible while looking for a native-script version.
+                if (track) {
+                  lyricsRequest.current?.abort();
+                  const request = new AbortController();
+                  lyricsRequest.current = request;
+                  setIsLoadingLyrics(false);
+                  void fetchLyricsForTrack(track, request.signal).then(lines => {
+                    if (!request.signal.aborted && engine.currentTrack?.id === track.id && lines.length) setLyrics(lines);
+                  }).catch(() => {});
+                }
+              }
+            }}
+            onResetLyrics={() => {
+              const track = playerState.currentTrack;
+              if (!track || track.id !== engine.currentTrack?.id) return;
+              saveChoice(track.id, null);
+              setLyrics([]);
+              loadTrackLyrics(track);
+            }}
             onRequestLyrics={loadTrackLyrics}
             onApplyLyrics={handleApplyLyricLines}
             canRestoreQueue={!!stashedMusicQueue?.queue?.length}

@@ -1,10 +1,12 @@
+import LyricsPicker from './LyricsPicker';
+import { readingLabel, scriptOf, type DisplayScript } from '@/services/lyricDisplay';
 import './playerGlass.css';
 import { useVinylSeek } from './useVinylSeek';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronDown, ChevronUp, Play, Pause, SkipBack, SkipForward,
   Shuffle, Repeat, Repeat1, Volume2, VolumeX, Heart,
-  ListMusic, Quote, Radio, SlidersHorizontal, Sparkles, X,
+  ListMusic, Quote, Radio, SlidersHorizontal, X,
   Disc3, Layers, Moon, FolderPlus,
   Clock, Loader2, Search, Mic2,
 } from 'lucide-react';
@@ -13,6 +15,7 @@ import { getQualityPillLabel, isLiveRadioTrack, type PlayerState, type LyricLine
 import { hapticMedium, hapticLight, hapticSuccess, hapticSelection, hapticVolumeTick } from '@/services/haptics';
 import KaraokeEntrance from './ui/KaraokeEntrance';
 import KaraokeWave from './ui/KaraokeWave';
+import PureVoiceEmblem from './ui/PureVoiceEmblem';
 import { lyricsSearchTitle, searchLyricsCandidates, type LyricCandidate } from '@/services/lyricsApi';
 import { sleepTimerService, type SleepTimerOption } from '@/services/sleepTimer';
 import { usePlaybackProgress } from '@/services/playbackProgress';
@@ -21,6 +24,14 @@ import MusicalWaves from '@/components/ui/MusicalWaves';
 import MarqueeText from '@/components/ui/MarqueeText';
 import DownloadIndicator from '@/components/ui/DownloadIndicator';
 import { engine } from '@/services/audioEngine';
+import type { KaraokeEngineMode } from '@/services/karaokeAiSession';
+import {
+  downloadKaraokeAiPack,
+  getKaraokeAiStatus,
+  refreshKaraokeAiStatus,
+  subscribeKaraokeAiStatus,
+  type KaraokeAiPackStatus,
+} from '@/services/karaokeAiPack';
 
 interface FullscreenPlayerProps {
   state: PlayerState;
@@ -30,7 +41,11 @@ interface FullscreenPlayerProps {
   lyricOffsetSec?: number;
   onChangeLyricOffset?: (offsetSec: number) => void;
   onRequestLyrics?: (track: Track) => void;
-  onApplyLyrics?: (lines: LyricLine[]) => void;
+  onApplyLyrics?: (lines: LyricLine[], trackId: string) => boolean | undefined;
+  lyricDisplay: DisplayScript;
+  manualLyrics: boolean;
+  onDisplayChange: (view: DisplayScript) => void;
+  onResetLyrics: () => void;
   canRestoreQueue?: boolean;
   onRestoreQueue?: () => void;
   isLiked?: boolean;
@@ -74,7 +89,7 @@ export default function FullscreenPlayer({
   lyricOffsetSec = 0,
   onChangeLyricOffset,
   onRequestLyrics,
-  onApplyLyrics,
+  onApplyLyrics, lyricDisplay, manualLyrics, onDisplayChange, onResetLyrics,
   canRestoreQueue = false,
   onRestoreQueue,
   isLiked = false,
@@ -125,8 +140,28 @@ export default function FullscreenPlayer({
   const stopCue = useRef<(() => void) | undefined>();
   const [karaokePending, setKaraokePending] = useState(false);
   const [karaokeMessage, setKaraokeMessage] = useState('');
+  const [karaokeMode, setKaraokeMode] = useState<KaraokeEngineMode>(() => engine.karaokeMode);
+  const [aiPackStatus, setAiPackStatus] = useState<KaraokeAiPackStatus>(() => getKaraokeAiStatus());
+  const [showAiPrompt, setShowAiPrompt] = useState(false);
   const karaokeRequest = useRef(0);
   const karaokeEnabled = engine.karaokeEnabled;
+
+  useEffect(() => {
+    const unsubMode = engine.subscribeKaraokeMode((mode, detail) => {
+      setKaraokeMode(mode);
+      if (detail && mode !== 'preparing-ai') setKaraokeMessage(detail);
+    });
+    const unsubPack = subscribeKaraokeAiStatus(setAiPackStatus);
+    void refreshKaraokeAiStatus();
+    return () => {
+      unsubMode();
+      unsubPack();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!karaokeEnabled) setShowAiPrompt(false);
+  }, [karaokeEnabled]);
   useEffect(() => {
     if (karaokeEnabled && followLyrics.current && lyrics.length) {
       followLyrics.current = false;
@@ -219,8 +254,36 @@ export default function FullscreenPlayer({
     followLyrics.current = false;
     setKaraokePending(false);
     setKaraokeMessage('');
+    if (engine.karaokeEnabled && currentTrack && !lyrics.length && !isLoadingLyrics) {
+      followLyrics.current = true;
+      onRequestLyrics?.(currentTrack);
+    }
     return () => { karaokeRequest.current++; stopCue.current?.(); };
   }, [currentTrack?.id]);
+
+  const handleToggleAiEnhance = async () => {
+    hapticSelection();
+    if (!aiPackStatus.downloaded) {
+      setShowAiPrompt(true);
+      return;
+    }
+    const wantAi = !(aiPackStatus.preferred && (karaokeMode === 'ai' || karaokeMode === 'preparing-ai'));
+    setKaraokeMessage('');
+    await engine.setKaraokeAiActive(wantAi);
+  };
+
+  const handleConfirmAiDownload = async () => {
+    hapticSelection();
+    const requestedId = currentTrack?.id;
+    const ok = await downloadKaraokeAiPack();
+    if (ok) {
+      hapticSuccess();
+      setShowAiPrompt(false);
+      if (engine.karaokeEnabled && requestedId === engine.currentTrack?.id) {
+        await engine.setKaraokeAiActive(true);
+      }
+    }
+  };
 
   useEffect(() => {
     if (!karaokeMessage) return;
@@ -747,7 +810,7 @@ export default function FullscreenPlayer({
             /* Synced Kinetic Lyrics View with Offset + Manual Search + Word Highlights */
             <div className="relative flex flex-col flex-1 w-full max-h-[50vh] landscape:max-h-full min-h-0">
               <div className="flex items-center justify-between pb-2 border-b border-white/[0.06] shrink-0">
-                {plainLyrics ? <span className="text-xs text-white/60">Plain lyrics</span> : (
+                {plainLyrics ? <span className="text-xs text-white/60">Unsynced lyrics</span> : (
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -793,7 +856,7 @@ export default function FullscreenPlayer({
                 {onApplyLyrics && (
                   <button
                     type="button"
-                    aria-label="Find lyrics"
+                    aria-label="Search lyrics"
                     onClick={() => {
                       hapticSelection();
                       const nextOpen = !showLyricSearch;
@@ -810,13 +873,18 @@ export default function FullscreenPlayer({
                     )}
                   >
                     <Search size={12} />
-                    <span>Find</span>
+                    <span>Search lyrics</span>
                   </button>
                 )}
               </div>
 
               {showLyricSearch && onApplyLyrics && (
-                <div className="py-2.5 border-b border-white/[0.06] space-y-2 shrink-0">
+                <div className="py-2.5 border-b border-white/[0.06] space-y-2 shrink-0 max-h-[72%] overflow-y-auto scrollbar-none">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-white/60">
+                    <LyricsPicker value={lyricDisplay} songOnly={manualLyrics} onChange={onDisplayChange} />
+                    {manualLyrics && <button type="button" className="text-[#E6C76A] py-1.5"
+                      onClick={() => { onResetLyrics(); setShowLyricSearch(false); }}>Reset to automatic</button>}
+                  </div>
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -852,30 +920,41 @@ export default function FullscreenPlayer({
                     </p>
                   ) : lyricCandidates.length > 0 ? (
                     <div className="max-h-40 overflow-y-auto space-y-1.5 pr-0.5">
-                      {lyricCandidates.map((cand) => (
+                      {lyricCandidates.map((cand, index) => (
                         <button
-                          key={cand.id}
+                          key={cand.id + scriptOf(cand.lines)}
                           type="button"
                           onClick={() => {
                             hapticSuccess();
-                            onApplyLyrics(cand.lines);
+                            if (currentTrack && onApplyLyrics(cand.lines, currentTrack.id) === false) {
+                              setKaraokeMessage('Lyrics applied · Device storage full');
+                            }
                             setShowLyricSearch(false);
                           }}
                           className="w-full text-left px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] transition-colors flex items-center justify-between active:scale-[0.99]"
                         >
                           <div className="min-w-0 flex-1 pr-2">
-                            <p className="text-xs font-medium text-white truncate">{cand.trackName}</p>
+                            <div className="flex items-center gap-2">
+                              <p className="text-xs font-medium text-white truncate">{cand.trackName}</p>
+                              {index === 0 && cand.bestMatch && <span className="shrink-0 text-[10px] text-white/50">Best match</span>}
+                            </div>
                             <p className="text-[10.5px] text-white/45 truncate">
                               {cand.artistName}
                               {cand.albumName ? ` · ${cand.albumName}` : ''}
                               {cand.duration > 0 ? ` · ${formatTime(cand.duration)}` : ''}
                             </p>
+                            <p className="truncate text-[11px] text-white/70 mt-1">
+                              {cand.lines.find(line => /\p{L}/u.test(line.text))?.text}
+                            </p>
                           </div>
-                          <span className={cn(
-                            'text-[10px] font-mono shrink-0',
-                            cand.isSynced ? 'text-[#E6C76A]' : 'text-white/40'
-                          )}>
-                            {cand.isSynced ? 'Synced' : 'Plain'}
+                          <span className="inline-flex items-center gap-1.5 shrink-0 text-[11px] font-medium text-white/65">
+                            {cand.isSynced && (
+                              <svg role="img" aria-label="Timed lyrics" viewBox="0 0 16 16" width="14" height="14"
+                                fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" className="text-[#E6C76A]">
+                                <path d="M2 7v2m3-5v8m3-10v12m3-9v6m3-4v2" />
+                              </svg>
+                            )}
+                            {readingLabel(scriptOf(cand.lines))}
                           </span>
                         </button>
                       ))}
@@ -957,28 +1036,73 @@ export default function FullscreenPlayer({
 
         {/* RIGHT PANE: Track details, scrubber timeline, controls, and volume */}
         <div className="landscape:w-1/2 short-land:w-[56%] landscape:h-full short-land:overflow-y-auto overflow-x-hidden flex flex-col justify-center short-land:justify-start px-1 sm:px-4 md:px-6 pb-safe pb-4 landscape:pb-safe short-land:py-2 space-y-1.5 sm:space-y-4 short-land:space-y-1.5 max-w-xl landscape:max-w-none w-full flex-shrink-0 landscape:flex-shrink">
-        <div className="flex items-center gap-3 empty:hidden">
-          {currentTrack && !isLiveRadioTrack(currentTrack) && (
-            <button
-              type="button"
-              onClick={() => void toggleKaraoke()}
-              disabled={karaokePending}
-              aria-busy={karaokePending}
-              aria-pressed={karaokeEnabled}
-              aria-label={karaokeEnabled ? 'Exit karaoke' : 'Switch to karaoke'}
-              title={karaokeEnabled ? 'Exit karaoke' : 'Switch to karaoke'}
-              className={cn(
-                'inline-flex min-h-11 items-center gap-2 rounded-md text-xs font-semibold transition-colors active:scale-95 focus-visible:outline focus-visible:outline-2',
-                karaokeEnabled ? 'text-[#ff637b]' : 'text-white/70 hover:text-white',
-              )}
-            >
-              {karaokePending ? <Loader2 size={16} className="motion-safe:animate-spin" /> : <Mic2 size={16} />}
-              <span>{karaokePending ? 'Preparing…' : 'Karaoke'}</span>
-
-            </button>
-          )}
-          {karaokeEnabled && !karaokePending && <KaraokeWave playing={isPlaying && !isBuffering} />}
-          {karaokeMessage && <span role="status" className="text-xs text-white/75">{karaokeMessage}</span>}
+        <div className="space-y-1 empty:hidden">
+          <div className="flex items-center gap-2.5 min-w-0 w-full empty:hidden">
+            {currentTrack && !isLiveRadioTrack(currentTrack) && (
+              <button
+                type="button"
+                onClick={() => void toggleKaraoke()}
+                disabled={karaokePending}
+                aria-busy={karaokePending}
+                aria-pressed={karaokeEnabled}
+                aria-label={karaokeEnabled ? 'Exit karaoke' : 'Switch to karaoke'}
+                title={karaokeEnabled ? 'Exit karaoke' : 'Switch to karaoke'}
+                className={cn(
+                  'shrink-0 whitespace-nowrap inline-flex min-h-11 items-center gap-2 rounded-md text-xs font-semibold leading-none transition-colors active:scale-95 focus-visible:outline focus-visible:outline-2',
+                  karaokeEnabled ? 'text-[#ff637b]' : 'text-white/70 hover:text-white',
+                )}
+              >
+                {karaokePending ? <Loader2 size={15} className="shrink-0 motion-safe:animate-spin" /> : <Mic2 size={15} className="shrink-0" />}
+                <span className="inline-flex items-baseline gap-1.5 leading-none">
+                  <span>{karaokePending ? 'Preparing…' : 'Karaoke'}</span>
+                  {!karaokeEnabled && !karaokePending && (
+                    <span className="text-[11px] font-normal leading-none text-white/40">· Sing this song</span>
+                  )}
+                </span>
+              </button>
+            )}
+            {karaokeEnabled && !karaokePending && <KaraokeWave playing={isPlaying && !isBuffering} />}
+            {aiPackStatus.supported && !isLiveStream && karaokeEnabled && !karaokePending && (() => {
+              const safeProgress = Number.isFinite(aiPackStatus.progress) ? aiPackStatus.progress : 0;
+              const pvSyncing = aiPackStatus.downloading || karaokeMode === 'preparing-ai';
+              const pvActive = aiPackStatus.downloaded && karaokeMode === 'ai';
+              const pvState = pvSyncing ? 'syncing' : pvActive ? 'active' : 'idle';
+              const pvLabel = aiPackStatus.downloading
+                ? `${safeProgress}%`
+                : karaokeMode === 'preparing-ai'
+                  ? 'Syncing'
+                  : pvActive
+                    ? 'PureVoice · ON'
+                    : 'PureVoice';
+              return (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleAiEnhance()}
+                  aria-pressed={aiPackStatus.downloaded && (karaokeMode === 'ai' || karaokeMode === 'preparing-ai')}
+                  aria-label="Toggle PureVoice isolation"
+                  title={
+                    !aiPackStatus.downloaded
+                      ? 'Veena Voice Separation — Flare Acoustic Engine (~34 MB offline)'
+                      : pvActive
+                        ? 'PureVoice Active — tap for Studio DSP'
+                        : karaokeMode === 'preparing-ai'
+                          ? 'Syncing PureVoice…'
+                          : 'Studio DSP Active — tap for PureVoice'
+                  }
+                  className={cn(
+                    'ml-auto shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium tracking-tight border transition-all active:scale-95',
+                    pvSyncing && 'pv-shimmer-track bg-white/[0.08] border-white/20 text-white/95',
+                    !pvSyncing && pvActive && 'bg-[#FA2D48]/14 border-[#FA2D48]/40 text-[#fff0ea]',
+                    !pvSyncing && !pvActive && 'bg-white/[0.05] border-white/12 text-white/70 hover:text-white hover:border-white/25'
+                  )}
+                >
+                  <PureVoiceEmblem size={13} state={pvState} />
+                  <span className="whitespace-nowrap">{pvLabel}</span>
+                </button>
+              );
+            })()}
+          </div>
+          {karaokeMessage && <p role="status" className="text-[11px] text-white/70 truncate">{karaokeMessage}</p>}
         </div>
         {/* Track Title, Artist & Like */}
         <div className="flex items-center justify-between gap-2">
@@ -1437,6 +1561,102 @@ export default function FullscreenPlayer({
         </div>
       </div>
     </div>
+
+      {aiPackStatus.supported && !isLiveStream && showAiPrompt && karaokeEnabled && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-black/65 backdrop-blur-md"
+          onClick={() => {
+            if (!aiPackStatus.downloading) setShowAiPrompt(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-[#0D0D11]/95 backdrop-blur-2xl border border-white/12 p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <PureVoiceEmblem
+                  size={24}
+                  state={aiPackStatus.downloading ? 'syncing' : 'active'}
+                />
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#ffb899]/80">
+                    Flare Acoustic Engine
+                  </p>
+                  <h3 className="text-base font-bold text-white tracking-tight">
+                    Veena Voice Separation
+                  </h3>
+                </div>
+              </div>
+              {!aiPackStatus.downloading && (
+                <button
+                  type="button"
+                  onClick={() => setShowAiPrompt(false)}
+                  aria-label="Close"
+                  className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center text-white/60 hover:text-white transition-colors shrink-0"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+
+            <p className="text-xs leading-relaxed text-white/70">
+              Download Open-Unmix UMX-HQ (~34 MB) once. PureVoice reduces vocals on your device as the song plays.
+            </p>
+
+            {aiPackStatus.downloading && (() => {
+              const pct = Number.isFinite(aiPackStatus.progress) ? Math.max(0, Math.min(100, aiPackStatus.progress)) : 0;
+              return (
+              <div className="space-y-1.5">
+                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full pv-shimmer-fill transition-all duration-200"
+                    style={{ width: `${Math.max(6, pct)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-white/60">
+                  <span>Setting up offline voice pack…</span>
+                  <span className="font-mono text-white/85">{pct}%</span>
+                </div>
+              </div>
+              );
+            })()}
+
+            {aiPackStatus.error && (
+              <p className="text-xs text-[#ff637b] bg-[#FA2D48]/10 border border-[#FA2D48]/25 rounded-xl px-3 py-2">
+                {aiPackStatus.error}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={aiPackStatus.downloading}
+                onClick={() => void handleConfirmAiDownload()}
+                className="flex-1 py-2.5 px-4 rounded-2xl bg-white text-black font-semibold text-xs hover:bg-white/90 active:scale-[0.98] disabled:opacity-50 transition-all"
+              >
+                {aiPackStatus.downloading
+                  ? `Installing (${Number.isFinite(aiPackStatus.progress) ? aiPackStatus.progress : 0}%)`
+                  : aiPackStatus.error
+                    ? 'Retry Download (~34 MB)'
+                    : 'Download (~34 MB)'}
+              </button>
+              {!aiPackStatus.downloading && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticLight();
+                    setShowAiPrompt(false);
+                  }}
+                  className="py-2.5 px-3.5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 text-xs font-medium text-white/75 active:scale-[0.98] transition-all"
+                >
+                  Use DSP
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

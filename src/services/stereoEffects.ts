@@ -1,4 +1,4 @@
-// Compensate for the overlapping vocal cuts at the edges of the center band.
+// Compensate for center vocal cuts when AudioWorklet STFT fallback is used.
 const centerBands = [
   { frequency: 235, q: .7, gain: -1.75, type: 'lowshelf' },
   { frequency: 390, q: 1.85, gain: -8 },
@@ -13,6 +13,24 @@ const sideBands = [
   { frequency: 180, q: .7, gain: -1.5, type: 'lowshelf' },
   { frequency: 6500, q: .7, gain: 3, type: 'highshelf' },
 ] as const;
+
+const WORKLET_URL = '/worklets/karaoke-dsp-processor.js';
+const WORKLET_NAME = 'karaoke-dsp-processor';
+const registeredWorklets = new WeakMap<BaseAudioContext, Promise<boolean>>();
+
+function ensureKaraokeDspWorklet(context: BaseAudioContext): Promise<boolean> {
+  if (!('audioWorklet' in context) || typeof AudioWorkletNode === 'undefined') {
+    return Promise.resolve(false);
+  }
+  const existing = registeredWorklets.get(context);
+  if (existing) return existing;
+  const loading = context.audioWorklet
+    .addModule(WORKLET_URL)
+    .then(() => true)
+    .catch(() => false);
+  registeredWorklets.set(context, loading);
+  return loading;
+}
 
 export function createStereoEffects(context: BaseAudioContext, input: AudioNode) {
   // The gain node upmixes mono to dual mono before the discrete splitter.
@@ -55,35 +73,106 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
     return { last, filters };
   }
 
-  // Tame bass on both paths and cut vocal mids only in the center.
+  // Fallback M/S EQ path (active only until STFT AudioWorklet attaches)
   const center = filterChannel(mid, centerBands);
   const edges = filterChannel(side, sideBands);
-  const output = context.createChannelMerger(2);
-  center.last.connect(output, 0, 0);
-  center.last.connect(output, 0, 1);
-  edges.last.connect(output, 0, 0);
+  const eqStage = context.createChannelMerger(2);
+  center.last.connect(eqStage, 0, 0);
+  center.last.connect(eqStage, 0, 1);
+  edges.last.connect(eqStage, 0, 0);
   const invertSide = context.createGain();
   invertSide.gain.value = -1;
   edges.last.connect(invertSide);
-  invertSide.connect(output, 0, 1);
+  invertSide.connect(eqStage, 0, 1);
+
+  // Clean wide-stage merge feeding the STFT AudioWorklet when ready
+  const cleanStage = context.createChannelMerger(2);
+  mid.connect(cleanStage, 0, 0);
+  mid.connect(cleanStage, 0, 1);
+  side.connect(cleanStage, 0, 0);
+  const invertCleanSide = context.createGain();
+  invertCleanSide.gain.value = -1;
+  side.connect(invertCleanSide);
+  invertCleanSide.connect(cleanStage, 0, 1);
+
+  const output = context.createGain();
+  const eqMixGain = context.createGain();
+  eqMixGain.gain.value = 1;
+  eqStage.connect(eqMixGain);
+  eqMixGain.connect(output);
+
+  let karaokeActive = false;
+  let workletNode: AudioWorkletNode | null = null;
+  const workletMixGain = context.createGain();
+  workletMixGain.gain.value = 0;
+  workletMixGain.connect(output);
+
   input.connect(stereo);
+
+  const applyLegacyEq = (enabled: boolean, smooth: boolean) => {
+    for (const { filter, gain } of [...center.filters, ...edges.filters]) {
+      const level = enabled && !workletNode ? gain : 0;
+      if (smooth) {
+        filter.gain.cancelScheduledValues(context.currentTime);
+        filter.gain.setTargetAtTime(level, context.currentTime, .025);
+      } else {
+        filter.gain.value = level;
+      }
+    }
+  };
+
+  const applyWorkletMix = (enabled: boolean, smooth: boolean) => {
+    if (!workletNode) return;
+    const param = workletNode.parameters.get('karaokeMix');
+    if (!param) return;
+    const target = enabled ? 1 : 0;
+    const now = context.currentTime;
+    param.cancelScheduledValues(now);
+    if (smooth) param.setTargetAtTime(target, now, .022);
+    else param.setValueAtTime(target, now);
+  };
+
+  void ensureKaraokeDspWorklet(context).then((ok) => {
+    if (!ok) return;
+    try {
+      const node = new AudioWorkletNode(context, WORKLET_NAME, {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
+      cleanStage.connect(node);
+      node.connect(workletMixGain);
+      workletNode = node;
+
+      applyWorkletMix(karaokeActive, false);
+      applyLegacyEq(false, false);
+
+      const now = context.currentTime;
+      eqMixGain.gain.cancelScheduledValues(now);
+      eqMixGain.gain.setTargetAtTime(0, now, .018);
+      workletMixGain.gain.cancelScheduledValues(now);
+      workletMixGain.gain.setTargetAtTime(1, now, .018);
+    } catch {
+      // Fallback EQ branch remains active seamlessly.
+    }
+  });
 
   return {
     output,
+    get hasStftWorklet() {
+      return !!workletNode;
+    },
     setWidth(level: number, smooth = true) {
       const gain = .5 * (1 + (level / 10) * 1.6);
       if (smooth) side.gain.setTargetAtTime(gain, context.currentTime, .018);
       else side.gain.value = gain;
     },
     setKaraoke(enabled: boolean, smooth = true) {
-      for (const { filter, gain } of [...center.filters, ...edges.filters]) {
-        const level = enabled ? gain : 0;
-        if (smooth) {
-          filter.gain.cancelScheduledValues(context.currentTime);
-          filter.gain.setTargetAtTime(level, context.currentTime, .025);
-        } else {
-          filter.gain.value = level;
-        }
+      karaokeActive = enabled;
+      if (workletNode) {
+        applyWorkletMix(enabled, smooth);
+      } else {
+        applyLegacyEq(enabled, smooth);
       }
     },
   };

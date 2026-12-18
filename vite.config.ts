@@ -54,11 +54,24 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_BUILD__: JSON.stringify(`Build ${buildDateStamp}`),
   },
-  plugins: [react(), veenaCatalogPlugin()],
+  plugins: [react(), veenaCatalogPlugin(), {
+    name: 'bundle-offline-ort',
+    generateBundle() {
+      for (const ext of ['mjs', 'wasm']) {
+        const name = 'ort-wasm-simd-threaded.' + ext;
+        this.emitFile({ type: 'asset', fileName: 'ort/' + name,
+          source: readFileSync(path.resolve(__dirname, 'node_modules/onnxruntime-web/dist', name)) });
+      }
+    },
+  }],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      'onnxruntime-web/wasm': path.resolve(__dirname, './node_modules/onnxruntime-web/dist/ort.wasm.min.mjs'),
     },
+  },
+  optimizeDeps: {
+    exclude: ['onnxruntime-web', 'onnxruntime-web/wasm'],
   },
   server: {
     port: 5173,

@@ -1,0 +1,62 @@
+.lyric-language-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 11px;
+  border-radius: 16px;
+  background: #ffffff09;
+  box-shadow: inset 0 0 0 1px #ffffff12;
+  white-space: nowrap;
+}
+.lyric-language-trigger strong { color: #f7f4ed; font-weight: 550; }
+.lyric-language-trigger svg:first-child { color: #e6c76a; }
+.lyric-language-sheet {
+  position: fixed;
+  inset: auto 0 max(12px, env(safe-area-inset-bottom));
+  margin: 0 auto;
+  padding: 0;
+  width: min(420px, 94vw);
+  max-height: 90dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #ffffff19;
+  border-radius: 28px;
+  background: linear-gradient(155deg, #201e1d, #111114 55%);
+  color: #f7f4ed;
+  box-shadow: 0 16px 52px #0008;
+}
+.lyric-language-sheet::backdrop { background: #030305ad; }
+.lyric-language-sheet > div { padding: 10px 12px 14px; }
+.lyric-language-sheet header, .lyric-language-sheet button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.lyric-language-sheet header { padding: 0 0 10px 12px; }
+.lyric-language-sheet h2 { font-size: 18px; font-weight: 600; letter-spacing: -.03em; }
+.lyric-language-sheet header button { width: 44px; height: 44px; justify-content: center; color: #ffffffa6; }
+.lyric-language-sheet div > button {
+  justify-content: flex-start;
+  gap: 14px;
+  width: 100%;
+  min-height: clamp(47px, 7dvh, 59px);
+  padding: 0 17px 0 10px;
+  border-radius: 16px;
+  font-size: 15px;
+  font-weight: 500;
+}
+.lyric-language-sheet button span {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  font: 19px Georgia, serif;
+  opacity: .72;
+}
+.lyric-language-sheet button[aria-pressed=true] { background: #e6c76a13; color: #efd58e; }
+.lyric-language-sheet button > span + svg { margin-left: auto; }
+.lyric-language-sheet button:active, .lyric-language-trigger:active { background: #ffffff12; }
+@media (prefers-reduced-motion: no-preference) {
+  .lyric-language-sheet[open] { animation: lyric-sheet-in .26s cubic-bezier(.2,.8,.2,1); }
+  @keyframes lyric-sheet-in { from { opacity: 0; transform: translateY(32px); } }
+}
