@@ -24,6 +24,7 @@ import {
 } from '@/services/musicApi';
 import { isSaavnPlaceholderImage, VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 import { vLock } from '@/services/vLock';
+import { createVinylScratch } from './vinylScratch';
 import { createStereoEffects } from '@/services/stereoEffects';
 import { evictOfflineBlobUrl, registerActiveBlobUrlsProvider, releaseUnusedBlobUrl } from '@/services/offlineStorage';
 
@@ -53,6 +54,10 @@ export class AudioEngine {
   public static readonly PARTY_HEADROOM_SEC = 0.50;
   private _pendingBarrierReqId: number | null = null;
   private gainNode: GainNode | null = null;
+  private grooveTap?: AnalyserNode;
+  private scratchDuck?: GainNode;
+  private scratchOutput?: GainNode;
+  private scratchMirror = 0;
   private musicFade: GainNode | null = null;
   private cueOutput: GainNode | null = null;
   private delayNode: DelayNode | null = null;
@@ -519,7 +524,14 @@ export class AudioEngine {
       delay.delayTime.value = this.getTargetDelaySeconds();
       limiter.connect(delay);
       delay.connect(this.analyser);
-      this.analyser.connect(this.gainNode);
+      this.grooveTap = this.ctx.createAnalyser();
+      this.grooveTap.fftSize = 16384;
+      delay.connect(this.grooveTap);
+      this.scratchDuck = this.ctx.createGain();
+      // Scratch feedback must survive the music's pause fade.
+      this.scratchOutput = this.ctx.createGain();
+      this.scratchOutput.connect(this.ctx.destination);
+      this.analyser.connect(this.scratchDuck).connect(this.gainNode);
       this.musicFade = this.ctx.createGain();
       this.gainNode.connect(this.musicFade).connect(this.ctx.destination);
       this.webAudioConnected = true;
@@ -561,6 +573,7 @@ export class AudioEngine {
   private applyActiveOutputVolume() {
     const eff = this.getEffectiveVolume();
     if (this.cueOutput) this.cueOutput.gain.value = eff;
+    if (this.scratchOutput) this.scratchOutput.gain.value = eff;
     if (this.corsAudio) {
       this.corsAudio.muted = this._muted || this.corsAudio === this._preparingWebAudio?.element;
       this.corsAudio.volume = this.webAudioConnected ? 1.0 : eff;
@@ -1488,6 +1501,28 @@ export class AudioEngine {
     if (!this._karaokeTrackId || this._karaokeTrackId === trackId) return;
     this._karaokeTrackId = null;
     this.stereoEffects?.setKaraoke(false, false);
+  }
+
+  public startVinylScratch() {
+    if (!this.ctx || !this.scratchOutput || !this.scratchDuck || this._muted) return;
+    this.scratchOutput.gain.value = this.getEffectiveVolume();
+    const el = this.audioEl;
+    const routed = el && (el === this.corsAudio || this._deckWebAudioNodes.has(el));
+    const duck = this.scratchDuck.gain;
+    const scratch = createVinylScratch(this.ctx, routed && this._isPlaying ? this.grooveTap ?? null : null,
+      this.scratchOutput, duck);
+    // Direct streams bypass the Web Audio graph. Follow the same gain envelope.
+    cancelAnimationFrame(this.scratchMirror);
+    if (!el || routed) return scratch;
+    let released = false;
+    const mirror = () => {
+      if (this.audioEl !== el || this._deckWebAudioNodes.has(el)) return;
+      const done = released && (duck.value > 0.995 || this.ctx?.state !== 'running');
+      el.volume = this.getEffectiveVolume() * this._activeFadeFrac * (done ? 1 : duck.value);
+      if (!done) this.scratchMirror = requestAnimationFrame(mirror);
+    };
+    mirror();
+    return { move: scratch.move, stop: () => { released = true; scratch.stop(); } };
   }
 
   public playKaraokeChime(closing: boolean) {

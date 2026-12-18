@@ -266,9 +266,19 @@ export default function FullscreenPlayer({
 
   const duration = currentTrack?.duration ?? 0;
   const isLiveStream = !!currentTrack && (/live/i.test(currentTrack.formatBadge || '') || duration <= 0);
+  const commitSeek = (ratio: number) => {
+    setPreviewProgress(ratio);
+    onSeek(ratio);
+    if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
+    seekHoldTimerRef.current = setTimeout(() => {
+      setPreviewProgress(null);
+      setIsTapSeeking(false);
+      seekHoldTimerRef.current = null;
+    }, 260);
+  };
   const vinyl = useVinylSeek(isFlipped && !showLyrics && !occluded && !!currentTrack, isPlaying,
-    currentTrack?.id, isLiveStream ? 0 : duration, progress, onSeek, formatTime);
-  const currentDisplayProgress = previewProgress !== null ? previewProgress : progress;
+    currentTrack?.id, isLiveStream ? 0 : duration, previewProgress ?? progress, commitSeek, formatTime);
+  const currentDisplayProgress = vinyl.preview ?? previewProgress ?? progress;
   const currentTime = currentDisplayProgress * duration;
   const remainingTime = Math.max(0, duration - currentTime);
   const lyricSyncTime = currentTime + lyricOffsetSec;
@@ -343,14 +353,7 @@ export default function FullscreenPlayer({
       }
       const ratio = calcScrubRatio(e.clientX);
       setIsScrubbing(false);
-      setPreviewProgress(ratio);
-      onSeek(ratio);
-      if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
-      seekHoldTimerRef.current = setTimeout(() => {
-        setPreviewProgress(null);
-        setIsTapSeeking(false);
-        seekHoldTimerRef.current = null;
-      }, 260);
+      commitSeek(ratio);
     }
   };
 
