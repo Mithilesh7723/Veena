@@ -18,7 +18,7 @@ const wake = registerPlugin<Plugin & {
   status(): Promise<{state:string; enabled:boolean; granted:boolean}>;
 }>('HandsFree');
 const mic = registerPlugin<Plugin & {
-  start(options:{session:number; locale:string; fallback:boolean}): Promise<{text:string}>;
+  start(options:{session:number; locale:string; fallback:boolean}): Promise<{text:string; alternatives?:string[]}>;
   stop(options:{session:number}): Promise<void>;
   cancel(options:{session:number}): Promise<void>;
 }>('VoiceSearch');
@@ -33,7 +33,7 @@ export async function reserveSearchMic(hold: boolean) {
 const setupKey = 'veena.assistant.setup';
 const cue = (name:string) => wake.cue({name, level:engine.muted ? 0 : engine.volume}).catch(() => {});
 
-export default function HandsFree({onCommand, offerSetup}:{offerSetup:boolean; onCommand:(text:string)=>boolean}) {
+export default function HandsFree({onCommand, offerSetup}:{offerSetup:boolean; onCommand:(text:string, alternatives?:string[])=>boolean}) {
   const [state, setState] = useState('off');
   const [page, setPage] = useState<'setup'|'assistant'|'settings'|null>(null);
   const [caption, setCaption] = useState('');
@@ -124,15 +124,19 @@ export default function HandsFree({onCommand, offerSetup}:{offerSetup:boolean; o
       timer.current = window.setTimeout(close, 12000);
       await new Promise(resolve => setTimeout(resolve, 335));
       if (session.current !== id) return;
-      const {text} = await mic.start({session:id, locale:navigator.language || 'en-IN', fallback:false});
+      const {text,alternatives} = await mic.start({session:id, locale:navigator.language || 'en-IN', fallback:false});
       if (session.current !== id) return;
-      const handled = command.current(text);
+      const handled = command.current(text,alternatives);
       void cue(handled ? 'done' : 'miss');
       finish();
       if (handled) {
         setCaption(text);
         timer.current = window.setTimeout(close, 950);
-      } else setHint('Try “Play Tum Hi Ho” or “अगला गाना”.');
+      } else {
+        setCaption(text);
+        setHint('I couldn’t do that. Try saying it another way.');
+        if (!manual) timer.current = window.setTimeout(close, 3200);
+      }
     } catch {
       if (session.current !== id) return;
       finish();

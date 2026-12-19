@@ -26,6 +26,8 @@ import DownloadIndicator from '@/components/ui/DownloadIndicator';
 import { engine } from '@/services/audioEngine';
 
 interface FullscreenPlayerProps {
+  voiceControl?: {trackId:string;feature:'lyrics'|'karaoke';enabled:boolean}|null;
+  onVoiceHandled?:()=>void;
   state: PlayerState;
   analyser: AnalyserNode | null;
   lyrics: LyricLine[];
@@ -75,7 +77,7 @@ function formatTime(s: number) {
 }
 
 export default function FullscreenPlayer({
-  state,
+  state, voiceControl, onVoiceHandled,
   lyrics,
   isLoadingLyrics = false,
   lyricOffsetSec = 0,
@@ -268,6 +270,20 @@ export default function FullscreenPlayer({
       setShowLyricSearch(false);
     }
   };
+
+  const lastVoiceControl = useRef<typeof voiceControl>(null);
+  useEffect(() => {
+    if (!voiceControl || lastVoiceControl.current === voiceControl) return;
+    lastVoiceControl.current = voiceControl;
+    onVoiceHandled?.();
+    if (voiceControl.trackId !== currentTrack?.id) return;
+    if (voiceControl.feature === 'lyrics') {
+      followLyrics.current = false;
+      setShowLyrics(voiceControl.enabled);
+    } else if (karaokeEnabled !== voiceControl.enabled) {
+      void toggleKaraoke();
+    }
+  }, [voiceControl, currentTrack?.id, karaokeEnabled, onVoiceHandled, toggleKaraoke]);
 
   useEffect(() => {
     return () => {

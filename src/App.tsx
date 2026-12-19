@@ -1,6 +1,10 @@
 import HandsFree from './components/HandsFree';
-import {buildPersonalizedHomeFeed} from './services/recommendationEngine';
-import {assistantCommand} from './services/assistantCommand';
+import {buildPersonalizedHomeFeed,loadListeningTaste} from './services/recommendationEngine';
+import {rankDiscovery} from './services/musicRelevance';
+import {LIVE_RADIO_STATIONS} from './services/musicApi';
+import {getSelectedMusicLanguages,saavnGetPlaylistDetails,saavnSearchPlaylists} from './services/saavnApi';
+import {getRecentlyPlayed} from './services/recommendationEngine';
+import {recognizedPlan, type AssistantAction} from './services/assistantCommand';
 import {onRepeat} from './services/onRepeat';
 import { radioIntent, selectRadio } from './services/radioRanking';
 import { recordingAliases, sameRecording } from '@/services/recordingIdentity';
@@ -64,6 +68,23 @@ import { handleBackGesture, subscribeBackHandlerCount } from '@/services/backHan
 import { LauncherShortcuts, readLauncherPosition, saveLauncherPosition, type LauncherShortcut } from '@/services/launcherShortcuts';
 import { cleanVoiceQuery, resolveVoiceSearchResults, type VoicePlayRequest } from '@/services/voicePlayResolver';
 import type { PlayerState, Track, LyricLine, AudioQuality, PartyPeer, Playlist } from '@/types/music';
+
+function preferredLanguage(current?:string) {
+  const selected=getSelectedMusicLanguages();
+  return selected.find(language=>language.toLowerCase()===current?.toLowerCase()) ?? selected[0];
+}
+
+// Mood words describe a playlist, not a literal title or artist.
+async function resolveMood(query:string,quality:Parameters<typeof saavnGetPlaylistDetails>[1]) {
+  const [matches,taste]=await Promise.all([saavnSearchPlaylists(query,6),loadListeningTaste()]);
+  for(const item of matches.slice(0,2)){
+    const list=await saavnGetPlaylistDetails(item.id,quality).catch(()=>null);
+    if(!list?.tracks.length)continue;
+    const results=rankDiscovery(list.tracks,taste).slice(0,12);
+    if(results.length)return {results,resolvedQuery:query};
+  }
+  return null;
+}
 
 type NavTab = 'home' | 'browse' | 'library' | 'search';
 
@@ -2267,7 +2288,9 @@ export default function App() {
 
     void (async () => {
       updateState({ isBuffering: true });
-      const resolved = await resolveVoiceSearchResults(req, engine.quality);
+      const resolved = await (req.focus==='mood'
+        ? resolveMood(req.query, engine.quality)
+        : resolveVoiceSearchResults(req, engine.quality)).catch(()=>null);
       if (seq !== voicePlaySeqRef.current) return;
 
       if (!resolved || !resolved.results.length) {
@@ -2287,7 +2310,7 @@ export default function App() {
 
       if (req.autoplay) {
         if (req.openFullscreen) dismissModalsForVoice(true);
-        const collection = req.focus?.includes('album') || (req.album && !req.title);
+        const collection = req.focus==='mood' || req.focus?.includes('album') || (req.album && !req.title);
         await handleSelectSearchResult(resolved.results[0], resolved.results, collection ? 'replace' : 'smart_insert', undefined, resolved.resolvedQuery);
       } else {
         const chosen = await buildTrack(resolved.results[0], engine.quality);
@@ -2423,6 +2446,168 @@ export default function App() {
       showPartyToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs', 'info');
     } catch (e) { console.error(e); }
   }, [handleToggleLikeTrack, showPartyToast]);
+
+  const [voiceControl,setVoiceControl] = useState<{trackId:string;feature:'lyrics'|'karaoke';enabled:boolean}|null>(null);
+  const toggleRadio = () => {
+    const next = !radioEnabled.current;
+    radioEnabled.current = next;
+    radioGeneration.current++;
+    radioRequest.current = null;
+    setAutoplayRadio(next);
+    if (!next) {
+      setAutoplayLoading(false);
+      const previous = engine.queue.slice(engine.queueIndex + 1)
+        .filter(track => track.queueOrigin === 'autoplay')
+        .flatMap(track => [track.id, buildSearchDedupKey(track), ...recordingAliases(track)]);
+      if (previous.length) {
+        const shown = [...new Set([...previousRadioBatch.current, ...previous])].slice(-512);
+        previousRadioBatch.current = new Set(shown);
+        try { localStorage.setItem('veena_radio_previous_batch', JSON.stringify(shown)); } catch {}
+      }
+      engine.clearUpcomingAutoplay();
+    } else if (engine.currentTrack && (!partyCodeRef.current || isPartyHostRef.current)) {
+      void refillRadio(engine.currentTrack, true);
+    }
+    try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
+  };
+
+  function handleAssistant(text:string,alternatives?:string[]) {
+    const plan=recognizedPlan(text,alternatives);
+    if(!plan.length)return false;
+    const track=engine.currentTrack;
+    if(plan.some(a=>['pause','next','previous','resume','station','recent','liked','suggest','repeatList','artist','mood','search'].includes(a.type))){
+      voicePlaySeqRef.current++;
+      searchSelectSeq.current++;
+      updateState({isBuffering:false});
+    }
+    const player=(feature:'lyrics'|'karaoke',enabled:boolean)=>{
+      if(!track)return false;
+      dismissModalsForVoice(true);
+      setVoiceControl({trackId:track.id,feature,enabled});
+      return true;
+    };
+    const execute=(cmd:AssistantAction):boolean=>{
+      switch(cmd.type){
+        case 'open':
+          switch(cmd.name){
+            case 'lyrics':return player('lyrics',true);
+            case 'fullscreen':
+              if(!track && !plan.some(a=>a.type==='search'||a.type==='mood'))return false;
+              if(track)dismissModalsForVoice(true);
+              break;
+            case 'dock':case 'playlists':setLauncherShortcut({action:cmd.name});break;
+            case 'queue':setShowQueue(true);break;
+            case 'timer':setShowSleepTimer(true);break;
+            case 'settings':dismissModalsForVoice(false);setShowProfile(true);break;
+            case 'equalizer':setShowEqualizer(true);break;
+            default:dismissModalsForVoice(false);handleNavigateTab(cmd.name);
+          }
+          break;
+        case 'minimize':dismissModalsForVoice(false);break;
+        case 'hideLyrics':return player('lyrics',false);
+        case 'timer':sleepTimerService.setTimer(cmd.minutes);break;
+        case 'seek':{
+          const duration=engine.duration;
+          if(!track || isLiveRadioTrack(track)||!Number.isFinite(duration)||duration<=0)return false;
+          const ratio=cmd.ratio ?? ((cmd.absolute?0:engine.currentTime)+cmd.seconds)/duration;
+          handleSeek(Math.min(1,Math.max(0,ratio)));
+          break;
+        }
+        case 'mute':
+          if(engine.muted!==cmd.enabled){engine.toggleMute();updateState({isMuted:engine.muted});}
+          break;
+        case 'repeat':
+          for(let i=0;i<3 && engine.repeat!==cmd.mode;i++)engine.cycleRepeat();
+          updateState({repeat:engine.repeat});break;
+        case 'toggle':
+          if(cmd.feature==='shuffle'){
+            if(engine.shuffle!==cmd.enabled)engine.toggleShuffle();
+            updateState({shuffle:engine.shuffle});
+          }else if(cmd.feature==='spatial audio'){
+            if(cmd.enabled&&!engine.getEqEnabled())engine.setEqualizerEnabled(true);
+            engine.setSpatialExpansion(cmd.enabled?(engine.spatialAudio||4):0);
+          }else if(/^(karaoke|कराओके)$/.test(cmd.feature)){
+            if(!track||isLiveRadioTrack(track)||partyCodeRef.current)return false;
+            return player('karaoke',cmd.enabled);
+          }else if(radioEnabled.current!==cmd.enabled)toggleRadio();
+          break;
+        case 'refresh':
+          if(!track||isLiveRadioTrack(track)||partyCodeRef.current&&!isPartyHostRef.current)return false;
+          if(radioEnabled.current)toggleRadio();
+          toggleRadio();break;
+        case 'playlist':if(!track)return false;setShowAddToPlaylist(true);break;
+        case 'like':
+          if(!track)return false;
+          if(likedIds.has(track.id)!==cmd.enabled)void handleToggleLikeTrack(track);
+          break;
+        case 'download':
+          if(!track||isLiveRadioTrack(track))return false;
+          void isTrackDownloaded(track.id).then(saved=>saved?undefined:downloadTrack(track))
+            .catch(()=>showPartyToast('Download failed','warning'));
+          break;
+        case 'station':{
+          const station=LIVE_RADIO_STATIONS.find(st=>st.name.toLowerCase().startsWith(cmd.name));
+          if(!station)return false;
+          handlePlaySingleTrack({...station,title:station.name,artist:station.genre,album:station.description,
+            duration:0,source:'lossless',quality:'high',formatBadge:'LIVE'});
+          break;
+        }
+        case 'recent':case 'liked':{
+          const seq=++voicePlaySeqRef.current;
+          void (cmd.type==='recent'?getRecentlyPlayed(30):getAllLikedTracks()).then(list=>{
+            if(seq!==voicePlaySeqRef.current)return;
+            if(list.length)handlePlayAlbum(list,cmd.type==='recent'?'Recently Played':'Liked Songs');
+            else showPartyToast('No songs here yet','info');
+          }).catch(()=>showPartyToast('Could not load songs','warning'));
+          break;
+        }
+        case 'find':dismissModalsForVoice(false);handleNavigateTab('search',{searchQuery:cmd.term});break;
+        case 'artist':case 'mood':case 'search':{
+          const artist=track?.artist.split(',')[0]?.trim();
+          if(cmd.type==='artist'&&!artist)return false;
+          const query=cmd.type==='artist'?artist!:cmd.type==='mood'?
+            [cmd.refine?artist:preferredLanguage(track?.language),cmd.mood,'songs'].filter(Boolean).join(' '):cmd.term;
+          setVoicePlayRequest({action:'playFromSearch',query,focus:cmd.type==='artist'?'artist':cmd.type==='mood'?'mood':undefined,
+            autoplay:true,openFullscreen:plan.some(a=>a.type==='open'&&a.name==='fullscreen')});
+          break;
+        }
+        case 'resume': handlePlay(true); break;
+        case 'pause': handlePause(true); break;
+        case 'next': handleNextTrack(); break;
+        case 'previous': handlePrevTrack(); break;
+        case 'volume':
+          changePlaybackVolume(/^\d+$/.test(cmd.value) ? Number(cmd.value)/100 :
+            controlVolume.current + (['down','kam','कम'].includes(cmd.value) ? -.1 : .1));
+          break;
+        case 'repeatList':
+          const repeatSeq=voicePlaySeqRef.current;
+          void getHistory(1000).then(rows=>{
+            if(repeatSeq!==voicePlaySeqRef.current)return;
+            const list=onRepeat(rows,likedIds);
+            if(list.length)handlePlayAlbum(list,'On Repeat');
+            else showPartyToast('On Repeat needs more listening history','info');
+          }).catch(()=>showPartyToast('Could not load On Repeat','warning'));
+          break;
+        case 'suggest': {
+          const upcoming = engine.queue.slice(engine.queueIndex+1).filter(t=>t.queueOrigin==='autoplay');
+          if (upcoming.length) {
+            selectQueuedTrack(engine.queue.indexOf(upcoming[Math.floor(Math.random()*upcoming.length)]));
+          } else {
+            const seq = ++voicePlaySeqRef.current;
+            void buildPersonalizedHomeFeed().then(feed=>{
+              if(seq!==voicePlaySeqRef.current)return;
+              const picks=feed.recommendedTracks.filter(t=>t.id!==engine.currentTrack?.id);
+              if(picks.length)handlePlaySingleTrack(picks[Math.floor(Math.random()*picks.length)]);
+              else showPartyToast('No recommendations available yet','info');
+            }).catch(()=>showPartyToast('Couldn’t find a recommendation','warning'));
+          }
+          break;
+        }
+      }
+      return true;
+    };
+    return plan.every(execute);
+  }
 
   const handleSplashLoaded = useCallback(() => setIsLoadingLaunch(false), []);
 
@@ -2644,44 +2829,7 @@ export default function App() {
 
           {Capacitor.getPlatform() === 'android' && <HandsFree
                 offerSetup={!isLoadingLaunch && !isStandByActive && !anyModalActive && !fullscreen && activeTab === 'home' && !launcherShortcut && !isAndroidTv}
-                onCommand={text => {
-                  const cmd = assistantCommand(text);
-                  if (!cmd) return false;
-                  switch (cmd.type) {
-                    case 'resume': handlePlay(true); break;
-                    case 'pause': handlePause(true); break;
-                    case 'next': handleNextTrack(); break;
-                    case 'previous': handlePrevTrack(); break;
-                    case 'volume':
-                      changePlaybackVolume(/^\d+$/.test(cmd.value) ? Number(cmd.value)/100 :
-                        controlVolume.current + (['down','kam','कम'].includes(cmd.value) ? -.1 : .1));
-                      break;
-                    case 'search': setVoicePlayRequest({action:'playFromSearch',query:cmd.term,autoplay:true,openFullscreen:false}); break;
-                    case 'repeatList':
-                      void getHistory(1000).then(rows=>{
-                        const list=onRepeat(rows,likedIds);
-                        if(list.length)handlePlayAlbum(list,'On Repeat');
-                        else showPartyToast('On Repeat needs more listening history','info');
-                      });
-                      break;
-                    case 'suggest': {
-                      const upcoming = engine.queue.slice(engine.queueIndex+1).filter(t=>t.queueOrigin==='autoplay');
-                      if (upcoming.length) {
-                        selectQueuedTrack(engine.queue.indexOf(upcoming[Math.floor(Math.random()*upcoming.length)]));
-                      } else {
-                        const seq = ++voicePlaySeqRef.current;
-                        void buildPersonalizedHomeFeed().then(feed=>{
-                          if(seq!==voicePlaySeqRef.current)return;
-                          const picks=feed.recommendedTracks.filter(t=>t.id!==engine.currentTrack?.id);
-                          if(picks.length)handlePlaySingleTrack(picks[Math.floor(Math.random()*picks.length)]);
-                          else showPartyToast('No recommendations available yet','info');
-                        }).catch(()=>showPartyToast('Couldn’t find a recommendation','warning'));
-                      }
-                      break;
-                    }
-                  }
-                  return true;
-                }}
+                onCommand={handleAssistant}
           />}
 
           <div className={activeTab === 'search' ? 'h-full' : 'hidden'}>
@@ -2786,6 +2934,8 @@ export default function App() {
       <Suspense fallback={null}>
         {fullscreen && (
           <FullscreenPlayer
+            voiceControl={voiceControl}
+            onVoiceHandled={() => setVoiceControl(null)}
             state={playerState}
             analyser={analyser}
             lyrics={lyrics}
@@ -3007,28 +3157,7 @@ export default function App() {
             isPlaying={playerState.isPlaying}
             autoplayRadio={autoplayRadio}
             autoplayLoading={autoplayLoading}
-            onToggleAutoplayRadio={() => {
-              const next = !radioEnabled.current;
-              radioEnabled.current = next;
-              radioGeneration.current++;
-              radioRequest.current = null;
-              setAutoplayRadio(next);
-              if (!next) {
-                setAutoplayLoading(false);
-                const previous = engine.queue.slice(engine.queueIndex + 1)
-                  .filter(track => track.queueOrigin === 'autoplay')
-                  .flatMap(track => [track.id, buildSearchDedupKey(track), ...recordingAliases(track)]);
-                if (previous.length) {
-                  const shown = [...new Set([...previousRadioBatch.current, ...previous])].slice(-512);
-                  previousRadioBatch.current = new Set(shown);
-                  try { localStorage.setItem('veena_radio_previous_batch', JSON.stringify(shown)); } catch {}
-                }
-                engine.clearUpcomingAutoplay();
-              } else if (engine.currentTrack && (!partyCodeRef.current || isPartyHostRef.current)) {
-                void refillRadio(engine.currentTrack, true);
-              }
-              try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
-            }}
+            onToggleAutoplayRadio={toggleRadio}
             onSelectTrack={selectQueuedTrack}
             onRemoveTrack={(i) => {
               if (partyCodeRef.current && !isPartyHostRef.current && !partyClient.djDemocracy) {
