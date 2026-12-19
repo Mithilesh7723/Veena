@@ -27,4 +27,20 @@
             android:targetPackage="com.veena.music"
             android:targetClass="com.veena.music.LauncherShortcutActivity" />
     </shortcut>
+    <capability android:name="actions.intent.PLAY_MEDIA">
+        <intent
+            android:action="android.media.action.MEDIA_PLAY_FROM_SEARCH"
+            android:targetPackage="com.veena.music"
+            android:targetClass="com.veena.music.MainActivity">
+            <parameter
+                android:name="media.name"
+                android:key="query" />
+            <parameter
+                android:name="media.artist.name"
+                android:key="android.intent.extra.artist" />
+            <parameter
+                android:name="media.album.name"
+                android:key="android.intent.extra.album" />
+        </intent>
+    </capability>
 </shortcuts>

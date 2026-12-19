@@ -485,7 +485,7 @@ function nearWord(a: string, b: string) {
   return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
 }
 
-function relevance(query: string, title: string, artist: string) {
+export function relevance(query: string, title: string, artist: string) {
   const terms = words(query);
   const names = words(title);
   const tokens = [...names, ...words(artist)];

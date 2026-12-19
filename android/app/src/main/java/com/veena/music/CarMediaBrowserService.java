@@ -22,10 +22,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** Projects the phone player's current queue and media session to Android Auto. */
+/** Projects the phone player's current queue and media session to Android Auto & Assistant/Gemini. */
 public class CarMediaBrowserService extends MediaBrowserServiceCompat {
     private static final String ROOT = "veena-playback";
     private static final String ANDROID_AUTO = "com.google.android.projection.gearhead";
+    private static final String GOOGLE_ASSISTANT = "com.google.android.googlequicksearchbox";
+    private static final String GOOGLE_GEMINI = "com.google.android.apps.bard";
+    private static final String GMS_CORE = "com.google.android.gms";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static MediaSessionCompat session;
     private static volatile CarMediaBrowserService instance;
@@ -33,19 +36,47 @@ public class CarMediaBrowserService extends MediaBrowserServiceCompat {
 
     static synchronized MediaSessionCompat session(Context context) {
         if (session == null) {
-            session = new MediaSessionCompat(context.getApplicationContext(), "VeenaMediaSession");
-            clearSession();
+            Context appCtx = context.getApplicationContext();
+            session = new MediaSessionCompat(appCtx, "VeenaMediaSession");
+            clearSession(appCtx);
         }
         return session;
     }
 
     static synchronized void clearSession() {
+        clearSession(instance);
+    }
+
+    static synchronized void clearSession(Context context) {
         updateQueue(null);
         if (session == null) return;
-        session.setCallback(null);
+        final Context appCtx = context != null ? context.getApplicationContext() : null;
+        if (appCtx != null) {
+            session.setCallback(new MediaSessionCompat.Callback() {
+                @Override
+                public void onPlayFromSearch(String query, Bundle extras) {
+                    VoicePlayIntent.launchForegroundSearch(appCtx, query, extras, true);
+                }
+
+                @Override
+                public void onPrepareFromSearch(String query, Bundle extras) {
+                    VoicePlayIntent.launchForegroundSearch(appCtx, query, extras, false);
+                }
+
+                @Override
+                public void onPlay() {
+                    VoicePlayIntent.launchForegroundSearch(appCtx, "", null, true);
+                }
+            });
+        } else {
+            session.setCallback(null);
+        }
         session.setMetadata(null);
         session.setActive(false);
         session.setPlaybackState(new PlaybackStateCompat.Builder()
+                .setActions(PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH
+                        | PlaybackStateCompat.ACTION_PREPARE_FROM_SEARCH
+                        | PlaybackStateCompat.ACTION_PLAY)
                 .setState(PlaybackStateCompat.STATE_ERROR, 0, 0)
                 .setErrorMessage(PlaybackStateCompat.ERROR_CODE_APP_ERROR,
                         "Open Veena on your phone to load the playback queue.")
@@ -83,19 +114,26 @@ public class CarMediaBrowserService extends MediaBrowserServiceCompat {
     @Override
     public BrowserRoot onGetRoot(String clientPackage, int clientUid, Bundle hints) {
         if (clientUid == Process.myUid() || clientUid == Process.SYSTEM_UID
-                || (ANDROID_AUTO.equals(clientPackage) && isTrustedAndroidAuto(clientUid))) {
+                || (isAllowedAssistantOrAutoPackage(clientPackage) && isTrustedMediaClient(clientPackage, clientUid))) {
             return new BrowserRoot(ROOT, null);
         }
         return null;
     }
 
-    private boolean isTrustedAndroidAuto(int uid) {
+    private boolean isAllowedAssistantOrAutoPackage(String pkg) {
+        return ANDROID_AUTO.equals(pkg)
+                || GOOGLE_ASSISTANT.equals(pkg)
+                || GOOGLE_GEMINI.equals(pkg)
+                || GMS_CORE.equals(pkg);
+    }
+
+    private boolean isTrustedMediaClient(String pkg, int uid) {
         // MediaBrowserService verifies that clientPackage belongs to the calling UID.
-        // Android Auto can be Play-signed with a different key from Play Services.
-        return getPackageManager().checkSignatures(ANDROID_AUTO, "com.google.android.gms")
+        // Android Auto / Assistant / Gemini can be Play-signed with a different key from Play Services.
+        return getPackageManager().checkSignatures(pkg, GMS_CORE)
                 == PackageManager.SIGNATURE_MATCH
                 || MediaSessionManager.getSessionManager(this).isTrustedForMediaControl(
-                        new MediaSessionManager.RemoteUserInfo(ANDROID_AUTO, -1, uid));
+                        new MediaSessionManager.RemoteUserInfo(pkg, -1, uid));
     }
 
     @Override

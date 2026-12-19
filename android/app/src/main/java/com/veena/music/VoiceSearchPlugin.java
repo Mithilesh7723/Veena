@@ -10,6 +10,7 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -44,7 +45,7 @@ public class VoiceSearchPlugin extends Plugin {
         session = call.getInt("session", 0);
         pending = call;
         try {
-            recognizer = android.os.Build.VERSION.SDK_INT >= 31
+            recognizer = !call.getBoolean("fallback", false) && android.os.Build.VERSION.SDK_INT >= 31
                     && SpeechRecognizer.isOnDeviceRecognitionAvailable(getContext())
                     ? SpeechRecognizer.createOnDeviceSpeechRecognizer(getContext())
                     : SpeechRecognizer.createSpeechRecognizer(getContext());
@@ -83,21 +84,29 @@ public class VoiceSearchPlugin extends Plugin {
                     String text = firstMatch(results);
                     clearRecognizer();
                     if (text.isEmpty()) {
-                        call.reject("I didn’t catch that. Try saying a song or artist name.");
+                        call.reject("I didn’t catch that. Try saying a song or artist name.", "NO_MATCH");
                         return;
                     }
                     JSObject result = new JSObject();
                     result.put("text", text);
+                    ArrayList<String> alternatives = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (alternatives != null) result.put("alternatives", new JSArray(alternatives));
                     call.resolve(result);
                 }
 
                 @Override public void onError(int error) {
                     if (pending != call) return;
                     clearRecognizer();
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_SERVER ||
+                            error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                            error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+                        call.reject("Speech service unavailable. Try again.", "RETRY_SERVICE");
+                        return;
+                    }
                     switch (error) {
                         case SpeechRecognizer.ERROR_NO_MATCH:
                         case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                            call.reject("I didn’t catch that. Try saying a song or artist name.");
+                            call.reject("I didn’t catch that. Try saying a song or artist name.", "NO_MATCH");
                             break;
                         case SpeechRecognizer.ERROR_NETWORK:
                         case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
@@ -111,7 +120,12 @@ public class VoiceSearchPlugin extends Plugin {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 4);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, call.getString("locale", java.util.Locale.getDefault().toLanguageTag()));
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
+                intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
+            }
             recognizer.startListening(intent);
         } catch (RuntimeException error) {
             clearRecognizer();

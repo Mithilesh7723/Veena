@@ -15,7 +15,7 @@ type SpeechEvent =
   | { session: number; phase: 'level'; level: number };
 
 const speech = registerPlugin<Plugin & {
-  start(options: { session: number }): Promise<{ text: string }>;
+  start(options: { session: number; locale: string; fallback: boolean }): Promise<{ text: string; alternatives?: string[] }>;
   stop(options: { session: number }): Promise<void>;
   cancel(options: { session: number }): Promise<void>;
 }>('VoiceSearch');
@@ -23,7 +23,7 @@ let nextSession = 0;
 
 export default function VoiceSearchOverlay({ onClose, onSearch }: {
   onClose: () => void;
-  onSearch: (query: string) => void;
+  onSearch: (query: string, alternatives?: string[]) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const voiceLevel = useRef(0);
@@ -47,7 +47,11 @@ export default function VoiceSearchOverlay({ onClose, onSearch }: {
     voiceLevel.current = 0;
     let removeListener: (() => Promise<void>) | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    const release = () => {
+      if (session.current === id) engine.setVoiceListening(false);
+    };
     const cancel = () => {
+      release();
       canceled = true;
       void speech.cancel({ session: id }).catch(() => {});
     };
@@ -62,7 +66,7 @@ export default function VoiceSearchOverlay({ onClose, onSearch }: {
         const listener = await speech.addListener('speech', (event: SpeechEvent) => {
           if (canceled || event.session !== id) return;
           if (event.phase === 'level') {
-            voiceLevel.current = event.level;
+            voiceLevel.current += (event.level - voiceLevel.current) * (event.level > voiceLevel.current ? .52 : .23);
           } else if (event.phase === 'transcript') {
             setTranscript(event.transcript);
           } else {
@@ -80,9 +84,26 @@ export default function VoiceSearchOverlay({ onClose, onSearch }: {
           setError('Voice search timed out. Try again.');
           setPhase('error');
         }, 25_000);
+        engine.setVoiceListening(true);
         playVoiceSearchCue(engine.muted ? 0 : engine.volume);
-        const { text } = await speech.start({ session: id });
-        if (!canceled) onSearch(text);
+        // Let the attack of the cue finish before capturing speech.
+        await new Promise(resolve => setTimeout(resolve, 255));
+        const locale = navigator.language || 'en-IN';
+        let fallback = false;
+        for (let turn = 0; turn < 2 && !canceled; turn++) {
+          try {
+            const result = await speech.start({ session: id, locale, fallback });
+            if (!canceled) onSearch(result.text, result.alternatives);
+            break;
+          } catch (err) {
+            const code = (err as { code?: string }).code;
+            if (canceled || turn || (code !== 'RETRY_SERVICE' && code !== 'NO_MATCH')) throw err;
+            fallback = code === 'RETRY_SERVICE';
+            setTranscript('');
+            setPhase('starting');
+            await new Promise(resolve => setTimeout(resolve, 280));
+          }
+        }
       } catch (cause) {
         if (canceled) return;
         if ((cause as { code?: string } | null)?.code === 'CANCELED') {
@@ -92,6 +113,7 @@ export default function VoiceSearchOverlay({ onClose, onSearch }: {
         setError(cause instanceof Error ? cause.message : 'Voice search is unavailable. Try again.');
         setPhase('error');
       } finally {
+        release();
         voiceLevel.current = 0;
         clearTimeout(timeout);
         if (removeListener) void removeListener().catch(() => {});

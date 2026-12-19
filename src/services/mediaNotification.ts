@@ -7,9 +7,21 @@
 import { registerPlugin, Capacitor } from '@capacitor/core';
 import { engine } from './audioEngine';
 import { VEENA_DEFAULT_ARTWORK } from './saavnApi';
+import { normalizeVoiceSearchPayload, type VoicePlayRequest } from './voicePlayResolver';
 import type { Track } from '@/types/music';
 
-type NativeMediaAction = 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'duck' | 'unduck' | 'queueItem';
+type NativeMediaAction =
+  | 'play'
+  | 'pause'
+  | 'next'
+  | 'prev'
+  | 'seek'
+  | 'duck'
+  | 'unduck'
+  | 'queueItem'
+  | 'playFromSearch'
+  | 'prepareFromSearch'
+  | 'searchOnly';
 
 interface MediaNotificationPluginType {
   updateCarQueue(options: { tracks: { id: string; title: string; artist: string; artworkUrl?: string }[] }): Promise<void>;
@@ -87,6 +99,7 @@ interface MediaNotificationPluginType {
     bassBoostStrength?: number;
   }>;
   hide(): Promise<void>;
+  consumePendingVoiceSearch(): Promise<Partial<VoicePlayRequest> & { pending?: boolean }>;
   downloadAppUpdate(options: {
     url: string;
     expectedSha256?: string;
@@ -105,7 +118,19 @@ interface MediaNotificationPluginType {
   }>;
   addListener(
     eventName: 'onMediaAction',
-    listenerFunc: (data: { action: NativeMediaAction; positionMs?: number; mediaId?: string; actionSeq?: number }) => void
+    listenerFunc: (data: {
+      action: NativeMediaAction;
+      positionMs?: number;
+      mediaId?: string;
+      actionSeq?: number;
+      query?: string;
+      focus?: string;
+      artist?: string;
+      album?: string;
+      title?: string;
+      autoplay?: boolean;
+      openFullscreen?: boolean;
+    }) => void
   ): Promise<any>;
   addListener(
     eventName: 'onChargingChanged',
@@ -150,6 +175,7 @@ class MediaNotificationService {
     prev?: () => void;
     seek?: (seconds: number) => void;
     queueItem?: (mediaId: string) => void;
+    playFromSearch?: (request: VoicePlayRequest) => void;
   } = {};
 
   private chargingListenerHandle: { remove?: () => Promise<void> } | null = null;
@@ -157,15 +183,36 @@ class MediaNotificationService {
   private lastDurationSyncMs = 0;
   private notifPromptInFlight = false;
   private handledActionSeqs = new Set<number>();
+  private pendingVoiceSearch: VoicePlayRequest | null = null;
 
-  private dispatchNativeAction(action: NativeMediaAction, positionMs?: number, mediaId?: string, actionSeq?: number) {
-    if (typeof actionSeq === 'number' && Number.isFinite(actionSeq)) {
-      if (this.handledActionSeqs.has(actionSeq)) return;
-      this.handledActionSeqs.add(actionSeq);
-      if (this.handledActionSeqs.size > 48) {
-        const oldest = this.handledActionSeqs.values().next().value;
-        if (oldest !== undefined) this.handledActionSeqs.delete(oldest);
+  private trackHandledSeq(actionSeq?: number): boolean {
+    if (typeof actionSeq !== 'number' || !Number.isFinite(actionSeq)) return false;
+    if (this.handledActionSeqs.has(actionSeq)) return true;
+    this.handledActionSeqs.add(actionSeq);
+    if (this.handledActionSeqs.size > 48) {
+      const oldest = this.handledActionSeqs.values().next().value;
+      if (oldest !== undefined) this.handledActionSeqs.delete(oldest);
+    }
+    return false;
+  }
+
+  private dispatchNativeAction(
+    action: NativeMediaAction,
+    positionMs?: number,
+    mediaId?: string,
+    actionSeq?: number,
+    rawPayload?: any,
+  ) {
+    if (this.trackHandledSeq(actionSeq)) return;
+    if (action === 'playFromSearch' || action === 'prepareFromSearch' || action === 'searchOnly') {
+      const request = normalizeVoiceSearchPayload(rawPayload || { action, actionSeq });
+      if (!request) return;
+      if (this.actionHandlers.playFromSearch) {
+        this.actionHandlers.playFromSearch(request);
+      } else {
+        this.pendingVoiceSearch = request;
       }
+      return;
     }
     if (action === 'queueItem') {
       if (mediaId) this.actionHandlers.queueItem?.(mediaId);
@@ -207,6 +254,31 @@ class MediaNotificationService {
     }
   }
 
+  async consumePendingVoiceSearch(): Promise<VoicePlayRequest | null> {
+    const winPending = typeof window !== 'undefined' ? (window as any).__veenaPendingVoicePlay : null;
+    if (winPending && typeof window !== 'undefined') {
+      delete (window as any).__veenaPendingVoicePlay;
+    }
+    const localPending = this.pendingVoiceSearch;
+    this.pendingVoiceSearch = null;
+
+    let nativePending: VoicePlayRequest | null = null;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const res = await NativeMediaNotification.consumePendingVoiceSearch();
+        nativePending = normalizeVoiceSearchPayload(res);
+      } catch {}
+    }
+
+    const candidates = [nativePending, localPending, normalizeVoiceSearchPayload(winPending)]
+      .filter((item): item is VoicePlayRequest => !!item);
+    if (!candidates.length) return null;
+
+    const picked = candidates.sort((a, b) => (b.actionSeq ?? 0) - (a.actionSeq ?? 0))[0];
+    if (this.trackHandledSeq(picked.actionSeq)) return null;
+    return picked;
+  }
+
   setActionHandlers(handlers: {
     play?: () => void;
     pause?: () => void;
@@ -214,8 +286,14 @@ class MediaNotificationService {
     prev?: () => void;
     seek?: (seconds: number) => void;
     queueItem?: (mediaId: string) => void;
+    playFromSearch?: (request: VoicePlayRequest) => void;
   }) {
     this.actionHandlers = handlers;
+    if (handlers.playFromSearch && this.pendingVoiceSearch) {
+      const pending = this.pendingVoiceSearch;
+      this.pendingVoiceSearch = null;
+      handlers.playFromSearch(pending);
+    }
   }
 
   updateCarQueue(queue: Track[], index: number) {
@@ -259,7 +337,7 @@ class MediaNotificationService {
     if (!Capacitor.isNativePlatform()) return;
     try {
       const handle = await NativeMediaNotification.addListener('onMediaAction', (data) => {
-        this.dispatchNativeAction(data.action, data.positionMs, data.mediaId, data.actionSeq);
+        this.dispatchNativeAction(data.action, data.positionMs, data.mediaId, data.actionSeq, data);
       });
       if (!this.isInitialized || epoch !== this.initEpoch) {
         try { handle?.remove?.(); } catch {}
@@ -287,7 +365,7 @@ class MediaNotificationService {
       this.mediaActionWindowHandler = (ev: any) => {
         const action = ev?.detail?.action;
         if (action) {
-          this.dispatchNativeAction(action, ev?.detail?.positionMs, ev?.detail?.mediaId, ev?.detail?.actionSeq);
+          this.dispatchNativeAction(action, ev?.detail?.positionMs, ev?.detail?.mediaId, ev?.detail?.actionSeq, ev?.detail);
         }
       };
       window.addEventListener('veena:media_action', this.mediaActionWindowHandler);

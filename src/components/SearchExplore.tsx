@@ -4,7 +4,7 @@ import { Search, X, Loader2, Play, ListPlus, TrendingUp, Disc3, User2, ListMusic
 import { cn } from '@/lib/utils';
 import { orderMix } from '@/services/mixOrder';
 import {
-  searchAll,
+  searchAll, relevance,
   searchInnerTube,
   saavnSearchAlbums,
   saavnSearchPlaylists,
@@ -158,7 +158,9 @@ export default function SearchExplore({
 
   const closeVoiceSearch = useCallback(() => setVoiceSearchOpen(false), []);
 
-  const submitVoiceSearch = useCallback((text: string) => {
+  const spoken = useRef<string[]>([]);
+  const submitVoiceSearch = useCallback((text: string, alternatives: string[] = []) => {
+    spoken.current = [...new Set([text.trim(), ...alternatives.filter(Boolean).map(s => s.trim())])].slice(0, 3);
     setVoiceSearchOpen(false);
     suggestionDismissedAtRef.current = Date.now();
     setShowSuggestions(false);
@@ -251,6 +253,25 @@ export default function SearchExplore({
         if (searchSeqRef.current === seq && !controller.signal.aborted) { setResults(hits); setIsSearching(false); }
       })
         .then(async (songsRes) => {
+          if (spoken.current[0] === trimmed && !controller.signal.aborted) {
+            const variants = spoken.current.slice(1);
+            spoken.current = [];
+            const score = (q: string, hits: SearchResult[]) => Math.max(0, ...hits.slice(0, 5).map(h => relevance(q, h.title, h.artist)));
+            const first = score(trimmed, songsRes);
+            if (first < .82 && variants.length) {
+              const choices = await Promise.all(variants.map(async q => {
+                const hits = await searchAll(q, quality, controller.signal).catch(() => []);
+                return { q, hits, rank: score(q, hits) };
+              }));
+              if (controller.signal.aborted || seq !== searchSeqRef.current) return;
+              const best = choices.sort((a,b) => b.rank - a.rank)[0];
+              if (best.rank > first + .18) {
+                setResults(best.hits);
+                setQuery(best.q);
+                return;
+              }
+            }
+          }
           if (!songsRes.length && recognizedTitle && recognizedTitle !== trimmed && !controller.signal.aborted) {
             songsRes = await searchAll(recognizedTitle, quality, controller.signal);
           }

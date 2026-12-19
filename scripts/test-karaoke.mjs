@@ -89,3 +89,26 @@ for (const sr of [44100,48000]) {
   assert.deepEqual(changes,[true]);
   console.log('Paused AI readiness passed');
 }
+for (const sr of [44100,48000]) {
+  const mixer=processor('stem-mixer',sr);
+  const send=data=>mixer.port.onmessage({data});
+  const input=[new Float32Array(128).fill(.1),new Float32Array(128).fill(.1)];
+  const out=input.map(a=>a.slice());
+  const ai=new Float32Array(sr*4).fill(.6);
+  for(let pass=0;pass<10;pass++) {
+    send({type:'sync',playing:true,sampleOffset:0,seek:true});
+    send({type:'mode',aiEnabled:true,trackEnd:ai.length});
+    send({type:'chunk',startSample:0,coreEnd:ai.length,left:ai,right:ai});
+    for(let i=0;i<30;i++)mixer.process([input],[out]);
+    let last=out[0].at(-1);
+    assert(last>.59);
+    send({type:'reset',aiEnabled:false});
+    for(let i=0;i<25;i++){
+      mixer.process([input],[out]);
+      for(const x of out[0]){assert(Math.abs(x-last)<.001);last=x;}
+    }
+    assert.deepEqual(out,input);
+    assert.equal(mixer.segments.length,0);
+  }
+  console.log('10 smooth PureVoice exits and exact dry signal',sr);
+}

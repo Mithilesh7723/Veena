@@ -50,10 +50,16 @@ export function selectRadio(
     const seen = new Set<string>();
     pool.forEach((hit, rank) => {
       if (seen.has(hit.id) || (hit.duration > 0 && hit.duration < 45)) return;
+      // Video searches also return entire compilations and looping ambience.
+      if (hit.source === 'youtube' && (
+        (hit.duration > Math.max(720, seed.duration * 1.75)) ||
+        /\b(?:playlist|non[ -]?stop|jukebox|full album|best of|top \d+|\d+ hours?|compilation|back to back|monsoon vibes|songs collection|romantic hits|songs mix)\b/i.test(hit.title)
+      )) return;
       seen.add(hit.id);
       const existing = candidates.get(hit.id);
       if (existing) { existing.score += .16; return; }
       const song = { ...describe(hit), language: hit.saavnId ? hit.genre : undefined };
+      if (source === 2 && hit.source === 'youtube' && !hit.duration) return;
       if (!radioCompatibility(anchor, song, context) || !eligible(hit)) return;
       const tags = musicStyles(song);
       const matches = tags.filter(tag => intent.includes(tag));

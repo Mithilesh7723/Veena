@@ -147,6 +147,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         checkFullscreenIntent(getIntent());
+        checkVoiceSearchIntent(getIntent());
         dispatchLauncherShortcut(getIntent());
     }
 
@@ -168,6 +169,7 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         checkFullscreenIntent(intent);
+        checkVoiceSearchIntent(intent);
         dispatchLauncherShortcut(intent);
     }
 
@@ -204,6 +206,29 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {}
         }
         checkFullscreenIntent(getIntent());
+        checkVoiceSearchIntent(getIntent());
+    }
+
+    private void checkVoiceSearchIntent(android.content.Intent intent) {
+        if (intent == null) return;
+        if (intent.getBooleanExtra("veena_from_session_search", false)) {
+            intent.removeExtra("veena_from_session_search");
+            return;
+        }
+        com.getcapacitor.JSObject payload = VoicePlayIntent.consumeActivityIntent(intent);
+        if (payload == null) return;
+        MediaNotificationPlugin.queuePendingVoicePlay(payload);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            final String json = VoicePlayIntent.toJsonLiteral(payload);
+            final String js = "window.__veenaPendingVoicePlay=" + json
+                    + ";window.dispatchEvent(new CustomEvent('veena:media_action',{detail:" + json + "}));";
+            getBridge().getWebView().post(() -> {
+                try { getBridge().getWebView().evaluateJavascript(js, null); } catch (Exception ignored) {}
+            });
+            getBridge().getWebView().postDelayed(() -> {
+                try { getBridge().getWebView().evaluateJavascript(js, null); } catch (Exception ignored) {}
+            }, 600);
+        }
     }
 
     private void dispatchLauncherShortcut(Intent intent) {

@@ -1,3 +1,4 @@
+import { keepForNewSong } from './queueContext';
 import { isLiveRadioTrack } from '@/types/music';
 // =========================================================
 // VEENA — Bulletproof Audiophile Engine
@@ -53,6 +54,7 @@ export class AudioEngine {
   private _retriedLiveResolve = false;
   private _failedUrls: Set<string> = new Set();
   private _fallbackAttempts = 0;
+  private recoveryPosition = 0;
   public static readonly PARTY_HEADROOM_SEC = 0.50;
   private _pendingBarrierReqId: number | null = null;
   private gainNode: GainNode | null = null;
@@ -68,6 +70,10 @@ export class AudioEngine {
   private analyser: AnalyserNode | null = null;
   private eqBands: BiquadFilterNode[] = [];
   private stereoEffects: ReturnType<typeof createStereoEffects> | null = null;
+  private stemInput?: AudioNode;
+  private stemDry?: GainNode;
+  private stemWet?: GainNode;
+  private stemRevision = 0;
   private karaokeStemMixer: AudioWorkletNode | null = null;
   private karaokeStemMixerExit: GainNode | null = null;
   private karaokeStemMixerReady: Promise<AudioWorkletNode | null> | null = null;
@@ -118,6 +124,7 @@ export class AudioEngine {
   private _eqEntryNode: GainNode | null = null;
   private _deckWebAudioNodes = new WeakMap<HTMLAudioElement, { source: MediaElementAudioSourceNode; gain: GainNode }>();
   private _boundAudioEls = new WeakSet<HTMLAudioElement>();
+  private _voiceFactor = 1;
   private _duckFactor = 1.0;
   private _sleepFadeFactor = 1.0;
   private _hwEqParams: {
@@ -520,7 +527,7 @@ export class AudioEngine {
 
 
       this.gainNode = this.ctx.createGain();
-      this.gainNode.gain.value = (this._muted ? 0 : this._volume) * this._duckFactor * this._sleepFadeFactor * this._activeFadeFrac;
+      this.gainNode.gain.value = (this._muted ? 0 : this._volume) * this._voiceFactor * this._duckFactor * this._sleepFadeFactor * this._activeFadeFrac;
 
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 1024;
@@ -563,8 +570,13 @@ export class AudioEngine {
       this.limiter = limiter;
 
       // The mixer must always receive suppressed audio when an AI chunk runs out.
-      last.connect(this.karaokeStemMixerExit);
-      this.karaokeStemMixerReady = this.attachKaraokeStemMixer(this.ctx, last, this.karaokeStemMixerExit);
+      this.stemInput = last;
+      this.stemDry = this.ctx.createGain();
+      this.stemWet = this.ctx.createGain();
+      this.stemWet.gain.value = 0;
+      last.connect(this.stemDry).connect(this.karaokeStemMixerExit);
+      this.stemWet.connect(this.karaokeStemMixerExit);
+      this.karaokeStemMixerReady = this.attachKaraokeStemMixer(this.ctx);
       this.karaokeStemMixerExit.connect(limiter);
       const delay = this.ctx.createDelay(1.5);
       this.delayNode = delay;
@@ -614,7 +626,7 @@ export class AudioEngine {
   // ---- Playback ----------------------------------------------------------------
 
   private getEffectiveVolume(): number {
-    return (this._muted ? 0 : this._volume) * this._duckFactor * this._sleepFadeFactor;
+    return (this._muted ? 0 : this._volume) * this._voiceFactor * this._duckFactor * this._sleepFadeFactor;
   }
 
   private applyActiveOutputVolume() {
@@ -634,6 +646,11 @@ export class AudioEngine {
       this.audioEl.volume = this._deckWebAudioNodes.has(this.audioEl) ? 1.0 : eff;
     }
     this.setGainImmediate(eff);
+  }
+
+  public setVoiceListening(active: boolean) {
+    this._voiceFactor = active ? .08 : 1;
+    this.applyActiveOutputVolume();
   }
 
   public setAudioFocusDucking(ducking: boolean) {
@@ -1258,6 +1275,7 @@ export class AudioEngine {
       return;
     }
 
+    this.recoveryPosition = 0;
     // A new play gets a fresh retry budget, including after a failed same-song load.
     this._failedUrls.clear();
     this._fallbackAttempts = 0;
@@ -1463,12 +1481,28 @@ export class AudioEngine {
     const preparation = { element: target };
     this._preparingWebAudio = preparation;
     try {
-      const playbackSrc = (karaoke || this.requiresWebAudio()) ? await this.playbackRoute(src) : src;
+      let playbackSrc = (karaoke || this.requiresWebAudio()) ? await this.playbackRoute(src) : src;
+      if (karaoke && src.includes('/innertube-stream?')) {
+        // Reuse the working stream for subsequent range reads, not its one-shot refresh flag.
+        const cached = new URL(src);
+        cached.searchParams.delete('nocache');
+        cached.searchParams.delete('retry');
+        playbackSrc = cached.href;
+      }
       if (!stillCurrent()) return;
       target.muted = true;
       target.src = playbackSrc;
       target.load();
-      await this.waitForSeekable(target, 3500);
+      await this.waitForSeekable(target, karaoke ? 5000 : 3500);
+      if (karaoke && stillCurrent() && (target.error || target.readyState < 1) &&
+          playbackSrc.includes('/innertube-stream?')) {
+        const fresh = new URL(playbackSrc);
+        fresh.searchParams.set('nocache', '1');
+        fresh.searchParams.set('retry', String(Date.now()));
+        target.src = fresh.href;
+        target.load();
+        await this.waitForSeekable(target, 4500);
+      }
       if (!stillCurrent()) return;
       if (target.error || target.readyState < 1) {
         this._retriedDirect = true;
@@ -1713,9 +1747,7 @@ export class AudioEngine {
   }
 
   private async attachKaraokeStemMixer(
-    ctx: AudioContext,
-    entry: AudioNode,
-    exit: GainNode
+    ctx: AudioContext
   ): Promise<AudioWorkletNode | null> {
     if (!ctx.audioWorklet) return null;
     try {
@@ -1735,9 +1767,7 @@ export class AudioEngine {
           this.karaokeAiSession?.notifyMixerUsingAi(!!ev.data.usingAi);
         }
       };
-      entry.connect(node);
-      node.connect(exit);
-      try { entry.disconnect(exit); } catch {}
+
       this.karaokeStemMixer = node;
       return node;
     } catch (err) {
@@ -1763,6 +1793,33 @@ export class AudioEngine {
     if (isSeek) this.karaokeAiSession?.notifySeek(curSec);
   }
 
+  private routeStem(active: boolean) {
+    const revision = ++this.stemRevision;
+    const node = this.karaokeStemMixer;
+    const input = this.stemInput;
+    if (!node || !input || !this.stemDry || !this.stemWet || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (active) {
+      input.connect(node);
+      node.connect(this.stemWet);
+    }
+    for (const [gain, value] of [[this.stemWet.gain, active ? 1 : 0], [this.stemDry.gain, active ? 0 : 1]] as const) {
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(gain.value, now);
+      gain.linearRampToValueAtTime(value, now + .06);
+    }
+    if (!active) setTimeout(() => {
+      if (this.stemRevision !== revision || node !== this.karaokeStemMixer) return;
+      if (node.context.currentTime < now + .06) {
+        this.stemDry?.gain.cancelScheduledValues(node.context.currentTime);
+        this.stemWet?.gain.cancelScheduledValues(node.context.currentTime);
+        this.stemDry?.gain.setValueAtTime(1, node.context.currentTime);
+        this.stemWet?.gain.setValueAtTime(0, node.context.currentTime);
+      }
+      try { input.disconnect(node); node.disconnect(); } catch {}
+    }, 110);
+  }
+
   private stopKaraokeAiSession(nextMode: KaraokeEngineMode = 'off', detail?: string): void {
     if (this.karaokeAiSession) {
       this.karaokeAiSession.dispose();
@@ -1771,6 +1828,7 @@ export class AudioEngine {
     try {
       this.karaokeStemMixer?.port.postMessage({ type: 'reset', aiEnabled: false });
     } catch {}
+    this.routeStem(false);
     this.setKaraokeMode(nextMode, detail);
   }
 
@@ -1791,6 +1849,7 @@ export class AudioEngine {
     }
 
     this.stopKaraokeAiSession('preparing-ai');
+    this.routeStem(true);
     this.syncKaraokeStemClock(true);
     const session = new KaraokeAiSession({
       trackId: track.id,
@@ -1800,6 +1859,7 @@ export class AudioEngine {
       getCurrentTimeSec: () => this.audioEl?.currentTime || 0,
       onStatus: (status, detail) => {
         if (this.karaokeAiSession !== session) return;
+        if (status === 'fallback-dsp' || status === 'dsp') this.routeStem(false);
         this.setKaraokeMode(status, detail);
       },
     });
@@ -1841,7 +1901,7 @@ export class AudioEngine {
     this.karaokePreparation = request;
     const deadline = window.setTimeout(() => {
       if (this.karaokePreparation === request) this.cancelWebAudioPreparation();
-    }, 4500);
+    }, src.includes('/innertube-stream?') ? 13500 : 8500);
     const prepare = async () => {
       if (this.audioEl === this.directAudio) {
         await this.ensureActiveAudioReady();
@@ -2561,7 +2621,9 @@ export class AudioEngine {
     }
     this._lastHandledErrorKey = errKey;
     this._lastHandledErrorAt = now;
-    const savedPos = this.audioEl?.currentTime || 0;
+    // A failed replacement decoder reports zero until metadata arrives.
+    const savedPos = this.audioEl?.currentTime || this.recoveryPosition;
+    this.recoveryPosition = savedPos;
     if (this.karaokePreparation) this.cancelWebAudioPreparation();
     if (this._karaokeTrackId) void this.setKaraokeEnabled(false);
 
@@ -2616,7 +2678,7 @@ export class AudioEngine {
     if (curSrc && curSrc !== window.location.href) {
       if (curSrc.includes('/innertube-stream') && !curSrc.includes('nocache=1')) {
         // First failure on cached loopback proxy: retry once with fresh InnerTube player resolution
-        const retryUrl = `${curSrc}${curSrc.includes('?') ? '&' : '?'}nocache=1`;
+        const retryUrl = `${curSrc}${curSrc.includes('?') ? '&' : '?'}nocache=1&retry=${Date.now()}`;
         this._failedUrls.add(curSrc);
         const targetEl = this.audioEl;
         if (targetEl) {
@@ -2650,6 +2712,17 @@ export class AudioEngine {
       }
       this.onBuffering?.(true);
       const recover = async () => {
+        // Give a mobile handover time to finish before changing recordings.
+        if (curSrc.includes('/innertube-stream?') && this._fallbackAttempts <= 2) {
+          await new Promise(resolve => window.setTimeout(resolve, this._fallbackAttempts === 1 ? 1100 : 2800));
+          if (this._resolvingFallbackReqId !== reqId || this._loadRequestId !== reqId) return null;
+          const retry = new URL(curSrc);
+          const port = await mediaNotificationService.getLocalMediaPort().catch(() => 0);
+          if (port && retry.hostname === '127.0.0.1') retry.port = String(port);
+          retry.searchParams.set('nocache', '1');
+          retry.searchParams.set('retry', String(Date.now()));
+          return { streamUrl: retry.href, source: failedTrack.source, formatBadge: failedTrack.formatBadge };
+        }
         const fallback = await resolveFallbackStreamForTrack(failedTrack, this._quality, this._failedUrls).catch(() => null);
         if (fallback?.streamUrl || this._fallbackAttempts !== 1) return fallback;
         // A transient network failure can exhaust every provider in the same pass.
@@ -3380,7 +3453,7 @@ export class AudioEngine {
       this.cancelActiveCrossfade();
     }
     const [moved] = this.queue.splice(fromIndex, 1);
-    this.queue.splice(toIndex, 0, requeueFromHistory ? { ...moved, queueOrigin: 'context' } : moved);
+    this.queue.splice(toIndex, 0, requeueFromHistory ? { ...moved, queueOrigin: 'added' } : moved);
     this._shuffleHistory = [];
     this._nextShuffleIndex = null;
     if (fromIndex === this.queueIndex) {
@@ -3415,11 +3488,11 @@ export class AudioEngine {
   }
 
   /** Clear all upcoming tracks below the active song while keeping History & Now Playing intact. */
-  clearUpcomingAutoplay() {
-    const kept = this.queue.filter((track, index) => index <= this.queueIndex || track.queueOrigin !== 'autoplay');
+  clearUpcomingAutoplay(newSong?: Track) {
+    const kept = newSong ? keepForNewSong(this.queue, this.queueIndex, newSong) : this.queue.filter((track, index) => index <= this.queueIndex || track.queueOrigin !== 'autoplay');
     if (kept.length === this.queue.length) return;
     const next = this.peekNextTrackIndex();
-    if (this._crossfadeActive && next !== null && next > this.queueIndex && this.queue[next]?.queueOrigin === 'autoplay') {
+    if (this._crossfadeActive && next !== null && next > this.queueIndex && (newSong || this.queue[next]?.queueOrigin === 'autoplay')) {
       this.cancelActiveCrossfade();
     }
     if (!kept.some(track => track.id === this._preloadedTrackId)) {
@@ -3765,6 +3838,7 @@ export class AudioEngine {
     this.audioEl = null;
     this.ctx = null;
     this._eqEntryNode = null;
+    this.stemInput = this.stemDry = this.stemWet = undefined;
     this.karaokeStemMixer = null;
     this.karaokeStemMixerExit = null;
     this.karaokeStemMixerReady = null;

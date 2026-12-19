@@ -1,3 +1,6 @@
+import { onRepeat, repeatCovers } from '@/services/onRepeat';
+import { getHistory } from '@/services/offlineStorage';
+import './repeatCollage.css';
 import { distinctRecordings, sameRecording } from '@/services/recordingIdentity';
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
@@ -73,7 +76,8 @@ const RECENT_HOME_PENALTIES = [2, 0.9, 0.45];
 
 type HomeExposure = { ids: string[]; artist?: string };
 
-function RecentlyPlayedDialog({ tracks, currentTrackId, onPlay, onClose }: {
+function RecentlyPlayedDialog({ tracks, currentTrackId, onPlay, onClose, title = 'Recently Played' }: {
+  title?: string;
   tracks: Track[];
   currentTrackId?: string;
   onPlay: (track: Track) => void;
@@ -101,8 +105,8 @@ function RecentlyPlayedDialog({ tracks, currentTrackId, onPlay, onClose }: {
     >
       <div className="flex max-h-[min(82vh,44rem)] flex-col">
         <div className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
-          <h2 id="recently-played-title" className="text-lg font-bold">Recently Played</h2>
-          <button type="button" onClick={onClose} aria-label="Close listening history" className="rounded-full bg-white/5 p-2.5 text-white/70 hover:text-white">
+          <h2 id="recently-played-title" className="text-lg font-bold">{title}</h2>
+          <button type="button" onClick={onClose} aria-label={`Close ${title}`} className="rounded-full bg-white/5 p-2.5 text-white/70 hover:text-white">
             <X size={18} />
           </button>
         </div>
@@ -358,11 +362,22 @@ export default function HomeExplore({
 }: HomeExploreProps) {
   const [menuTrack, setMenuTrack] = React.useState<Track | null>(null);
   const [recentTracks, setRecentTracks] = useState<Track[]>([]);
+  const [repeatHistory, setRepeatHistory] = useState<Awaited<ReturnType<typeof getHistory>>>([]);
+  const [repeatList, setRepeatList] = useState<Track[] | null>(null);
+  const closeRepeat = React.useCallback(() => setRepeatList(null), []);
+  const [repeatDay, setRepeatDay] = useState(() => localRotationDay());
+  useEffect(() => {
+    const timer = window.setInterval(() => setRepeatDay(localRotationDay()), 60000);
+    return () => clearInterval(timer);
+  }, []);
   const [showHistory, setShowHistory] = useState(false);
   const closeHistory = React.useCallback(() => setShowHistory(false), []);
   const recentRequest = React.useRef(0);
   const refreshHistory = React.useCallback(() => {
     const request = ++recentRequest.current;
+    void getHistory(1000).then(rows => {
+      if (request === recentRequest.current) setRepeatHistory(rows);
+    }).catch(() => {});
     void getRecentlyPlayed(30).then(tracks => {
       if (request === recentRequest.current) setRecentTracks(tracks);
     }).catch(() => {});
@@ -908,7 +923,18 @@ export default function HomeExplore({
     return () => { controller.abort(); window.removeEventListener('online', retry); };
   }, [dynamicHeroReleases, launchData, personalizedFeed, failed]);
   const [swipingHeroItems, setSwipingHeroItems] = useState<ReadyCard[] | null>(null);
-  const heroItems = (swipingHeroItems ?? ready).filter(card => !failed.has(card.cover.url));
+  const repeat = React.useMemo(() => {
+    const tracks = onRepeat(repeatHistory, likedIds);
+    const covers = repeatCovers(tracks.filter(t => isFeatureArtwork(t.artworkUrl)), repeatDay);
+    if (!covers.length) return null;
+    const card: ReadyCard = {
+      key: 'on-repeat', kind: 'mix', eyebrow: 'MADE FOR YOU', title: 'On Repeat',
+      artist: tracks.length + ' songs · Updated daily', description: 'The songs you keep coming back to.',
+      tracks, cover: { url: covers[0], portrait: false },
+    };
+    return { card, covers };
+  }, [repeatHistory, likedIds, repeatDay]);
+  const heroItems = (swipingHeroItems ?? (repeat ? [repeat.card, ...ready] : ready)).filter(card => card.key === 'on-repeat' || !failed.has(card.cover.url));
   const activeHeroIdx = Math.max(0, heroItems.findIndex(item => item.key === activeHeroKey));
   const currentHero = heroItems[activeHeroIdx];
   visibleHeroKey.current = currentHero?.key ?? null;
@@ -1063,6 +1089,10 @@ export default function HomeExplore({
 
   const handlePlayHero = () => {
     if (!currentHero) return;
+    if (currentHero.key === 'on-repeat') {
+      onPlayAlbum(currentHero.tracks, currentHero.title, billboardArtwork);
+      return;
+    }
     void handlePlayCollectionImmediate(
       currentHero.collection,
       currentHero.tracks,
@@ -1166,13 +1196,25 @@ export default function HomeExplore({
             'h-[440px] sm:h-[520px] short-land:h-[172px] lg:h-[360px]')}>
             {/* Billboard Image Banner */}
             {billboardArtwork && <div className="lg:w-7/12 short-land:w-1/2 relative h-[270px] sm:h-[340px] short-land:h-full lg:h-full shrink-0 overflow-hidden order-1 short-land:order-2 lg:order-2">
-              <img
+              {currentHero.key === 'on-repeat' && repeat ? (
+                <button type="button" className="repeat-art" aria-label="Open On Repeat playlist"
+                  onClick={() => setRepeatList(currentHero.tracks)}>
+                  <img src={repeat.covers[0]} alt="" />
+                  <span className="repeat-grid" data-size={repeat.covers.length} data-flip={repeatDay % 2 === 0}>
+                    {repeat.covers.map((src, i) => (
+                      <span key={src} style={{ animationDelay: i * 38 + 'ms' }}>
+                        <CachedImage src={src} loading="eager" alt="" className="h-full w-full object-cover" />
+                      </span>
+                    ))}
+                  </span>
+                </button>
+              ) : <img
                 src={billboardArtwork}
                 alt={billboardPortrait ? portraitArtist : ''}
                 onError={() => setFailed(previous => new Set(previous).add(billboardArtwork))}
                 className={cn('absolute inset-0 h-full w-full',
                   billboardPortrait ? 'object-cover object-[center_34%]' : 'object-fill')}
-              />
+              />}
               {billboardPortrait && <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/65 to-transparent pointer-events-none short-land:hidden lg:hidden" />}
             </div>}
 
@@ -1699,6 +1741,14 @@ export default function HomeExplore({
         }}
         onClose={() => setOpenCollection(null)}
       />
+      {repeatList && (
+        <RecentlyPlayedDialog title="On Repeat" tracks={repeatList} currentTrackId={currentTrackId}
+          onClose={closeRepeat} onPlay={track => {
+            const i = repeatList.indexOf(track);
+            onPlayAlbum([...repeatList.slice(i), ...repeatList.slice(0, i)], 'On Repeat', track.artworkUrl);
+            closeRepeat();
+          }} />
+      )}
       {showHistory && (
         <RecentlyPlayedDialog tracks={recentTracks} currentTrackId={currentTrackId} onClose={closeHistory}
           onPlay={(track) => {

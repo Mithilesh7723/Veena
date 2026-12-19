@@ -19,6 +19,12 @@ class KaraokeStemMixerProcessor extends AudioWorkletProcessor {
       const msg = event.data;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'reset') {
+        // Keep the last samples just long enough to crossfade back to live audio.
+        if (!msg.aiEnabled && this.aiWet > 0 && this.playing) {
+          this.releasing = true;
+          return;
+        }
+        this.releasing = false;
         this.segments = [];
         this.buffering = true;
         this.trackEnd = 0;
@@ -31,6 +37,7 @@ class KaraokeStemMixerProcessor extends AudioWorkletProcessor {
         return;
       }
       if (msg.type === 'mode') {
+        if (this.releasing) { this.segments = []; this.aiWet = 0; this.releasing = false; }
         this.trackEnd = msg.trackEnd || 0;
         this.buffering = true;
         this.aiEnabled = !!msg.aiEnabled;
@@ -177,13 +184,20 @@ class KaraokeStemMixerProcessor extends AudioWorkletProcessor {
         // Fade into the live DSP bed before an underrun, never into raw vocals.
         const next = this.segments[this.lastSegmentIdx + 1];
         const ceiling = next && next.startSample === seg.endSample ? 1 : (seg.endSample - pos) * step;
-        this.aiWet = Math.min(1, ceiling, this.aiWet + step);
+        this.aiWet = this.releasing ? Math.max(0, this.aiWet - step) : Math.min(1, ceiling, this.aiWet + step);
         l += (aiL - l) * this.aiWet;
         r += (aiR - r) * this.aiWet;
         activeSamples++;
       } else {
         this.aiWet = 0;
         if (wantAi) this.buffering = true;
+      }
+      if (this.releasing && !this.aiWet) {
+        this.releasing = false;
+        this.aiEnabled = false;
+        this.segments = [];
+        this.syncedOnce = false;
+        this.reportAiState(false);
       }
       dstL[i] = l;
       dstR[i] = r;

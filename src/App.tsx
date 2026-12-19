@@ -1,4 +1,4 @@
-import { selectRadio } from './services/radioRanking';
+import { radioIntent, selectRadio } from './services/radioRanking';
 import { recordingAliases, sameRecording } from '@/services/recordingIdentity';
 import { Capacitor } from '@capacitor/core';
 import { isLiveRadioTrack } from '@/types/music';
@@ -42,7 +42,7 @@ const MemoHomeExplore = React.memo(HomeExplore);
 
 import { engine } from '@/services/audioEngine';
 import { publishPlaybackProgress } from '@/services/playbackProgress';
-import { buildTrack, sessionRadio, buildSearchDedupKey, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
+import { buildTrack, searchAll, sessionRadio, buildSearchDedupKey, saavnGetLaunchData, type SearchResult } from '@/services/musicApi';
 import { displayLines, lyricChoice, readDisplay, saveChoice, saveDisplay, type DisplayScript } from '@/services/lyricDisplay';
 import { fetchLyricsForTrack } from '@/services/lyricsApi';
 import { hapticSelection, hapticLight, hapticSuccess } from '@/services/haptics';
@@ -58,6 +58,7 @@ import { precacheAppImages } from '@/services/imageOfflineCache';
 import { sleepTimerService } from '@/services/sleepTimer';
 import { handleBackGesture, subscribeBackHandlerCount } from '@/services/backHandler';
 import { LauncherShortcuts, readLauncherPosition, saveLauncherPosition, type LauncherShortcut } from '@/services/launcherShortcuts';
+import { cleanVoiceQuery, resolveVoiceSearchResults, type VoicePlayRequest } from '@/services/voicePlayResolver';
 import type { PlayerState, Track, LyricLine, AudioQuality, PartyPeer, Playlist } from '@/types/music';
 
 type NavTab = 'home' | 'browse' | 'library' | 'search';
@@ -199,6 +200,8 @@ export default function App() {
   const [playlistShortcutRequest, setPlaylistShortcutRequest] = useState(0);
   const [searchShortcutRequest, setSearchShortcutRequest] = useState(0);
   const [launcherShortcut, setLauncherShortcut] = useState<{ action: LauncherShortcut } | null>(null);
+  const [voicePlayRequest, setVoicePlayRequest] = useState<VoicePlayRequest | null>(null);
+  const voicePlaySeqRef = useRef(0);
   const [playbackRestored, setPlaybackRestored] = useState(false);
   const playedTrackId = useRef<string | null>(null);
   const handlePlayRef = useRef<() => void>(() => {});
@@ -597,7 +600,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [playerState.currentTrack?.id, playerState.isPlaying, autoplayRadio]);
 
-  const refillRadio = useCallback((current: Track) => {
+  const refillRadio = useCallback((current: Track, explicit = false) => {
     if (isLiveRadioTrack(current)) return Promise.resolve();
     const seed = radioSeed.current ??= current;
     const generation = radioGeneration.current;
@@ -625,9 +628,36 @@ export default function App() {
       const queue = [...engine.queue];
       const slots = 8 - queue.slice(engine.queueIndex + 1).filter(track => track.queueOrigin === 'autoplay').length;
       const queuedKeys = new Set(queue.map(buildSearchDedupKey));
-      const selected = selectRadio(seed, query, pools, history, liked, queue, slots, hit =>
-        !queuedKeys.has(buildSearchDedupKey(hit)) && !blocked(hit, excluded) && !blocked(hit, previous) &&
-        !queue.some(track => sameRecording(track, hit)) && !heard.some(track => sameRecording(track, hit)));
+      const allowed = (hit: SearchResult) =>
+        !queuedKeys.has(buildSearchDedupKey(hit)) && !blocked(hit, excluded) &&
+        !queue.some(track => sameRecording(track, hit)) && !heard.some(track => sameRecording(track, hit));
+      const rank = (includePrevious = false) => selectRadio(seed, query, pools, history, liked, queue, slots,
+        hit => allowed(hit) && (includePrevious || !blocked(hit, previous)));
+      let selected = rank();
+      if (selected.length < slots) {
+        const intent = radioIntent(seed, query);
+        const extra = intent.search || [seed.title.replace(/\s*\(From .*$/i, ''), seed.artist.split(',')[0]].join(' ');
+        const found = await searchAll(extra, playerState.quality).catch(() => []);
+        if (radioRequest.current?.key !== requestKey || !radioEnabled.current) return;
+        const familiar = [...liked, ...history.flatMap(h => h.durationPlayed >= 30 && h.track ? [h.track] : [])]
+          .filter(t => !isLiveRadioTrack(t) && t.source !== 'local' && (t.album && t.album === seed.album ||
+            t.artist === seed.artist || (intent.search && radioIntent(t, '').search === intent.search)))
+          .map(t => ({ ...t, saavnId: t.id.startsWith('js_') ? t.id.slice(3) : undefined, genre: t.language || t.genre }));
+        const related = found.filter(hit => {
+          if (intent.search) return true;
+          const sharedArtist = seed.artist.split(',').some(name => name.trim() &&
+            hit.artist.split(',').some(other => name.trim().toLowerCase() === other.trim().toLowerCase()));
+          return sharedArtist || (seed.album && seed.album === hit.album && !/^(single|unknown album|youtube music)$/i.test(seed.album));
+        });
+        pools[2] = [...pools[2], ...related, ...familiar];
+        selected = rank();
+        if (selected.length < slots) {
+          for (const hit of rank(true)) {
+            if (selected.length >= slots) break;
+            if (!selected.some(t => sameRecording(t, hit) || t.id === hit.id)) selected.push(hit);
+          }
+        }
+      }
       const tracks = await Promise.all(selected.map(hit => buildTrack(hit, playerState.quality)));
       if (!radioEnabled.current || radioGeneration.current !== generation || radioRequest.current?.key !== requestKey ||
           radioSeed.current !== seed || engine.currentTrack?.id !== current.id ||
@@ -637,17 +667,28 @@ export default function App() {
           engine.appendToQueue(track);
         }
       }
+      if (!tracks.length && slots === 8) {
+        radioRequest.current = null;
+        setAutoplayLoading(false);
+        if (explicit) showPartyToast('No new matches right now. Try again shortly.', 'info');
+        return;
+      }
       // Record the settled queue key so a sparse result does not immediately trigger the same fetch.
       if (radioRequest.current?.key === requestKey) {
         radioRequest.current.key = JSON.stringify([generation, seed.id, current.id, playerState.quality,
           engine.queueIndex, engine.queue.map(track => track.id), [...excluded]]);
       }
-    })().catch(() => {}).finally(() => {
+    })().catch(() => {
+      if (radioRequest.current?.result !== result) return;
+      radioRequest.current = null;
+      setAutoplayLoading(false);
+      if (explicit) showPartyToast('Couldn’t refresh Auto-Queue. Try again.', 'warning');
+    }).finally(() => {
       if (radioRequest.current?.result === result) setAutoplayLoading(false);
     });
     radioRequest.current = { key: requestKey, result };
     return result;
-  }, [playerState.quality]);
+  }, [playerState.quality, showPartyToast]);
 
   const upNext = playerState.queue.slice(playerState.queueIndex + 1);
   const autoAhead = upNext.filter(track => track.queueOrigin === 'autoplay').length;
@@ -657,6 +698,12 @@ export default function App() {
     if (!autoplayRadio || !track || !playerState.isPlaying || (partyCode && !isPartyHost)) return;
     if (manualAhead >= 6 || autoAhead >= 6) return;
     void refillRadio(track);
+    const retry = () => {
+      if (engine.currentTrack?.id === track.id && radioEnabled.current && !radioRequest.current) void refillRadio(track);
+    };
+    const timer = window.setTimeout(retry, 18000);
+    window.addEventListener('online', retry);
+    return () => { clearTimeout(timer); window.removeEventListener('online', retry); };
   }, [autoplayRadio, playerState.currentTrack, playerState.isPlaying, autoAhead, manualAhead, partyCode, isPartyHost, refillRadio]);
 
   // Back button state reference for gesture handling
@@ -1120,6 +1167,7 @@ export default function App() {
     };
     let historyStartedAt = Date.now();
     let historyRecorded = false;
+    let historyComplete = false;
     let historyEngagementRecorded = false;
     const recordListening = (track: Track, seconds: number, duration: number) => {
       void appendHistory({
@@ -1147,6 +1195,10 @@ export default function App() {
         historyEngagementRecorded = true;
         recordListening(track, cur, dur);
       }
+      if (!historyComplete && engine.isPlaying && track && dur > 0 && cur >= dur * .85) {
+        historyComplete = true;
+        recordListening(track, cur, dur);
+      }
       mediaNotificationService.updatePlaybackPosition(cur, engine.isPlaying, dur);
     };
     engine.onBuffering = (isBuffering) => {
@@ -1163,6 +1215,7 @@ export default function App() {
     engine.onTrackChange = (track, origin = 'local') => {
       historyStartedAt = Date.now();
       historyRecorded = false;
+      historyComplete = false;
       historyEngagementRecorded = false;
       publishPlaybackProgress(0);
       updateState({ currentTrack: track, queue: [...engine.queue], queueIndex: engine.queueIndex });
@@ -1297,7 +1350,13 @@ export default function App() {
     radioContext.current = '';
     engagedRadioTrack.current = null;
     radioSeed.current = track;
-    engine.setQueue([track], 0);
+    if (!isLiveTrack && !isLiveRadioTrack(engine.currentTrack) && engine.queue.length) {
+      radioGeneration.current++;
+      radioRequest.current = null;
+      setAutoplayLoading(false);
+      engine.clearUpcomingAutoplay(track);
+      engine.playNowInQueue(track);
+    } else engine.setQueue([track], 0);
   }, [showPartyToast]);
 
   const handleNextTrack = useCallback(() => {
@@ -1488,6 +1547,7 @@ export default function App() {
       next: handleNextTrack,
       prev: handlePrevTrack,
       seek: seekSec,
+      playFromSearch: (req) => setVoicePlayRequest(req),
       queueItem: (mediaId) => {
         const index = engine.queue.findIndex((track, position) => `${position}:${track.id}` === mediaId);
         if (index < 0) return;
@@ -1531,7 +1591,7 @@ export default function App() {
     radioContext.current = '';
     engagedRadioTrack.current = null;
     radioSeed.current = tracks[0];
-    engine.setQueue(tracks, 0);
+    engine.setQueue(tracks.map(track => ({ ...track, queueOrigin: 'context' })), 0);
   }, [resetRadioExclusions, showPartyToast]);
 
   const handleRestoreStashedQueue = useCallback(() => {
@@ -1569,6 +1629,7 @@ export default function App() {
     preparedTrack?: Track,
     query = '',
   ) => {
+    voicePlaySeqRef.current++;
     const seq = ++searchSelectSeq.current;
     updateState({ isBuffering: true });
     try {
@@ -1609,7 +1670,12 @@ export default function App() {
       radioContext.current = query;
       engagedRadioTrack.current = null;
       radioSeed.current = chosen;
-      engine.queue = engine.queue.filter((track, index) => index <= engine.queueIndex || track.queueOrigin !== 'autoplay');
+      if (mode === 'smart_insert') {
+        radioGeneration.current++;
+        radioRequest.current = null;
+        setAutoplayLoading(false);
+        engine.clearUpcomingAutoplay(chosen);
+      }
       // Same track already loaded -> restart cleanly from 0:00 and ensure active playback
       if (mode === 'smart_insert' && engine.currentTrack?.id === chosen.id && engine.hasValidLoadedStream()) {
         engine.seekToTime(0);
@@ -1620,7 +1686,7 @@ export default function App() {
         return;
       }
 
-      // YouTube Music Insert: insert right after previous song & focus it, preserving earlier History above and remaining Up Next below
+      // Preserve playback history and the songs the listener explicitly queued.
       if (mode === 'smart_insert' && engine.queue.length > 0) {
         engine.playNowInQueue(chosen);
         return;
@@ -2147,6 +2213,91 @@ export default function App() {
     const subscription = LauncherShortcuts.addListener('shortcut', setLauncherShortcut);
     return () => { void subscription.then(listener => listener.remove()).catch(() => {}); };
   }, [androidVolume]);
+
+  useEffect(() => {
+    if (!playbackRestored) return;
+    let active = true;
+    void mediaNotificationService.consumePendingVoiceSearch().then((pending) => {
+      if (active && pending) setVoicePlayRequest(pending);
+    });
+    return () => { active = false; };
+  }, [playbackRestored]);
+
+  const dismissModalsForVoice = useCallback((openFs: boolean) => {
+    exitStandByMode(stateRef.current.manualStandBy);
+    setArtistTrack(null);
+    setShowQueue(false);
+    setShowProfile(false);
+    setShowParty(false);
+    setShowQuality(false);
+    setShowEqualizer(false);
+    setShowSleepTimer(false);
+    setShowAddToPlaylist(false);
+    setFullscreen(openFs);
+  }, [exitStandByMode]);
+
+  useEffect(() => {
+    if (!voicePlayRequest || !playbackRestored) return;
+    const req = voicePlayRequest;
+    setVoicePlayRequest(null);
+
+    const seq = ++voicePlaySeqRef.current;
+    if (req.action === 'searchOnly') {
+      updateState({ isBuffering: false });
+      const term = cleanVoiceQuery(req.query);
+      dismissModalsForVoice(false);
+      handleNavigateTab('search', term ? { searchQuery: term } : undefined);
+      if (term) setSearchShortcutRequest(value => value + 1);
+      return;
+    }
+
+    const cleaned = cleanVoiceQuery(req.query);
+    const hasSpecificQuery = Boolean(cleaned || req.title || req.artist || req.album);
+
+    // Empty / generic query ("Ok Google, play music on Veena"): resume active/saved queue when present.
+    if (!hasSpecificQuery && engine.currentTrack) {
+      if (req.openFullscreen) dismissModalsForVoice(true);
+      if (req.autoplay) handlePlay(true);
+      return;
+    }
+
+    void (async () => {
+      updateState({ isBuffering: true });
+      const resolved = await resolveVoiceSearchResults(req, engine.quality);
+      if (seq !== voicePlaySeqRef.current) return;
+
+      if (!resolved || !resolved.results.length) {
+        updateState({ isBuffering: false });
+        const displayTerm = cleaned || req.title || req.artist || req.album || req.query;
+        if (displayTerm) {
+          showPartyToast(`Couldn't find "${displayTerm}"`, 'warning');
+          if (req.autoplay) {
+            dismissModalsForVoice(false);
+            handleNavigateTab('search', { searchQuery: displayTerm });
+          }
+        } else {
+          showPartyToast('No tracks available right now', 'warning');
+        }
+        return;
+      }
+
+      if (req.autoplay) {
+        if (req.openFullscreen) dismissModalsForVoice(true);
+        const collection = req.focus?.includes('album') || (req.album && !req.title);
+        await handleSelectSearchResult(resolved.results[0], resolved.results, collection ? 'replace' : 'smart_insert', undefined, resolved.resolvedQuery);
+      } else {
+        const chosen = await buildTrack(resolved.results[0], engine.quality);
+        if (seq !== voicePlaySeqRef.current) return;
+        radioContext.current = resolved.resolvedQuery;
+        engagedRadioTrack.current = null;
+        radioSeed.current = chosen;
+        engine.queue = [chosen];
+        engine.queueIndex = 0;
+        updateState({ queue: [chosen], queueIndex: 0, isBuffering: false });
+        await engine.loadTrack(chosen, false);
+      }
+    })();
+  }, [voicePlayRequest, playbackRestored, dismissModalsForVoice, handleNavigateTab, handlePlay, handleSelectSearchResult, showPartyToast, updateState]);
 
   useEffect(() => {
     if (!launcherShortcut || isLoadingLaunch) return;
@@ -2828,7 +2979,7 @@ export default function App() {
                 }
                 engine.clearUpcomingAutoplay();
               } else if (engine.currentTrack && (!partyCodeRef.current || isPartyHostRef.current)) {
-                void refillRadio(engine.currentTrack);
+                void refillRadio(engine.currentTrack, true);
               }
               try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
             }}

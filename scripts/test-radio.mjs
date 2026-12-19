@@ -30,3 +30,6 @@ assert.equal(rank([b,c],'',[played(seed,150),played(c,3)])[0],'b');
 assert.equal(radioIntent(a,'').search,'Hindi sad songs');
 assert.equal(rank(Array.from({length:12},(_,i)=>song(String(i),'Dard '+i)),'sad').length,8);
 console.log('50 language/style fixtures and 9 ranking checks passed');
+const video=(id,title,duration)=>({...song(id,title),source:'youtube',duration});
+assert.deepEqual(rank([video('v','Monsoon Vibes Romantic Playlist',280),video('v2','Hits',3600),video('v3','A song',221)]),['v3']);
+console.log('Video compilations and multi-hour mixes filtered');

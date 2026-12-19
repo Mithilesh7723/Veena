@@ -95,6 +95,16 @@ public class MediaNotificationPlugin extends Plugin {
 
     private static MediaNotificationPlugin sInstance;
     private static volatile boolean sSessionActive = false;
+    private static volatile JSObject sPendingVoicePlay = null;
+
+    static void queuePendingVoicePlay(JSObject payload) {
+        if (payload == null) return;
+        sPendingVoicePlay = payload;
+        MediaNotificationPlugin inst = sInstance;
+        if (inst != null) {
+            inst.mainHandler.post(() -> inst.dispatchVoiceSearchPayload(payload));
+        }
+    }
 
     public static boolean hasPluginInstance() {
         return sInstance != null;
@@ -302,6 +312,16 @@ public class MediaNotificationPlugin extends Plugin {
             }
 
             @Override
+            public void onPlayFromSearch(String query, Bundle extras) {
+                dispatchSessionVoiceSearch(query, extras, true, true);
+            }
+
+            @Override
+            public void onPrepareFromSearch(String query, Bundle extras) {
+                dispatchSessionVoiceSearch(query, extras, false, false);
+            }
+
+            @Override
             public void onSeekTo(long pos) {
                 wakeCpuBriefly();
                 cachedPositionMs = Math.max(0L, pos);
@@ -415,12 +435,27 @@ public class MediaNotificationPlugin extends Plugin {
             PlaybackStateCompat.ACTION_FAST_FORWARD |
             PlaybackStateCompat.ACTION_REWIND |
             PlaybackStateCompat.ACTION_SEEK_TO |
-            PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID;
+            PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID |
+            PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH |
+            PlaybackStateCompat.ACTION_PREPARE_FROM_SEARCH;
 
     @PluginMethod
     public void updateCarQueue(PluginCall call) {
         CarMediaBrowserService.updateQueue(call.getArray("tracks"));
         call.resolve();
+    }
+
+    @PluginMethod
+    public void consumePendingVoiceSearch(PluginCall call) {
+        JSObject pending = sPendingVoicePlay;
+        sPendingVoicePlay = null;
+        if (pending != null) {
+            call.resolve(pending);
+            return;
+        }
+        JSObject empty = new JSObject();
+        empty.put("pending", false);
+        call.resolve(empty);
     }
 
     // Chromium WebView AudioFocusDelegate natively manages AudioManager focus for <audio> playback.
@@ -467,6 +502,52 @@ public class MediaNotificationPlugin extends Plugin {
             base = cachedDurationMs;
         }
         return Math.max(0L, base);
+    }
+
+    private void dispatchSessionVoiceSearch(String query, Bundle extras, boolean autoplay, boolean bringToFront) {
+        wakeCpuBriefly();
+        JSObject payload = VoicePlayIntent.fromSessionSearch(query, extras, autoplay, bringToFront);
+        if (autoplay) {
+            cachedPositionMs = 0L;
+            cachedPositionTs = SystemClock.elapsedRealtime();
+            cachedIsPlaying = true;
+            loadingHoldUntilMs = SystemClock.elapsedRealtime() + 8000L;
+        }
+        sPendingVoicePlay = payload;
+        mainHandler.post(() -> {
+            if (bringToFront) {
+                try {
+                    Context ctx = getContext();
+                    if (ctx != null) {
+                        Intent launch = new Intent(ctx, MainActivity.class);
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                        launch.putExtra("veena_from_session_search", true);
+                        ctx.startActivity(launch);
+                    }
+                } catch (Exception ignored) {}
+            }
+            dispatchVoiceSearchPayload(payload);
+        });
+    }
+
+    private void dispatchVoiceSearchPayload(JSObject payload) {
+        if (payload == null) return;
+        try {
+            android.webkit.WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView != null) {
+                webView.resumeTimers();
+                if (webView instanceof PlaybackWebView && payload.optBoolean("autoplay", true)) {
+                    ((PlaybackWebView) webView).wakeForPlayback();
+                }
+                String json = VoicePlayIntent.toJsonLiteral(payload);
+                String script = "window.__veenaPendingVoicePlay=" + json
+                        + ";window.dispatchEvent(new CustomEvent('veena:media_action',{detail:" + json + "}));";
+                webView.evaluateJavascript(script, val ->
+                    Log.i(TAG, "dispatchVoiceSearchPayload seq=" + payload.optInt("actionSeq") + " eval=" + val)
+                );
+            }
+        } catch (Exception ignored) {}
+        notifyListeners("onMediaAction", payload);
     }
 
     private void dispatchToWebView(String action, Long positionMs, String mediaId, int seq) {
@@ -2476,7 +2557,7 @@ public class MediaNotificationPlugin extends Plugin {
             batteryReceiver = null;
         }
         if (mediaSession != null) {
-            CarMediaBrowserService.clearSession();
+            CarMediaBrowserService.clearSession(getContext());
             mediaSession = null;
         }
         if (notificationManager != null) {

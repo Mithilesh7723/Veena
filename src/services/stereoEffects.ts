@@ -126,9 +126,27 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
     const param = workletNode.parameters.get('karaokeMix');
     if (!param) return;
     const target = enabled ? 1 : 0;
+    if (enabled) {
+      cleanStage.connect(workletNode);
+      workletNode.connect(workletMixGain);
+    }
+    for (const [gain, value] of [[workletMixGain.gain, target], [eqMixGain.gain, 1 - target]] as const) {
+      const now = context.currentTime;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(gain.value, now);
+      gain.linearRampToValueAtTime(value, now + (smooth ? .055 : 0));
+    }
+    if (!enabled) {
+      const node = workletNode;
+      const deadline = context.currentTime + (smooth ? .055 : 0);
+      setTimeout(() => {
+        if (karaokeActive || node !== workletNode || context.currentTime < deadline) return;
+        try { cleanStage.disconnect(node); node.disconnect(); } catch {}
+      }, 100);
+    }
     const now = context.currentTime;
     param.cancelScheduledValues(now);
-    if (smooth) param.setTargetAtTime(target, now, .022);
+    if (smooth) param.linearRampToValueAtTime(target, now + .05);
     else param.setValueAtTime(target, now);
   };
 
@@ -140,18 +158,11 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
         numberOfOutputs: 1,
         outputChannelCount: [2],
       });
-      cleanStage.connect(node);
-      node.connect(workletMixGain);
       workletNode = node;
-
-      applyWorkletMix(karaokeActive, false);
-      applyLegacyEq(false, false);
-
-      const now = context.currentTime;
-      eqMixGain.gain.cancelScheduledValues(now);
-      eqMixGain.gain.setTargetAtTime(0, now, .018);
-      workletMixGain.gain.cancelScheduledValues(now);
-      workletMixGain.gain.setTargetAtTime(1, now, .018);
+      if (karaokeActive) {
+        applyWorkletMix(true, true);
+        applyLegacyEq(false, true);
+      }
     } catch {
       // Fallback EQ branch remains active seamlessly.
     }
