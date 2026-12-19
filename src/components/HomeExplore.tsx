@@ -1,3 +1,4 @@
+import AssistantButton from './AssistantButton';
 import { onRepeat, repeatCovers } from '@/services/onRepeat';
 import { getHistory } from '@/services/offlineStorage';
 import './repeatCollage.css';
@@ -1151,7 +1152,7 @@ export default function HomeExplore({
       {/* ========================================================= */}
       <div className="relative flex items-center justify-between pb-1">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 -my-1">
             <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
               Listen Now
             </h1>
@@ -1160,7 +1161,7 @@ export default function HomeExplore({
             {`Curated for ${listenerName || 'you'}`}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 self-start">
           <button
             type="button"
             onClick={() => refreshHome.current?.()}
@@ -1176,6 +1177,7 @@ export default function HomeExplore({
             <span>Browse All</span>
             <ChevronRight size={14} />
           </button>
+          <AssistantButton />
         </div>
       </div>
 

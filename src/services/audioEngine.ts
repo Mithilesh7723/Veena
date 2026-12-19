@@ -25,10 +25,8 @@ import {
 } from '@/services/musicApi';
 import { isSaavnPlaceholderImage, VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
 import { vLock } from '@/services/vLock';
-import { createVinylScratch } from './vinylScratch';
+import { createVinylScratch, prepareGroove } from './vinylScratch';
 import { createStereoEffects } from '@/services/stereoEffects';
-import { getKaraokeAiStatus, refreshKaraokeAiStatus, setKaraokeAiPreferred } from '@/services/karaokeAiPack';
-import { KaraokeAiSession, type KaraokeEngineMode } from '@/services/karaokeAiSession';
 import { evictOfflineBlobUrl, registerActiveBlobUrlsProvider, releaseUnusedBlobUrl } from '@/services/offlineStorage';
 
 const EQ_FREQUENCIES = [32, 64, 250, 1000, 4000, 16000];
@@ -58,7 +56,8 @@ export class AudioEngine {
   public static readonly PARTY_HEADROOM_SEC = 0.50;
   private _pendingBarrierReqId: number | null = null;
   private gainNode: GainNode | null = null;
-  private grooveTap?: AnalyserNode;
+  private scratchContext?: AudioContext;
+  private groove?: AudioBuffer[];
   private scratchDuck?: GainNode;
   private scratchOutput?: GainNode;
   private scratchMirror = 0;
@@ -70,19 +69,8 @@ export class AudioEngine {
   private analyser: AnalyserNode | null = null;
   private eqBands: BiquadFilterNode[] = [];
   private stereoEffects: ReturnType<typeof createStereoEffects> | null = null;
-  private stemInput?: AudioNode;
-  private stemDry?: GainNode;
-  private stemWet?: GainNode;
-  private stemRevision = 0;
-  private karaokeStemMixer: AudioWorkletNode | null = null;
-  private karaokeStemMixerExit: GainNode | null = null;
-  private karaokeStemMixerReady: Promise<AudioWorkletNode | null> | null = null;
-  private karaokeAiSession: KaraokeAiSession | null = null;
   private _karaokeTrackId: string | null = null;
   private _karaokeSticky = false;
-  private _karaokeMode: KaraokeEngineMode = 'off';
-  private _karaokeStatusDetail: string | undefined = undefined;
-  private _karaokeModeListeners = new Set<(mode: KaraokeEngineMode, detail?: string) => void>();
   private karaokePreparation: AbortController | null = null;
   private _webAudioHandoff: Promise<void> | null = null;
   private _preparingWebAudio: { element: HTMLAudioElement } | null = null;
@@ -181,8 +169,17 @@ export class AudioEngine {
   public onAnalyserChange?: (analyser: AnalyserNode | null) => void;
 
   constructor() {
-    void refreshKaraokeAiStatus();
     this.restoreState();
+  }
+
+  private unwrapDirectRoute(url: string): string {
+    if (!url || !/^http:\/\/127\.0\.0\.1:\d+\/karaoke-audio\?/.test(url)) return url;
+    try {
+      const inner = new URL(url).searchParams.get('src');
+      return inner || url;
+    } catch {
+      return url;
+    }
   }
 
   private async playbackRoute(url: string): Promise<string> {
@@ -286,7 +283,6 @@ export class AudioEngine {
       if (el !== this.audioEl) return;
       this.onBuffering?.(true);
       this.armStreamLoadWatchdog(this._loadRequestId, el, 9000);
-      this.syncKaraokeStemClock(false, false);
     });
     el.addEventListener('canplay', () => {
       if (el !== this.audioEl) return;
@@ -299,7 +295,6 @@ export class AudioEngine {
       this.onBuffering?.(false);
       this.emitPlayState(true);
       this.syncMediaSessionState(true);
-      this.syncKaraokeStemClock(false, true);
       if (!this._rampRaf && !this._rampTimer && !this._fadeInPending && this._activeFadeFrac < 0.05) {
         this.setActiveOutputLevel(1, el);
       }
@@ -313,11 +308,6 @@ export class AudioEngine {
       this.onBuffering?.(false);
       this.emitPlayState(false);
       this.syncMediaSessionState(false);
-      this.syncKaraokeStemClock(false, false);
-    });
-    el.addEventListener('seeked', () => {
-      if (el !== this.audioEl) return;
-      this.syncKaraokeStemClock(true);
     });
     el.addEventListener('error', (e) => {
       if (el !== this.audioEl) return;
@@ -328,10 +318,6 @@ export class AudioEngine {
     });
     el.addEventListener('timeupdate', () => {
       if (el !== this.audioEl) return;
-      if (this._karaokeTrackId != null) {
-        this.syncKaraokeStemClock(false);
-        this.karaokeAiSession?.refill();
-      }
       const cur = el.currentTime || 0;
       const dur = el.duration || 0;
       const p = dur > 0 ? cur / dur : 0;
@@ -522,8 +508,6 @@ export class AudioEngine {
       this._eqEntryNode.gain.value = 1.0;
       this.source.connect(this._eqEntryNode);
 
-      this.karaokeStemMixerExit = this.ctx.createGain();
-      this.karaokeStemMixerExit.gain.value = 1.0;
 
 
       this.gainNode = this.ctx.createGain();
@@ -569,27 +553,13 @@ export class AudioEngine {
       limiter.release.value = 0.22;
       this.limiter = limiter;
 
-      // The mixer must always receive suppressed audio when an AI chunk runs out.
-      this.stemInput = last;
-      this.stemDry = this.ctx.createGain();
-      this.stemWet = this.ctx.createGain();
-      this.stemWet.gain.value = 0;
-      last.connect(this.stemDry).connect(this.karaokeStemMixerExit);
-      this.stemWet.connect(this.karaokeStemMixerExit);
-      this.karaokeStemMixerReady = this.attachKaraokeStemMixer(this.ctx);
-      this.karaokeStemMixerExit.connect(limiter);
+      last.connect(limiter);
       const delay = this.ctx.createDelay(1.5);
       this.delayNode = delay;
       delay.delayTime.value = this.getTargetDelaySeconds();
       limiter.connect(delay);
       delay.connect(this.analyser);
-      this.grooveTap = this.ctx.createAnalyser();
-      this.grooveTap.fftSize = 16384;
-      delay.connect(this.grooveTap);
       this.scratchDuck = this.ctx.createGain();
-      // Scratch feedback must survive the music's pause fade.
-      this.scratchOutput = this.ctx.createGain();
-      this.scratchOutput.connect(this.ctx.destination);
       this.analyser.connect(this.scratchDuck).connect(this.gainNode);
       this.musicFade = this.ctx.createGain();
       this.gainNode.connect(this.musicFade).connect(this.ctx.destination);
@@ -1523,12 +1493,34 @@ export class AudioEngine {
         }
       }
 
-      if (Math.abs(target.currentTime - direct.currentTime) > .35) {
-        target.currentTime = direct.currentTime;
-        await this.waitForCanPlay(target, 1200);
-        if (!stillCurrent() || target.error || target.readyState < 2 || this.ctx?.state !== 'running') return;
+      // Startup buffering leaves the muted decoder behind the audible one.
+      // Catch up before switching, without seeking the playing stream or
+      // applying any ongoing rate correction to the active player.
+      const until = performance.now() + 1800;
+      const rate = direct.playbackRate;
+      try {
+        if (Math.abs(target.currentTime - direct.currentTime) > .55) {
+          target.currentTime = direct.currentTime;
+        }
+        while (stillCurrent() && !direct.paused && this._isPlaying) {
+          if (target.error || target.paused || this.ctx?.state !== 'running') return;
+          const lag = direct.currentTime - target.currentTime;
+          if (!target.seeking && target.readyState >= 2 && Math.abs(lag) <= .035) break;
+          if (performance.now() >= until) return;
+          if (!target.seeking && target.readyState >= 2) {
+            const speed = rate * (lag > 0 ? 1.5 : .6);
+            if (target.playbackRate !== speed) target.playbackRate = speed;
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 16));
+        }
+      } finally {
+        if (this._preparingWebAudio === preparation && target.playbackRate !== rate) target.playbackRate = rate;
       }
-      if (!this._isPlaying || direct.paused) target.pause();
+      if (!stillCurrent()) return;
+      if (!this._isPlaying || direct.paused) {
+        target.pause();
+        target.currentTime = direct.currentTime;
+      }
       this.audioEl = target;
       this._expectedStreamSrc = target.src;
       this._preparingWebAudio = null;
@@ -1602,14 +1594,11 @@ export class AudioEngine {
       if (!this._karaokeTrackId) return;
       this._karaokeTrackId = null;
       this._karaokeSticky = false;
-      this.stopKaraokeAiSession('off');
       this.stereoEffects?.setKaraoke(false, false);
       return;
     }
     if (this._karaokeTrackId === track.id) return;
-    // Keep Karaoke & PureVoice active seamlessly across track switches
     this._karaokeTrackId = track.id;
-    this.stopKaraokeAiSession('dsp');
     this.stereoEffects?.setKaraoke(true, false);
   }
 
@@ -1617,22 +1606,31 @@ export class AudioEngine {
     if (!this._karaokeSticky || this._karaokeTrackId !== trackId || this.audioEl !== this.corsAudio) return;
     this.connectWebAudio();
     this.stereoEffects?.setKaraoke(true, false);
-    const pack = getKaraokeAiStatus();
-    if (pack.supported && pack.downloaded && pack.preferred) {
-      void this.startKaraokeAiForCurrentTrack();
-    } else {
-      this.setKaraokeMode('dsp');
-    }
+  }
+
+  public primeVinylScratch() {
+    try {
+      if (!this.scratchContext) {
+        const ctx = new AudioContext({ latencyHint: 'interactive' });
+        this.scratchContext = ctx;
+        this.scratchOutput = ctx.createGain();
+        this.scratchOutput.connect(ctx.destination);
+        this.groove = prepareGroove(ctx);
+      }
+      if (this.scratchContext.state === 'suspended') void this.scratchContext.resume().catch(() => {});
+    } catch { /* Disc seeking remains available without Web Audio. */ }
   }
 
   public startVinylScratch() {
+    this.primeVinylScratch();
+    if (!this.scratchContext || !this.groove) return;
     if (!this.ctx || !this.scratchOutput || !this.scratchDuck || this._muted) return;
+    if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {});
     this.scratchOutput.gain.value = this.getEffectiveVolume();
     const el = this.audioEl;
     const routed = el && (el === this.corsAudio || this._deckWebAudioNodes.has(el));
     const duck = this.scratchDuck.gain;
-    const scratch = createVinylScratch(this.ctx, routed && this._isPlaying ? this.grooveTap ?? null : null,
-      this.scratchOutput, duck);
+    const scratch = createVinylScratch(this.scratchContext, this.scratchOutput, this.groove, duck, this.ctx);
     // Direct streams bypass the Web Audio graph. Follow the same gain envelope.
     cancelAnimationFrame(this.scratchMirror);
     if (!el || routed) return scratch;
@@ -1723,160 +1721,6 @@ export class AudioEngine {
     };
   }
 
-  public get karaokeMode(): KaraokeEngineMode {
-    return this._karaokeMode;
-  }
-
-  public get karaokeStatusDetail(): string | undefined {
-    return this._karaokeStatusDetail;
-  }
-
-  public subscribeKaraokeMode(fn: (mode: KaraokeEngineMode, detail?: string) => void): () => void {
-    this._karaokeModeListeners.add(fn);
-    fn(this._karaokeMode, this._karaokeStatusDetail);
-    return () => {
-      this._karaokeModeListeners.delete(fn);
-    };
-  }
-
-  private setKaraokeMode(mode: KaraokeEngineMode, detail?: string): void {
-    if (this._karaokeMode === mode && this._karaokeStatusDetail === detail) return;
-    this._karaokeMode = mode;
-    this._karaokeStatusDetail = detail;
-    this._karaokeModeListeners.forEach((fn) => fn(mode, detail));
-  }
-
-  private async attachKaraokeStemMixer(
-    ctx: AudioContext
-  ): Promise<AudioWorkletNode | null> {
-    if (!ctx.audioWorklet) return null;
-    try {
-      await ctx.audioWorklet.addModule('/worklets/karaoke-stem-mixer.js');
-      if (this.ctx !== ctx) return null;
-      const node = new AudioWorkletNode(ctx, 'karaoke-stem-mixer', {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-        channelCount: 2,
-        channelCountMode: 'explicit',
-        channelInterpretation: 'speakers',
-      });
-      node.port.onmessage = (ev) => {
-        if (ev.data?.type === 'evicted') this.karaokeAiSession?.forgetChunk(ev.data.startSample);
-        if (ev.data?.type === 'state' && this.karaokeEnabled) {
-          this.karaokeAiSession?.notifyMixerUsingAi(!!ev.data.usingAi);
-        }
-      };
-
-      this.karaokeStemMixer = node;
-      return node;
-    } catch (err) {
-      console.warn('[VEENA Engine] Stem mixer worklet unavailable:', err);
-      return null;
-    }
-  }
-
-  private syncKaraokeStemClock(isSeek = false, playingOverride?: boolean): void {
-    if (!this.ctx || !this.audioEl || this.audioEl !== this.corsAudio || !this.karaokeStemMixer) return;
-    const curSec = this.audioEl.currentTime || 0;
-    const playing = playingOverride !== undefined
-      ? playingOverride
-      : (!this.audioEl.paused && !this.audioEl.ended && this._isPlaying && this.audioEl.readyState >= 2);
-    const sampleOffset = Math.max(0, Math.round(curSec * (this.ctx.sampleRate || 44100)));
-    this.karaokeStemMixer.port.postMessage({
-      type: 'sync',
-      rate: this.audioEl.playbackRate,
-      sampleOffset,
-      playing,
-      seek: isSeek,
-    });
-    if (isSeek) this.karaokeAiSession?.notifySeek(curSec);
-  }
-
-  private routeStem(active: boolean) {
-    const revision = ++this.stemRevision;
-    const node = this.karaokeStemMixer;
-    const input = this.stemInput;
-    if (!node || !input || !this.stemDry || !this.stemWet || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    if (active) {
-      input.connect(node);
-      node.connect(this.stemWet);
-    }
-    for (const [gain, value] of [[this.stemWet.gain, active ? 1 : 0], [this.stemDry.gain, active ? 0 : 1]] as const) {
-      gain.cancelScheduledValues(now);
-      gain.setValueAtTime(gain.value, now);
-      gain.linearRampToValueAtTime(value, now + .06);
-    }
-    if (!active) setTimeout(() => {
-      if (this.stemRevision !== revision || node !== this.karaokeStemMixer) return;
-      if (node.context.currentTime < now + .06) {
-        this.stemDry?.gain.cancelScheduledValues(node.context.currentTime);
-        this.stemWet?.gain.cancelScheduledValues(node.context.currentTime);
-        this.stemDry?.gain.setValueAtTime(1, node.context.currentTime);
-        this.stemWet?.gain.setValueAtTime(0, node.context.currentTime);
-      }
-      try { input.disconnect(node); node.disconnect(); } catch {}
-    }, 110);
-  }
-
-  private stopKaraokeAiSession(nextMode: KaraokeEngineMode = 'off', detail?: string): void {
-    if (this.karaokeAiSession) {
-      this.karaokeAiSession.dispose();
-      this.karaokeAiSession = null;
-    }
-    try {
-      this.karaokeStemMixer?.port.postMessage({ type: 'reset', aiEnabled: false });
-    } catch {}
-    this.routeStem(false);
-    this.setKaraokeMode(nextMode, detail);
-  }
-
-  private async startKaraokeAiForCurrentTrack(): Promise<void> {
-    const track = this._currentTrack;
-    const src = this.audioEl?.src;
-    if (!track || !src || !this.ctx || this.audioEl !== this.corsAudio || !this.karaokeEnabled) return;
-    const pack = getKaraokeAiStatus();
-    if (!pack.supported || !pack.downloaded || !pack.preferred) {
-      this.stopKaraokeAiSession('dsp');
-      return;
-    }
-
-    const mixer = this.karaokeStemMixer || (this.karaokeStemMixerReady ? await this.karaokeStemMixerReady : null);
-    if (!mixer || !this.karaokeEnabled || this._currentTrack?.id !== track.id || !getKaraokeAiStatus().preferred) {
-      if (this.karaokeEnabled) this.setKaraokeMode('dsp');
-      return;
-    }
-
-    this.stopKaraokeAiSession('preparing-ai');
-    this.routeStem(true);
-    this.syncKaraokeStemClock(true);
-    const session = new KaraokeAiSession({
-      trackId: track.id,
-      srcUrl: src,
-      ctx: this.ctx,
-      mixerNode: mixer,
-      getCurrentTimeSec: () => this.audioEl?.currentTime || 0,
-      onStatus: (status, detail) => {
-        if (this.karaokeAiSession !== session) return;
-        if (status === 'fallback-dsp' || status === 'dsp') this.routeStem(false);
-        this.setKaraokeMode(status, detail);
-      },
-    });
-    this.karaokeAiSession = session;
-    void session.start();
-  }
-
-  public async setKaraokeAiActive(useAi: boolean): Promise<void> {
-    setKaraokeAiPreferred(useAi);
-    if (!this.karaokeEnabled) return;
-    if (!useAi) {
-      this.stopKaraokeAiSession('dsp');
-      return;
-    }
-    await this.startKaraokeAiForCurrentTrack();
-  }
-
   public get karaokeEnabled(): boolean {
     return this._karaokeTrackId != null && this._karaokeTrackId === this._currentTrack?.id &&
       this.audioEl === this.corsAudio && !!this.stereoEffects;
@@ -1887,7 +1731,8 @@ export class AudioEngine {
       if (this.karaokePreparation) this.cancelWebAudioPreparation();
       this._karaokeSticky = false;
       this._karaokeTrackId = null;
-      this.stopKaraokeAiSession('off');
+      // Bypass in place. Reloading a second decoder here loses buffered audio
+      // and seeks against a moving clock. The next load selects direct playback.
       this.stereoEffects?.setKaraoke(false);
       return true;
     }
@@ -1920,12 +1765,6 @@ export class AudioEngine {
       this.stereoEffects.setKaraoke(true);
       this._karaokeSticky = true;
       this._karaokeTrackId = track.id;
-      const pack = getKaraokeAiStatus();
-      if (pack.supported && pack.downloaded && pack.preferred) {
-        void this.startKaraokeAiForCurrentTrack();
-      } else {
-        this.setKaraokeMode('dsp');
-      }
       return true;
     } finally {
       window.clearTimeout(deadline);
@@ -1949,7 +1788,7 @@ export class AudioEngine {
   /** Swaps active element cleanly from corsAudio to directAudio when Web Audio stays suspended or unavailable. */
   private async fallbackCorsToDirect(reqId: number): Promise<void> {
     if (!this.corsAudio || !this.directAudio || this.audioEl !== this.corsAudio) return;
-    const src = this.corsAudio.src;
+    const src = this.unwrapDirectRoute(this.corsAudio.src);
     const pos = this.corsAudio.currentTime || 0;
     this._switchingTracks = true;
     try {
@@ -2166,7 +2005,6 @@ export class AudioEngine {
     try {
       this.audioEl.currentTime = target;
     } catch (_) {}
-    this.syncKaraokeStemClock(true);
     this.onProgressUpdate?.(dur > 0 ? target / dur : 0, target, dur);
     this.syncMediaSessionPosition();
   }
@@ -2181,7 +2019,6 @@ export class AudioEngine {
     try {
       this.audioEl.currentTime = target;
     } catch (_) {}
-    this.syncKaraokeStemClock(true);
     this.onProgressUpdate?.(dur > 0 ? target / dur : 0, target, dur);
     this.syncMediaSessionPosition();
   }
@@ -3810,10 +3647,11 @@ export class AudioEngine {
   }
 
   destroy() {
+    void this.scratchContext?.close().catch(() => {});
+    this.scratchContext = this.scratchOutput = this.groove = undefined;
     this.cancelWebAudioPreparation();
     this._karaokeSticky = false;
     this._karaokeTrackId = null;
-    this.stopKaraokeAiSession('off');
     this.pause();
     this.clearStreamLoadWatchdog();
     this.cancelRampTimer();
@@ -3838,10 +3676,6 @@ export class AudioEngine {
     this.audioEl = null;
     this.ctx = null;
     this._eqEntryNode = null;
-    this.stemInput = this.stemDry = this.stemWet = undefined;
-    this.karaokeStemMixer = null;
-    this.karaokeStemMixerExit = null;
-    this.karaokeStemMixerReady = null;
     this.limiter = null;
     this.delayNode = null;
     this.gainNode = null;

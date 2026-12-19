@@ -16,99 +16,55 @@ for (const sr of [44100,48000]) {
   let peak=0, jump=0, prev=0;
   for(let b=0;b<600;b++){
     for(let i=0;i<128;i++)input[0][i]=input[1][i]=.99*Math.sin(2*Math.PI*85*(128*b+i)/sr);
-    dsp.process([input],[out],{karaokeMix:[1]});
+    dsp.process([input],[out]);
     for(const x of out[0]){
       peak=Math.max(peak,Math.abs(x));jump=Math.max(jump,Math.abs(x-prev));prev=x;
     }
   }
   assert(peak<.97 && jump<.03);
-  const m=processor('stem-mixer',sr);
-  const send=data=>m.port.onmessage({data});
-  send({type:'sync',playing:true,sampleOffset:0});
-  send({type:'mode',aiEnabled:true});
-  const n=8192;
-  for(let k=0;k<2;k++){
-    const audio=new Float32Array(n+Math.round(.04*sr)).fill(k===0?.4:-.2);
-    send({type:'chunk',startSample:k*n,coreEnd:(k+1)*n,left:audio,right:audio});
-  }
-  input.forEach(a=>a.fill(.05));
-  prev=.05;
-  let change=0;
-  for(let b=0;b<140;b++){
-    m.process([input],[out]);
-    for(const x of out[0]){change=Math.max(change,Math.abs(x-prev));prev=x;}
-  }
-  assert(change<.001 && Math.abs(prev-.05)<.00001);
-  console.log({sr,peak,jump,change});
 }
+
+// A steady center tone must not pulse when an unrelated stereo accent enters.
 for (const sr of [44100,48000]) {
-  const m=processor('stem-mixer',sr);
-  const sync=(sampleOffset,seek=false)=>m.port.onmessage({data:{type:'sync',playing:true,sampleOffset,seek}});
-  sync(0,true);
-  m.port.onmessage({data:{type:'mode',aiEnabled:true}});
-  const audio=new Float32Array(sr*8).fill(.3);
-  m.port.onmessage({data:{type:'chunk',startSample:0,left:audio,right:audio}});
-  const silent=[new Float32Array(128),new Float32Array(128)], out=silent.map(x=>x.slice());
-  for(let i=0;i<2000;i++){
-    const before=m.headSample;
-    if(i%64===0) sync(Math.round(before+(i<1000?.19:-.14)*sr));
-    assert.equal(m.headSample,before);
-    m.process([silent],[out]);
-    assert(Math.abs(m.headSample-before-128)<.8);
-    if(i>20) assert(out[0].every(v=>Math.abs(v-.3)<.0001));
-  }
-  sync(sr,true);
-  assert.equal(m.headSample,sr);
-  console.log('Drift, continuity and seek passed',sr);
-}
-// Start with only half a second remaining in the first available window.
-// The next result is late. No brief AI -> DSP -> AI transition is allowed.
-for (const sr of [44100,48000]) {
-  const m=processor('stem-mixer',sr), changes=[];
-  m.port.postMessage=msg=>{if(msg.type==='state')changes.push(msg.usingAi)};
-  const send=data=>m.port.onmessage({data});
-  const add=n=>{const x=new Float32Array(sr*3).fill(.25);send({type:'chunk',startSample:n*sr*3,left:x,right:x})};
-  const input=[new Float32Array(128).fill(.12),new Float32Array(128).fill(.12)],out=input.map(x=>x.slice());
-  const run=seconds=>{for(let i=0;i<sr*seconds;i+=128){m.process([input],[out]);assert(out[0].every(x=>x>.11&&x<.26))}};
-  send({type:'mode',aiEnabled:true,trackEnd:sr*12});
-  send({type:'sync',playing:true,sampleOffset:sr*2.5,seek:true});
-  add(0);run(1);add(1);run(.2);assert.deepEqual(changes,[]);
-  add(2);run(2);add(3);run(5);assert.deepEqual(changes,[true]);
-  console.log('Late window startup and continuous AI passed',sr);
-}
-{
-  const m=processor('stem-mixer',44100),changes=[];
-  m.port.postMessage=msg=>{if(msg.type==='state')changes.push(msg.usingAi)};
-  const send=data=>m.port.onmessage({data});
-  send({type:'sync',playing:false,sampleOffset:44100,seek:true});
-  send({type:'mode',aiEnabled:true,trackEnd:44100*6});
-  const audio=new Float32Array(44100*3);
-  send({type:'chunk',startSample:0,left:audio,right:audio});
-  assert.deepEqual(changes,[]);
-  send({type:'chunk',startSample:audio.length,left:audio,right:audio});
-  assert.deepEqual(changes,[true]);
-  console.log('Paused AI readiness passed');
-}
-for (const sr of [44100,48000]) {
-  const mixer=processor('stem-mixer',sr);
-  const send=data=>mixer.port.onmessage({data});
-  const input=[new Float32Array(128).fill(.1),new Float32Array(128).fill(.1)];
-  const out=input.map(a=>a.slice());
-  const ai=new Float32Array(sr*4).fill(.6);
-  for(let pass=0;pass<10;pass++) {
-    send({type:'sync',playing:true,sampleOffset:0,seek:true});
-    send({type:'mode',aiEnabled:true,trackEnd:ai.length});
-    send({type:'chunk',startSample:0,coreEnd:ai.length,left:ai,right:ai});
-    for(let i=0;i<30;i++)mixer.process([input],[out]);
-    let last=out[0].at(-1);
-    assert(last>.59);
-    send({type:'reset',aiEnabled:false});
-    for(let i=0;i<25;i++){
-      mixer.process([input],[out]);
-      for(const x of out[0]){assert(Math.abs(x-last)<.001);last=x;}
+  const dsp = processor('dsp-processor', sr);
+  const pair = () => [new Float32Array(128), new Float32Array(128)];
+  const input = pair(), out = pair(), levels = [];
+  for (let block = 0; block < 1500; block++) {
+    for (let i = 0; i < 128; i++) {
+      const t = (block * 128 + i) / sr;
+      const center = .35 * Math.sin(2 * Math.PI * 1400 * t);
+      const side = (block % 160 < 80 ? .075 : 0) * Math.sin(2 * Math.PI * 400 * t);
+      input[0][i] = center + side;
+      input[1][i] = center - side;
     }
-    assert.deepEqual(out,input);
-    assert.equal(mixer.segments.length,0);
+    dsp.process([input], [out]);
+    if (block > 500) levels.push(Math.sqrt(out[0].reduce((sum,x,i) =>
+      sum + ((x + out[1][i]) / 2) ** 2, 0) / 128));
   }
-  console.log('10 smooth PureVoice exits and exact dry signal',sr);
+  const swing = 20 * Math.log10(Math.max(...levels) / Math.min(...levels));
+  assert(swing < 2 && Math.max(...levels) < .03);
+  console.log('Center variation in dB', sr, swing);
+}
+
+// Changing render quantum size must not lose, duplicate, or shift any samples.
+for (const sr of [44100, 48000]) {
+  const reference = processor('dsp-processor', sr);
+  const variable = processor('dsp-processor', sr);
+  const src = [1,-1].map(sign => Float32Array.from({length:sr * 2}, (_, i) =>
+    .32 * Math.sin(2*Math.PI*930*i/sr) + sign * .16 * Math.sin(2*Math.PI*6400*i/sr)));
+  function run(node, sizes) {
+    const dst = src.map(a => new Float32Array(a.length).fill(NaN));
+    for (let pos=0, k=0; pos<src[0].length; k++) {
+      const end = pos + sizes[k % sizes.length];
+      const slice = a => a.subarray(pos, end);
+      node.process([src.map(slice)], [dst.map(slice)]);
+      pos = end;
+    }
+    return dst;
+  }
+  const a = run(reference,[128]), b = run(variable,[64,256,128,32]);
+  for (let i=0;i<a[0].length;i++) {
+    for (const c of [0,1]) assert(Math.abs(a[c][i]-b[c][i])<.001);
+  }
+  console.log('Continuous stereo output across render sizes', sr);
 }

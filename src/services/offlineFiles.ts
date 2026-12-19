@@ -1,12 +1,9 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 export const nativeFiles = Capacitor.getPlatform() === 'android';
 export const files = registerPlugin<{
   file(options: { key: string; op: 'stat' | 'read' | 'write' | 'delete'; data?: string; offset?: number;
     size?: number; hash?: string; last?: boolean }): Promise<{ exists?: boolean; data?: string; size?: number }>;
-  karaokeCapability(): Promise<{ supported: boolean }>;
-  installModel(): Promise<void>;
-  addListener(name: 'modelProgress', handler: (event: { progress: number }) => void): Promise<PluginListenerHandle>;
 }>('OfflineFiles');
 
 export async function readPrivateFile(key: string) {

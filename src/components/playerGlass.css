@@ -46,78 +46,7 @@
 }
 .player-glass:focus-visible { outline: 2px solid #c68b95; outline-offset: 2px; }
 
-@keyframes pvPrismPulse {
-  0%, 100% { transform: scale(1); opacity: 0.78; }
-  50% { transform: scale(1.1); opacity: 1; }
-}
-
-@keyframes pvShimmerSweep {
-  0% { transform: translateX(-120%); }
-  100% { transform: translateX(220%); }
-}
-
-.pv-prism-sync {
-  animation: pvPrismPulse 1.35s ease-in-out infinite;
-}
-
-@keyframes pvRadioWave {
-  0%, 100% { opacity: 0.28; transform: scale(0.95); }
-  38% { opacity: 1; transform: scale(1.05); }
-  72% { opacity: 0.45; transform: scale(1); }
-}
-
-@keyframes pvRadioCore {
-  0%, 100% { opacity: 0.85; transform: scale(0.96); }
-  35% { opacity: 1; transform: scale(1.08); }
-}
-
-.pv-radio-core,
-.pv-radio-inner,
-.pv-radio-outer {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.pv-radio-core {
-  animation: pvRadioCore 1.5s ease-out infinite;
-}
-
-.pv-radio-inner {
-  animation: pvRadioWave 1.5s ease-out infinite;
-}
-
-.pv-radio-outer {
-  animation: pvRadioWave 1.5s ease-out 0.24s infinite;
-}
-
-.pv-shimmer-track {
-  position: relative;
-  overflow: hidden;
-}
-
-.pv-shimmer-track::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  width: 55%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), rgba(255, 184, 153, 0.28), transparent);
-  animation: pvShimmerSweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  pointer-events: none;
-}
-
-.pv-shimmer-fill {
-  background: linear-gradient(90deg, #FA2D48 0%, #FFB899 55%, #FFF6EE 100%);
-  background-size: 200% 100%;
-  animation: pvShimmerBar 1.5s linear infinite;
-}
-
-@keyframes pvShimmerBar {
-  0% { background-position: 100% 0; }
-  100% { background-position: -100% 0; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .player-glass { transition: none; }
   .player-glass:active { transform: none; }
-  .pv-prism-sync, .pv-shimmer-track::after, .pv-shimmer-fill, .pv-radio-core, .pv-radio-inner, .pv-radio-outer { animation: none; }
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { Mesh, Program, Renderer, Triangle, Vec3 } from 'ogl';
 import { fragment, vertex } from './voicePoweredOrbShaders';
 
-export default function VoicePoweredOrb({ analyserRef, matching }: { analyserRef: RefObject<AnalyserNode>; matching: boolean }) {
+export default function VoicePoweredOrb({ analyserRef, matching, micLevel }: { micLevel?: RefObject<number>; analyserRef: RefObject<AnalyserNode>; matching: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const matchingRef = useRef(matching);
   matchingRef.current = matching;
@@ -39,7 +39,7 @@ export default function VoicePoweredOrb({ analyserRef, matching }: { analyserRef
       const delta = last ? Math.min((now - last) / 1000, 0.05) : 0;
       last = now;
       const analyser = analyserRef.current;
-      let strength = 0;
+      let strength = motion.matches ? 0 : micLevel?.current ?? 0;
       if (analyser && !motion.matches) {
         analyser.getFloatTimeDomainData(samples);
         for (const sample of samples) strength += sample * sample;
@@ -77,7 +77,7 @@ export default function VoicePoweredOrb({ analyserRef, matching }: { analyserRef
       program.remove();
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
-  }, [analyserRef]);
+  }, [analyserRef, micLevel]);
 
   return <div ref={containerRef} className="veena-recognition-orb" aria-hidden="true" />;
 }

@@ -102,15 +102,15 @@ export function useVinylSeek(visible: boolean, playing: boolean, trackId: string
     // Unwrap the seam at ±π so a full turn can continue into another.
     const delta = Math.atan2(Math.sin(a-last), Math.cos(a-last));
     d.rotation += delta;
-    if (!d.active && Math.abs(d.rotation) < .085) return;
+    if (!d.active && Math.abs(d.rotation) < .028) return;
     angle.current += d.active ? delta : d.rotation;
     if (!d.active) {
-      hapticSelection();
       if (!d.scratch) {
         try { d.scratch = engine.startVinylScratch(); } catch { /* Seeking works without audio effects. */ }
       }
     }
     if (e.type === 'pointermove') d.scratch?.move(d.rotation, e.timeStamp - d.time);
+    if (!d.active) hapticSelection();
     d.time = e.timeStamp;
     d.active = suppressClick.current = true;
     d.target = Math.max(0, Math.min(duration, d.target + d.rotation * secondsPerTurn / turn));

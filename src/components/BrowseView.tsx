@@ -1,3 +1,4 @@
+import AssistantButton from './AssistantButton';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Play, Radio, Loader2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -175,9 +176,11 @@ export default function BrowseView({
       {/* HEADER */}
       <div className="flex items-start justify-between gap-3 pb-1">
         <div className="flex flex-col gap-1 short-land:flex-row short-land:items-baseline short-land:gap-3">
+          <div className="flex items-center gap-1">
           <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
             Browse
           </h1>
+          </div>
           <p className="text-xs md:text-sm text-white/50 font-medium">
             Global & regional charts, signature mixtapes, fresh releases, and live radio
           </p>
@@ -185,6 +188,7 @@ export default function BrowseView({
         {loadingFeed && (
           <Loader2 size={16} className="text-[#FA2D48] animate-spin shrink-0 mt-1" />
         )}
+        <AssistantButton />
       </div>
 
       {feedError && (

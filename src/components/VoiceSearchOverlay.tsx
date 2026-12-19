@@ -1,3 +1,4 @@
+import { reserveSearchMic } from './HandsFree';
 import { registerPlugin, type Plugin } from '@capacitor/core';
 import { engine } from '@/services/audioEngine';
 import { playVoiceSearchCue } from '@/services/haptics';
@@ -60,6 +61,8 @@ export default function VoiceSearchOverlay({ onClose, onSearch }: {
 
     async function listen() {
       try {
+        await reserveSearchMic(true);
+        if (canceled) return;
         const { granted } = await requestMicrophone();
         if (canceled) return;
         if (!granted) throw new Error('Allow microphone access to search by voice.');

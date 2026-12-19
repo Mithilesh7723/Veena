@@ -29,7 +29,6 @@
     "jsqr": "^1.4.0",
     "lucide-react": "^1.16.0",
     "ogl": "1.0.11",
-    "onnxruntime-web": "^1.31.1",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

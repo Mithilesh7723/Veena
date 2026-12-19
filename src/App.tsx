@@ -1,3 +1,7 @@
+import HandsFree from './components/HandsFree';
+import {buildPersonalizedHomeFeed} from './services/recommendationEngine';
+import {assistantCommand} from './services/assistantCommand';
+import {onRepeat} from './services/onRepeat';
 import { radioIntent, selectRadio } from './services/radioRanking';
 import { recordingAliases, sameRecording } from '@/services/recordingIdentity';
 import { Capacitor } from '@capacitor/core';
@@ -2637,6 +2641,48 @@ export default function App() {
               />
             </Suspense>
           </div>
+
+          {Capacitor.getPlatform() === 'android' && <HandsFree
+                offerSetup={!isLoadingLaunch && !isStandByActive && !anyModalActive && !fullscreen && activeTab === 'home' && !launcherShortcut && !isAndroidTv}
+                onCommand={text => {
+                  const cmd = assistantCommand(text);
+                  if (!cmd) return false;
+                  switch (cmd.type) {
+                    case 'resume': handlePlay(true); break;
+                    case 'pause': handlePause(true); break;
+                    case 'next': handleNextTrack(); break;
+                    case 'previous': handlePrevTrack(); break;
+                    case 'volume':
+                      changePlaybackVolume(/^\d+$/.test(cmd.value) ? Number(cmd.value)/100 :
+                        controlVolume.current + (['down','kam','कम'].includes(cmd.value) ? -.1 : .1));
+                      break;
+                    case 'search': setVoicePlayRequest({action:'playFromSearch',query:cmd.term,autoplay:true,openFullscreen:false}); break;
+                    case 'repeatList':
+                      void getHistory(1000).then(rows=>{
+                        const list=onRepeat(rows,likedIds);
+                        if(list.length)handlePlayAlbum(list,'On Repeat');
+                        else showPartyToast('On Repeat needs more listening history','info');
+                      });
+                      break;
+                    case 'suggest': {
+                      const upcoming = engine.queue.slice(engine.queueIndex+1).filter(t=>t.queueOrigin==='autoplay');
+                      if (upcoming.length) {
+                        selectQueuedTrack(engine.queue.indexOf(upcoming[Math.floor(Math.random()*upcoming.length)]));
+                      } else {
+                        const seq = ++voicePlaySeqRef.current;
+                        void buildPersonalizedHomeFeed().then(feed=>{
+                          if(seq!==voicePlaySeqRef.current)return;
+                          const picks=feed.recommendedTracks.filter(t=>t.id!==engine.currentTrack?.id);
+                          if(picks.length)handlePlaySingleTrack(picks[Math.floor(Math.random()*picks.length)]);
+                          else showPartyToast('No recommendations available yet','info');
+                        }).catch(()=>showPartyToast('Couldn’t find a recommendation','warning'));
+                      }
+                      break;
+                    }
+                  }
+                  return true;
+                }}
+          />}
 
           <div className={activeTab === 'search' ? 'h-full' : 'hidden'}>
             <Suspense fallback={null}>

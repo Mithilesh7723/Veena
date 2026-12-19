@@ -1,3 +1,5 @@
+import AssistantButton from './AssistantButton';
+import { reserveSearchMic } from './HandsFree';
 import { Capacitor } from '@capacitor/core';
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { Search, X, Loader2, Play, ListPlus, TrendingUp, Disc3, User2, ListMusic, Film } from 'lucide-react';
@@ -75,6 +77,11 @@ export default function SearchExplore({
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [recognition, setRecognition] = useState<RecognitionState | null>(null);
   const [voiceSearchOpen, setVoiceSearchOpen] = useState(false);
+  const usingSearchMic = !!recognition || voiceSearchOpen;
+  useEffect(() => {
+    if (!usingSearchMic) return;
+    return () => { void reserveSearchMic(false); };
+  }, [usingSearchMic]);
   const [voiceSearchRevision, setVoiceSearchRevision] = useState(0);
   const [recognizedSearch, setRecognizedSearch] = useState<{ query: string; title: string } | null>(null);
   const recognitionRequest = useRef<AbortController | null>(null);
@@ -366,6 +373,8 @@ export default function SearchExplore({
     setShowSuggestions(false);
     setRecognition({ phase: 'permission' });
     try {
+      await reserveSearchMic(true);
+      controller.signal.throwIfAborted();
       const { match, weakSignal } = await identifyNearbySong(
         controller.signal,
         (stream, config) => setRecognition({ phase: 'listening', stream, startedAt: performance.now(), ...config }),
@@ -419,9 +428,12 @@ export default function SearchExplore({
       {/* ========================================================= */}
       <div className="space-y-4 short-land:space-y-2 relative z-20">
         <div className="veena-search-heading">
+          <div className="flex items-center gap-1">
           <h1 className="text-2xl sm:text-3xl md:text-4xl short-land:text-xl font-extrabold tracking-tight text-white">
             Search
           </h1>
+          </div>
+          <div className="ml-auto flex items-center gap-1">
           {songRecognitionUrl && (
             <button
               type="button"
@@ -433,6 +445,8 @@ export default function SearchExplore({
               <span>What’s this song?</span>
             </button>
           )}
+            <AssistantButton />
+          </div>
         </div>
         {recognition && (
           <SongRecognitionOverlay state={recognition} onClose={closeRecognition} onRetry={() => void handleIdentifySong()} />

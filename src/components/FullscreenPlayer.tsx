@@ -1,3 +1,4 @@
+import AssistantButton from './AssistantButton';
 import LyricsPicker from './LyricsPicker';
 import { readingLabel, scriptOf, type DisplayScript } from '@/services/lyricDisplay';
 import './playerGlass.css';
@@ -15,7 +16,6 @@ import { getQualityPillLabel, isLiveRadioTrack, type PlayerState, type LyricLine
 import { hapticMedium, hapticLight, hapticSuccess, hapticSelection, hapticVolumeTick } from '@/services/haptics';
 import KaraokeEntrance from './ui/KaraokeEntrance';
 import KaraokeWave from './ui/KaraokeWave';
-import PureVoiceEmblem from './ui/PureVoiceEmblem';
 import { lyricsSearchTitle, searchLyricsCandidates, type LyricCandidate } from '@/services/lyricsApi';
 import { sleepTimerService, type SleepTimerOption } from '@/services/sleepTimer';
 import { usePlaybackProgress } from '@/services/playbackProgress';
@@ -24,14 +24,6 @@ import MusicalWaves from '@/components/ui/MusicalWaves';
 import MarqueeText from '@/components/ui/MarqueeText';
 import DownloadIndicator from '@/components/ui/DownloadIndicator';
 import { engine } from '@/services/audioEngine';
-import type { KaraokeEngineMode } from '@/services/karaokeAiSession';
-import {
-  downloadKaraokeAiPack,
-  getKaraokeAiStatus,
-  refreshKaraokeAiStatus,
-  subscribeKaraokeAiStatus,
-  type KaraokeAiPackStatus,
-} from '@/services/karaokeAiPack';
 
 interface FullscreenPlayerProps {
   state: PlayerState;
@@ -140,28 +132,9 @@ export default function FullscreenPlayer({
   const stopCue = useRef<(() => void) | undefined>();
   const [karaokePending, setKaraokePending] = useState(false);
   const [karaokeMessage, setKaraokeMessage] = useState('');
-  const [karaokeMode, setKaraokeMode] = useState<KaraokeEngineMode>(() => engine.karaokeMode);
-  const [aiPackStatus, setAiPackStatus] = useState<KaraokeAiPackStatus>(() => getKaraokeAiStatus());
-  const [showAiPrompt, setShowAiPrompt] = useState(false);
   const karaokeRequest = useRef(0);
   const karaokeEnabled = engine.karaokeEnabled;
 
-  useEffect(() => {
-    const unsubMode = engine.subscribeKaraokeMode((mode, detail) => {
-      setKaraokeMode(mode);
-      if (detail && mode !== 'preparing-ai') setKaraokeMessage(detail);
-    });
-    const unsubPack = subscribeKaraokeAiStatus(setAiPackStatus);
-    void refreshKaraokeAiStatus();
-    return () => {
-      unsubMode();
-      unsubPack();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!karaokeEnabled) setShowAiPrompt(false);
-  }, [karaokeEnabled]);
   useEffect(() => {
     if (karaokeEnabled && followLyrics.current && lyrics.length) {
       followLyrics.current = false;
@@ -260,30 +233,6 @@ export default function FullscreenPlayer({
     }
     return () => { karaokeRequest.current++; stopCue.current?.(); };
   }, [currentTrack?.id]);
-
-  const handleToggleAiEnhance = async () => {
-    hapticSelection();
-    if (!aiPackStatus.downloaded) {
-      setShowAiPrompt(true);
-      return;
-    }
-    const wantAi = !(aiPackStatus.preferred && (karaokeMode === 'ai' || karaokeMode === 'preparing-ai'));
-    setKaraokeMessage('');
-    await engine.setKaraokeAiActive(wantAi);
-  };
-
-  const handleConfirmAiDownload = async () => {
-    hapticSelection();
-    const requestedId = currentTrack?.id;
-    const ok = await downloadKaraokeAiPack();
-    if (ok) {
-      hapticSuccess();
-      setShowAiPrompt(false);
-      if (engine.karaokeEnabled && requestedId === engine.currentTrack?.id) {
-        await engine.setKaraokeAiActive(true);
-      }
-    }
-  };
 
   useEffect(() => {
     if (!karaokeMessage) return;
@@ -705,6 +654,7 @@ export default function FullscreenPlayer({
               <div
                 onClick={() => {
                   hapticSelection();
+                  if (!isFlipped) engine.primeVinylScratch();
                   setIsFlipped((prev) => !prev);
                 }}
                 className="relative w-[min(65vw,240px)] h-[min(65vw,240px)] sm:w-64 sm:h-64 md:w-[min(46vh,300px)] md:h-[min(46vh,300px)] lg:w-80 lg:h-80 short-land:w-[min(56vh,210px)] short-land:h-[min(56vh,210px)] cursor-pointer select-none"
@@ -752,7 +702,7 @@ export default function FullscreenPlayer({
                   {/* BACK: 3D Rotating Analog Vinyl Record */}
                   <div
                     className={cn(
-                      'absolute inset-0 rounded-full overflow-hidden p-2',
+                      'absolute inset-0 rounded-full overflow-visible p-2',
                       'bg-gradient-to-b from-[#222226] via-[#111113] to-[#08080a]',
                       'shadow-[0_24px_70px_rgba(0,0,0,0.95)] ring-2 ring-white/10',
                       '[transform:rotateY(180deg)]'
@@ -796,11 +746,22 @@ export default function FullscreenPlayer({
                     </div>
 
                     <div ref={vinyl.label} hidden className="absolute bottom-[15%] left-1/2 -translate-x-1/2 z-30 rounded-full bg-black/85 px-3 py-1.5 text-xs font-medium tabular-nums text-white/95 whitespace-pre ring-1 ring-white/15 pointer-events-none" />
-                    {/* Stylized Tonearm Over Disc */}
-                    <div className="absolute top-2 right-2 w-14 h-24 sm:w-16 sm:h-28 pointer-events-none z-20">
-                      <div className="w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-full bg-gradient-to-br from-[#997A15] to-[#FFE082] shadow-md border border-white/40 absolute top-0 right-0" />
-                      <div className="w-0.5 h-16 sm:h-20 bg-gradient-to-b from-[#FFE082] to-[#888888] shadow-sm transform rotate-[32deg] origin-top-right absolute top-2 right-1.5" />
-                      <div className="w-2.5 h-2 sm:w-3 sm:h-2 rounded-sm bg-[#FA2D48] shadow-sm absolute bottom-4 left-4 transform rotate-[32deg]" />
+                    <div aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 z-20 origin-[94%_10%] motion-safe:transition-transform motion-safe:duration-500 motion-safe:ease-out"
+                      style={{ transform: `rotate(${isPlaying && isFlipped ? 10 : -14}deg)` }}>
+                      <div className="absolute inset-0 origin-[94%_10%] motion-safe:transition-transform motion-safe:duration-200"
+                        style={{ transform: `rotate(${isPlaying ? 14 * currentDisplayProgress : 0}deg)`,
+                          transitionDuration: vinyl.preview == null ? undefined : '0ms' }}>
+                        <svg viewBox="0 0 200 200" className="size-full" fill="none">
+                          <path d="M188 14V99Q188 106 183 111L175 119" stroke="#0009" strokeWidth="3" transform="translate(-1 1)" />
+                          <path d="M188 14V99Q188 106 183 111L175 119" stroke="#d7cabc" strokeWidth="1.65" />
+                          <path d="M179 115L171 123" stroke="#272528" strokeWidth="5" />
+                          <path d="M174 120L171 123" stroke="#dab87c" strokeWidth="4" />
+                        </svg>
+                      </div>
+                      <span className="absolute left-[94%] top-[10%] size-[5.5%] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#201f20] ring-1 ring-[#d7cabc]/70 grid place-items-center">
+                        <span className="size-1/3 rounded-full bg-[#dab87c]" />
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1062,45 +1023,7 @@ export default function FullscreenPlayer({
               </button>
             )}
             {karaokeEnabled && !karaokePending && <KaraokeWave playing={isPlaying && !isBuffering} />}
-            {aiPackStatus.supported && !isLiveStream && karaokeEnabled && !karaokePending && (() => {
-              const safeProgress = Number.isFinite(aiPackStatus.progress) ? aiPackStatus.progress : 0;
-              const pvSyncing = aiPackStatus.downloading || karaokeMode === 'preparing-ai';
-              const pvActive = aiPackStatus.downloaded && karaokeMode === 'ai';
-              const pvState = pvSyncing ? 'syncing' : pvActive ? 'active' : 'idle';
-              const pvLabel = aiPackStatus.downloading
-                ? `${safeProgress}%`
-                : karaokeMode === 'preparing-ai'
-                  ? 'Syncing'
-                  : pvActive
-                    ? 'PureVoice · ON'
-                    : 'PureVoice';
-              return (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleAiEnhance()}
-                  aria-pressed={aiPackStatus.downloaded && (karaokeMode === 'ai' || karaokeMode === 'preparing-ai')}
-                  aria-label="Toggle PureVoice isolation"
-                  title={
-                    !aiPackStatus.downloaded
-                      ? 'Veena Voice Separation — Flare Acoustic Engine (~34 MB offline)'
-                      : pvActive
-                        ? 'PureVoice Active — tap for Studio DSP'
-                        : karaokeMode === 'preparing-ai'
-                          ? 'Syncing PureVoice…'
-                          : 'Studio DSP Active — tap for PureVoice'
-                  }
-                  className={cn(
-                    'ml-auto shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium tracking-tight border transition-all active:scale-95',
-                    pvSyncing && 'pv-shimmer-track bg-white/[0.08] border-white/20 text-white/95',
-                    !pvSyncing && pvActive && 'bg-[#FA2D48]/14 border-[#FA2D48]/40 text-[#fff0ea]',
-                    !pvSyncing && !pvActive && 'bg-white/[0.05] border-white/12 text-white/70 hover:text-white hover:border-white/25'
-                  )}
-                >
-                  <PureVoiceEmblem size={13} state={pvState} />
-                  <span className="whitespace-nowrap">{pvLabel}</span>
-                </button>
-              );
-            })()}
+            <AssistantButton player />
           </div>
           {karaokeMessage && <p role="status" className="text-[11px] text-white/70 truncate">{karaokeMessage}</p>}
         </div>
@@ -1562,101 +1485,6 @@ export default function FullscreenPlayer({
       </div>
     </div>
 
-      {aiPackStatus.supported && !isLiveStream && showAiPrompt && karaokeEnabled && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-black/65 backdrop-blur-md"
-          onClick={() => {
-            if (!aiPackStatus.downloading) setShowAiPrompt(false);
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-[#0D0D11]/95 backdrop-blur-2xl border border-white/12 p-5 shadow-2xl space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <PureVoiceEmblem
-                  size={24}
-                  state={aiPackStatus.downloading ? 'syncing' : 'active'}
-                />
-                <div className="space-y-0.5 min-w-0">
-                  <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#ffb899]/80">
-                    Flare Acoustic Engine
-                  </p>
-                  <h3 className="text-base font-bold text-white tracking-tight">
-                    Veena Voice Separation
-                  </h3>
-                </div>
-              </div>
-              {!aiPackStatus.downloading && (
-                <button
-                  type="button"
-                  onClick={() => setShowAiPrompt(false)}
-                  aria-label="Close"
-                  className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center text-white/60 hover:text-white transition-colors shrink-0"
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </div>
-
-            <p className="text-xs leading-relaxed text-white/70">
-              Download Open-Unmix UMX-HQ (~34 MB) once. PureVoice reduces vocals on your device as the song plays.
-            </p>
-
-            {aiPackStatus.downloading && (() => {
-              const pct = Number.isFinite(aiPackStatus.progress) ? Math.max(0, Math.min(100, aiPackStatus.progress)) : 0;
-              return (
-              <div className="space-y-1.5">
-                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className="h-full pv-shimmer-fill transition-all duration-200"
-                    style={{ width: `${Math.max(6, pct)}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-white/60">
-                  <span>Setting up offline voice pack…</span>
-                  <span className="font-mono text-white/85">{pct}%</span>
-                </div>
-              </div>
-              );
-            })()}
-
-            {aiPackStatus.error && (
-              <p className="text-xs text-[#ff637b] bg-[#FA2D48]/10 border border-[#FA2D48]/25 rounded-xl px-3 py-2">
-                {aiPackStatus.error}
-              </p>
-            )}
-
-            <div className="flex items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={aiPackStatus.downloading}
-                onClick={() => void handleConfirmAiDownload()}
-                className="flex-1 py-2.5 px-4 rounded-2xl bg-white text-black font-semibold text-xs hover:bg-white/90 active:scale-[0.98] disabled:opacity-50 transition-all"
-              >
-                {aiPackStatus.downloading
-                  ? `Installing (${Number.isFinite(aiPackStatus.progress) ? aiPackStatus.progress : 0}%)`
-                  : aiPackStatus.error
-                    ? 'Retry Download (~34 MB)'
-                    : 'Download (~34 MB)'}
-              </button>
-              {!aiPackStatus.downloading && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    hapticLight();
-                    setShowAiPrompt(false);
-                  }}
-                  className="py-2.5 px-3.5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 text-xs font-medium text-white/75 active:scale-[0.98] transition-all"
-                >
-                  Use DSP
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

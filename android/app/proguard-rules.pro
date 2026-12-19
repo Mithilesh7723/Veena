@@ -28,3 +28,8 @@
 -dontwarn android.support.v4.media.**
 -keep class androidx.media.** { *; }
 -dontwarn androidx.media.**
+
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+-dontwarn java.awt.**
+-dontwarn javax.swing.**

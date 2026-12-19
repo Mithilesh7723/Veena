@@ -50,22 +50,16 @@ function designBiquad(type, freq, q, gainDb, sr) {
 }
 
 class KaraokeDspProcessor extends AudioWorkletProcessor {
-  static get parameterDescriptors() {
-    return [
-      { name: 'karaokeMix', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-    ];
-  }
-
   constructor() {
     super();
     const sr = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 44100;
 
     // Mid vocal suppression + medium-low warmth + upper air
     this.midFilters = [
-      designBiquad('lowshelf', 150, 0.75, -0.8, sr),
-      designBiquad('peaking', 470, 0.85, -18.5, sr),
+      designBiquad('lowshelf', 145, 0.75, -1.6, sr),
+      designBiquad('peaking', 510, 0.96, -16.5, sr),
       designBiquad('peaking', 1400, 0.65, -24.0, sr),
-      designBiquad('peaking', 3350, 0.85, -15.5, sr),
+      designBiquad('peaking', 3150, 0.95, -14.0, sr),
       designBiquad('highshelf', 6500, 0.75, 2.6, sr),
     ];
 
@@ -73,16 +67,17 @@ class KaraokeDspProcessor extends AudioWorkletProcessor {
     this.sideFilters = [
       designBiquad('lowshelf', 155, 0.707, -0.5, sr),
       designBiquad('peaking', 1800, 0.65, 1.5, sr),
-      designBiquad('highshelf', 5800, 0.707, 2.4, sr),
+      designBiquad('highshelf', 6200, 0.707, 2.0, sr),
     ];
 
-    this.currentMix = 0;
+    this.centerBlend = .055;
+    this.blendSamples = sr * .22;
     this.midEnv = 0.05;
     this.sideEnv = 0.02;
     this.envAlpha = 1 - Math.exp(-1 / (sr * 0.14));
   }
 
-  process(inputs, outputs, parameters) {
+  process(inputs, outputs) {
     const input = inputs[0];
     const output = outputs[0];
     if (!input || !input.length || !output || output.length < 2) return true;
@@ -93,36 +88,17 @@ class KaraokeDspProcessor extends AudioWorkletProcessor {
     const dstR = output[1];
     const len = srcL.length;
 
-    const targetMix = parameters.karaokeMix[0] ?? 0;
-    const prevMix = this.currentMix;
-    this.currentMix += 0.28 * (targetMix - this.currentMix);
-
-    if (this.currentMix < 0.002 && targetMix === 0) {
-      for (let i = 0; i < len; i++) {
-        dstL[i] = srcL[i];
-        dstR[i] = srcR[i];
-      }
-      return true;
-    }
-
-    // Reset filter states cleanly when engaging from full bypass
-    if (prevMix < 0.002 && targetMix > 0) {
-      for (let c = 0; c < this.midFilters.length; c++) {
-        this.midFilters[c].z1 = 0;
-        this.midFilters[c].z2 = 0;
-      }
-      for (let c = 0; c < this.sideFilters.length; c++) {
-        this.sideFilters[c].z1 = 0;
-        this.sideFilters[c].z2 = 0;
-      }
-    }
-
     const mChain = this.midFilters;
     const sChain = this.sideFilters;
-    const mixStep = (this.currentMix - prevMix) / len;
     const alpha = this.envAlpha;
     let mEnv = this.midEnv;
     let sEnv = this.sideEnv;
+
+    // Estimate stereo width once per render block. Keep a quiet, stable center
+    // bed so percussion and melody do not disappear with every stereo accent.
+    const width = Math.sqrt((sEnv + 1e-9) / (mEnv + 1e-9));
+    const targetCenter = .045 + .115 / (1 + (width / .065) ** 2);
+    const centerStep = (targetCenter - this.centerBlend) * (1 - Math.exp(-len / this.blendSamples)) / len;
 
     for (let i = 0; i < len; i++) {
       const l = srcL[i];
@@ -152,18 +128,13 @@ class KaraokeDspProcessor extends AudioWorkletProcessor {
         sWet = y;
       }
 
-      // Gentle mono-source guard so near-mono uploads still keep audible accompaniment
-      const stereoRatio = Math.sqrt((sEnv + 1e-9) / (mEnv + 1e-9));
-      if (stereoRatio < 0.10) {
-        const monoFloor = 0.22 * (1 - stereoRatio / 0.10);
-        mWet += monoFloor * (mid - mWet);
-      }
+      this.centerBlend += centerStep;
+      mWet += this.centerBlend * (mid - mWet);
 
-      const mix = prevMix + (i + 1) * mixStep;
       const wetL = 0.83 * (mWet + sWet);
       const wetR = 0.83 * (mWet - sWet);
-      dstL[i] = l + mix * (softPeak(wetL) - l);
-      dstR[i] = r + mix * (softPeak(wetR) - r);
+      dstL[i] = softPeak(wetL);
+      dstR[i] = softPeak(wetR);
     }
 
     this.midEnv = mEnv;
