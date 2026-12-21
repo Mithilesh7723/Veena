@@ -9,7 +9,7 @@ const bundle=await build({
       export const saavnSearchArtists=async()=>[{title:'Kumar Sanu',id:'other'},{title:'Kishore Kumar',id:'art_42'}];
       export const loadCatalogArtistDetails=async artist=>({tracks:globalThis.catalog[artist.id]});
       export const searchAll=async term=>{globalThis.term=term;return globalThis.hits};
-      export const fetchTrendingTracks=null,relevance=null,saavnGetAlbumDetails=null,saavnSearchAlbums=null;
+      export const fetchTrendingTracks=null,relevance=null,saavnGetAlbumDetails=async id=>globalThis.details[id],saavnSearchAlbums=async()=>globalThis.albums;
     `}));
   }}]
 });
@@ -30,3 +30,18 @@ assert.equal(globalThis.term,'kishore kumar');
 globalThis.hits=[rows[0]];
 assert.equal(await resolve(req,'high'),null);
 console.log('Artist identity, duets, deduplication, fallback and unrelated results passed');
+
+globalThis.albums=[{title:'Mirzapur',songCount:1,id:'single'},{title:'Mirzapur',songCount:12,id:'series'}];
+const song={id:'v',title:'Vaaroon',album:'Mirzapur',artist:'Anand Bhaskar'};
+globalThis.details={series:{tracks:[song]}};
+const source={action:'playFromSearch',query:'Play any song of Mirzapur',autoplay:true};
+assert.equal((await resolve(source,'high')).results[0].id,'v');
+assert.equal((await resolve({...source,query:'Mirzapur',focus:'soundtrack'},'high')).results[0].id,'v');
+globalThis.details={};
+globalThis.hits=[{...song,title:'Mirzapur Trailer'}, {...song,album:'Mirzapur Ke Munna',title:'Mirzapur Ke Munna'},song];
+assert.deepEqual((await resolve(source,'high')).results,[song]);
+globalThis.hits=[];
+assert.equal(await resolve(source,'high'),null);
+assert.equal(globalThis.term,'mirzapur soundtrack');
+assert.equal(await resolve(source,'high',AbortSignal.abort()),null);
+console.log('Soundtrack album, singles, incomplete metadata, trailer and cancellation checks passed');

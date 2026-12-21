@@ -22,6 +22,51 @@ public class VoiceSearchPlugin extends Plugin {
     private SpeechRecognizer recognizer;
     private PluginCall pending;
     private int session;
+    private SearchInput input;
+
+    // Android 13+ recognizers can receive a PCM stream instead of opening their own microphone.
+    private static final class SearchInput implements java.io.Closeable {
+        final android.os.ParcelFileDescriptor[] pipe=android.os.ParcelFileDescriptor.createPipe();
+        final android.media.AudioRecord mic;
+        volatile boolean stopped;
+        SearchInput() throws java.io.IOException {
+            try {
+                mic=new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    16000,android.media.AudioFormat.CHANNEL_IN_MONO,android.media.AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(16000,android.media.AudioRecord.getMinBufferSize(16000,16,2)*2));
+            }catch(RuntimeException error){closePipe();throw error;}
+        }
+        void start(Intent intent){
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE,pipe[0]);
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT,1);
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE,16000);
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING,android.media.AudioFormat.ENCODING_PCM_16BIT);
+            mic.startRecording();
+            if(mic.getRecordingState()!=android.media.AudioRecord.RECORDSTATE_RECORDING)throw new IllegalStateException();
+            new Thread(()->{
+                try(java.io.OutputStream out=new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])){
+                    byte[] data=new byte[1600];
+                    int remaining=16000*2*10;
+                    while(!stopped && remaining>0){
+                        int n=mic.read(data,0,data.length);
+                        if(n<=0||stopped)break;
+                        remaining-=n;
+                        out.write(data,0,n);
+                    }
+                }catch(java.io.IOException|RuntimeException ignored){}
+                finally{mic.release();}
+            },"VeenaSearchCapture").start();
+        }
+        void finish(){ stopped=true; }
+        void closePipe(){
+            for(android.os.ParcelFileDescriptor fd:pipe)try{fd.close();}catch(java.io.IOException ignored){}
+        }
+        public void close(){
+            stopped=true;
+            try{mic.stop();}catch(RuntimeException ignored){}
+            closePipe();
+        }
+    }
 
     @PluginMethod
     public void start(PluginCall call) {
@@ -48,7 +93,7 @@ public class VoiceSearchPlugin extends Plugin {
             boolean assistant = call.getBoolean("assistant", false);
             boolean retry = call.getBoolean("fallback", false);
             // Prefer the system multilingual service for the assistant. Retry locally.
-            recognizer = (assistant ? retry : !retry) && android.os.Build.VERSION.SDK_INT >= 31
+            recognizer = retry && android.os.Build.VERSION.SDK_INT >= 31
                     && SpeechRecognizer.isOnDeviceRecognitionAvailable(getContext())
                     ? SpeechRecognizer.createOnDeviceSpeechRecognizer(getContext())
                     : SpeechRecognizer.createSpeechRecognizer(getContext());
@@ -58,6 +103,11 @@ public class VoiceSearchPlugin extends Plugin {
                 private long lastChange, lastVoice;
                 private boolean ended, ready;
                 private final android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
+                private final Runnable finishSearch=()->{
+                    if(pending!=call || input==null)return;
+                    input.finish();
+                    try{recognizer.stopListening();}catch(RuntimeException ignored){}
+                };
                 private final Runnable shortCommand=new Runnable(){
                     @Override public void run(){
                         if(pending!=call||ended||partial.isEmpty())return;
@@ -133,6 +183,11 @@ public class VoiceSearchPlugin extends Plugin {
                     if(pending!=call)return;
                     String prefix = segments.isEmpty() ? "" : android.text.TextUtils.join(" ", segments) + " ";
                     String update = firstMatch(results);
+                    if(input!=null && !update.isEmpty() && !update.equals(partial)){
+                        partial=update;
+                        main.removeCallbacks(finishSearch);
+                        main.postDelayed(finishSearch,1500);
+                    }
                     if(assistant && !update.equals(partial)){
                         main.removeCallbacks(shortCommand);
                         lastChange=SystemClock.elapsedRealtime();
@@ -148,6 +203,9 @@ public class VoiceSearchPlugin extends Plugin {
                 @Override public void onResults(Bundle results) {
                     if (pending != call) return;
                     String text = firstMatch(results);
+                    // Some providers discard their last transcript at external audio EOF.
+                    // Search may use that text, but never execute assistant actions with it.
+                    if(!assistant && input!=null && text.isEmpty())text=partial;
                     // Some services send committed segments followed by a separate final tail.
                     if (assistant && !segments.isEmpty()) {
                         String prefix = android.text.TextUtils.join(" ", segments);
@@ -185,6 +243,10 @@ public class VoiceSearchPlugin extends Plugin {
                 @Override public void onError(int error) {
                     if (pending != call) return;
                     main.removeCallbacks(shortCommand);
+                    if(!assistant && input!=null && !partial.isEmpty() &&
+                       (error==SpeechRecognizer.ERROR_NO_MATCH || error==SpeechRecognizer.ERROR_SPEECH_TIMEOUT)){
+                        onResults(new Bundle());return;
+                    }
                     if(assistant && !segments.isEmpty() &&
                        (error==SpeechRecognizer.ERROR_NO_MATCH || error==SpeechRecognizer.ERROR_SPEECH_TIMEOUT)){
                         onEndOfSegmentedSession();return;
@@ -251,6 +313,15 @@ public class VoiceSearchPlugin extends Plugin {
                     intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
                 }
             }
+            if(!assistant&&!retry&&android.os.Build.VERSION.SDK_INT>=33){
+                try{
+                    input=new SearchInput();
+                    input.start(intent);
+                }catch(java.io.IOException|RuntimeException failed){
+                    if(input!=null){input.close();input.mic.release();input=null;}
+                    intent.removeExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE);
+                }
+            }
             recognizer.startListening(intent);
         } catch (RuntimeException error) {
             clearRecognizer();
@@ -261,7 +332,10 @@ public class VoiceSearchPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            if (recognizer != null && session == call.getInt("session", 0)) recognizer.stopListening();
+            if (recognizer != null && session == call.getInt("session", 0)) {
+                if(input!=null)input.finish();
+                recognizer.stopListening();
+            }
             call.resolve();
         });
     }
@@ -289,6 +363,7 @@ public class VoiceSearchPlugin extends Plugin {
     }
 
     private void clearRecognizer() {
+        if(input!=null){input.close();input=null;}
         pending = null;
         if (recognizer != null) {
             recognizer.destroy();

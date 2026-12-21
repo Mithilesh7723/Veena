@@ -66,6 +66,7 @@ import { precacheAppImages } from '@/services/imageOfflineCache';
 import { sleepTimerService } from '@/services/sleepTimer';
 import { handleBackGesture, subscribeBackHandlerCount } from '@/services/backHandler';
 import { LauncherShortcuts, readLauncherPosition, saveLauncherPosition, type LauncherShortcut } from '@/services/launcherShortcuts';
+import { musicSource } from '@/services/assistant/artist';
 import { cleanVoiceQuery, resolveVoiceSearchResults, type VoicePlayRequest } from '@/services/voicePlayResolver';
 import type { PlayerState, Track, LyricLine, AudioQuality, PartyPeer, Playlist } from '@/types/music';
 
@@ -2471,7 +2472,7 @@ export default function App() {
     try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
   };
 
-  async function prepareAssistantSong(cmd:AssistantAction,signal?:AbortSignal,catalog?:'outside'|'different') {
+  async function prepareAssistantSong(cmd:AssistantAction,signal?:AbortSignal,catalog?:'outside'|'different',spoken='') {
     const seq=++voicePlaySeqRef.current;
     const blocked:Track[]=catalog&&engine.currentTrack?[engine.currentTrack]:[];
     if(catalog==='outside'){
@@ -2492,13 +2493,21 @@ export default function App() {
     };
     if(cmd.type==='suggest')return discover();
     if(cmd.type!=='mood'&&cmd.type!=='namedArtist'&&cmd.type!=='search')return null;
-    const resolved=cmd.type==='mood'?await resolveMood(cmd.mood,engine.quality,undefined,signal):
+    const soundtrack=cmd.type==='search'?cmd.term.match(/^soundtrack (.+)$/i)?.[1]:undefined;
+    const source=soundtrack||(cmd.type==='search'||cmd.type==='namedArtist'?musicSource(spoken):undefined);
+    const resolved=source?await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
+      query:source,focus:soundtrack?'soundtrack':'source'},engine.quality,signal):cmd.type==='mood'?await resolveMood(cmd.mood,engine.quality,undefined,signal):
       await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
         query:cmd.type==='namedArtist'?cmd.name:cmd.term,
         ...(cmd.type==='namedArtist'?{artist:cmd.name,focus:'artistMix'}:{})},engine.quality,signal);
     if(seq!==voicePlaySeqRef.current||signal?.aborted)return null;
     const results=resolved?.results.filter(eligible);
     if(!results?.length||!resolved)return catalog?discover():null;
+    if(source && results.length>1){
+      const choices=results.filter(t=>!engine.currentTrack||!sameRecording(engine.currentTrack,t));
+      const selected=choices[Math.floor(Math.random()*choices.length)];
+      if(selected)results.unshift(...results.splice(results.indexOf(selected),1));
+    }
     const song=results[0];
     return {title:song.title.slice(0,110),play:()=>{
       if(seq!==voicePlaySeqRef.current)return false;

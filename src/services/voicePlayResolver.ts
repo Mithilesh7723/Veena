@@ -1,4 +1,4 @@
-import { artistName, artistTracks } from './assistant/artist';
+import { artistName, artistTracks, musicSource } from './assistant/artist';
 import {
   fetchTrendingTracks,
   loadCatalogArtistDetails,
@@ -66,6 +66,36 @@ export async function resolveVoiceSearchResults(
   const title = cleanVoiceQuery(request.title || '');
   const artist = cleanVoiceQuery(request.artist || '');
   const album = cleanVoiceQuery(request.album || '');
+
+  const source=focus==='source'||focus==='soundtrack'?cleaned:!focus?musicSource(cleaned):undefined;
+  if(source){
+    const key=(v:string)=>v.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu,' ').trim();
+    const name=key(source);
+    if(!name||signal?.aborted)return null;
+    const matches=(v:string)=>(' '+key(v)+' ').includes(' '+name+' ');
+    const musical=(v:string)=>!/\b(?:trailer|teaser|dialogues?|recap|review|interview|reaction|explained|full episode|web series download)\b/i.test(v);
+    const albums=await saavnSearchAlbums(source,10,signal).catch(()=>[]);
+    if(signal?.aborted)return null;
+    const candidates=albums.filter(a=>matches(a.title)&&musical(a.title)&&
+      (key(a.title)===name||/\b(?:soundtrack|series|season|ost|film|score|original)\b/i.test(a.title)));
+    const albumMatch=candidates.find(a=>key(a.title)===name && (a.songCount??0)>1) ??
+      candidates.find(a=>key(a.title)===name) ?? candidates[0];
+    const usable=(t:SearchResult)=>t.id&&t.title&&musical(t.title)&&!(t.duration>900);
+    if(albumMatch){
+      const detail=await saavnGetAlbumDetails(albumMatch.id,quality).catch(()=>null);
+      if(signal?.aborted)return null;
+      const tracks=detail?.tracks?.filter(usable);
+      if(tracks?.length)return {results:tracks,resolvedQuery:albumMatch.title};
+    }
+    const hits=await searchAll(source,quality,signal).catch(()=>[]);
+    if(signal?.aborted)return null;
+    const select=(rows:SearchResult[])=>rows.filter(t=>usable(t)&&((matches(t.album||'')&&(key(t.album)===name||/\b(?:from|soundtrack|season|original|movie|series|ost)\b/i.test(t.album)))||
+      (matches(t.title)&&/\b(?:song|soundtrack|ost|theme|from|music|audio|lyrics|bgm|score)\b/i.test(t.title))));
+    let results=select(hits);
+    if(!results.length&&focus!=='soundtrack')results=artistTracks(hits,source);
+    if(!results.length)results=select(await searchAll(source+' soundtrack',quality,signal).catch(()=>[]));
+    return !signal?.aborted&&results.length?{results,resolvedQuery:source}:null;
+  }
 
   if (focus==='artistmix' && artist) {
     const candidates=await saavnSearchArtists(artist,6,signal).catch(()=>[]);

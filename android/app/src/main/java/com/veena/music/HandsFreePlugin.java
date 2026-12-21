@@ -16,6 +16,7 @@ public class HandsFreePlugin extends Plugin {
     private SoundPool sounds;
     @Override public void load() {
         ref = new WeakReference<>(this);
+        WakeService.restore(getContext());
         sounds = new SoundPool.Builder().setMaxStreams(1).setAudioAttributes(
             new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
@@ -78,7 +79,18 @@ public class HandsFreePlugin extends Plugin {
     @PluginMethod public void foreground(PluginCall call){
         getActivity().runOnUiThread(()->{hidePanel(true);openApp();call.resolve();});
     }
-    @Override protected void handleOnResume(){hidePanel(true);}
+    @Override protected void handleOnPause(){
+        WakeService.foreground=false;
+        if(!WakeService.background)getContext().stopService(new Intent(getContext(),WakeService.class));
+    }
+    @Override protected void handleOnResume(){
+        WakeService.foreground=true;
+        hidePanel(true);
+        if((WakeService.inApp||WakeService.background)&&ContextCompat.checkSelfPermission(getContext(),android.Manifest.permission.RECORD_AUDIO)==0){
+            try{ContextCompat.startForegroundService(getContext(),new Intent(getContext(),WakeService.class));}
+            catch(RuntimeException ignored){event("error");}
+        }
+    }
     private void openApp() {
         android.app.Activity a = getActivity();
         if (a == null || a.hasWindowFocus() || a.isFinishing() || a.isDestroyed()
@@ -93,12 +105,15 @@ public class HandsFreePlugin extends Plugin {
         HandsFreePlugin p = ref.get();
         if (p == null || p.getActivity() == null) return;
         p.getActivity().runOnUiThread(() -> {
+            if("wake".equals(state)&&!WakeService.allowed()){WakeService.awaiting=false;return;}
             if ("wake".equals(state)) p.showOnWake();
             if ("off".equals(state)||"expired".equals(state)) p.hidePanel(true);
             if ("wake".equals(state) && p.getBridge().getWebView() instanceof PlaybackWebView)
                 ((PlaybackWebView)p.getBridge().getWebView()).wakeForPlayback();
             JSObject data = new JSObject();
             data.put("state",state);
+            data.put("inApp",WakeService.inApp);
+            data.put("background",WakeService.background);
             data.put("floating",p.panel!=null);
             p.notifyListeners("wakeState",data);
         });
@@ -109,15 +124,20 @@ public class HandsFreePlugin extends Plugin {
         data.put("canOpen", android.provider.Settings.canDrawOverlays(getContext()));
         data.put("granted", ContextCompat.checkSelfPermission(getContext(), android.Manifest.permission.RECORD_AUDIO)
             == android.content.pm.PackageManager.PERMISSION_GRANTED);
-        data.put("enabled", getContext().getSharedPreferences("veena-assistant", 0)
-            .getBoolean("handsFree", false));
+        data.put("inApp",WakeService.inApp);
+        data.put("background",WakeService.background);
+        data.put("enabled",WakeService.inApp||WakeService.background);
         call.resolve(data);
     }
     @PluginMethod public void enable(PluginCall call) {
+        boolean app=call.getBoolean("inApp",true), bg=call.getBoolean("background",false);
+        boolean priorApp=WakeService.inApp,priorBg=WakeService.background;
         try {
-            ContextCompat.startForegroundService(getContext(), new Intent(getContext(),WakeService.class));
+            WakeService.configure(getContext(),app,bg);
+            if(app||bg)ContextCompat.startForegroundService(getContext(),new Intent(getContext(),WakeService.class));
+            else getContext().stopService(new Intent(getContext(),WakeService.class));
             call.resolve();
-        } catch (Exception e) { call.reject("Open Veena and allow microphone access."); }
+        } catch (Exception e) { WakeService.configure(getContext(),priorApp,priorBg); call.reject("Open Veena and allow microphone access."); }
     }
     @PluginMethod public void reserve(PluginCall call) {
         boolean hold = call.getBoolean("hold", false);

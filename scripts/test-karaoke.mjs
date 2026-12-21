@@ -68,3 +68,6 @@ for (const sr of [44100, 48000]) {
   }
   console.log('Continuous stereo output across render sizes', sr);
 }
+const retired=processor('dsp-processor',48000);
+retired.port.onmessage({data:'retire'});
+assert.equal(retired.process([[]],[[]]),false);

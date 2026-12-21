@@ -101,6 +101,11 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
   input.connect(bypassGain);
   bypassGain.connect(output);
 
+  const widthMix = context.createGain();
+  widthMix.gain.value = 0;
+  cleanStage.connect(widthMix);
+  widthMix.connect(output);
+
   const eqMixGain = context.createGain();
   eqMixGain.gain.value = 0;
   eqStage.connect(eqMixGain);
@@ -114,6 +119,33 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
   workletMixGain.gain.value = 0;
   workletMixGain.connect(output);
 
+  let cleanup: ReturnType<typeof setTimeout> | undefined;
+  function retireAfterFade(deadline:number) {
+    clearTimeout(cleanup);
+    const retire=()=>{
+      if(karaokeActive)return;
+      if(context.state==='running' && context.currentTime<deadline){
+        cleanup=setTimeout(retire,25);
+        return;
+      }
+      const node=workletNode;
+      if(node){
+        workletNode=null;
+        node.onprocessorerror=null;
+        node.port.postMessage('retire');
+        try {cleanStage.disconnect(node);} catch {}
+        node.disconnect();
+      }
+      // A previous setTargetAtTime can otherwise reapply the vocal cuts.
+      applyLegacyEq(false,false);
+      if(!spatialLevel&&stereoConnected){
+        input.disconnect(stereo);
+        stereoConnected=false;
+      }
+    };
+    cleanup=setTimeout(retire,Math.max(0,(deadline-context.currentTime)*1000+15));
+  }
+
   const syncGraphBypass = (smooth: boolean) => {
     const needEffect = karaokeActive || spatialLevel > 0;
     if (needEffect && !stereoConnected) {
@@ -122,7 +154,7 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
     }
     const useWorklet = karaokeActive && !!workletNode;
     const targetBypass = needEffect ? 0 : 1;
-    const targetEq = needEffect && !useWorklet ? 1 : 0;
+    const targetEq = karaokeActive && !useWorklet ? 1 : 0;
     // Use one audio-clock envelope. All branches sum to unity, even
     // when a width change interrupts a karaoke transition.
     const dur = smooth ? .075 : 0;
@@ -130,6 +162,7 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
     for (const [gain, value] of [
       [bypassGain.gain, targetBypass],
       [eqMixGain.gain, targetEq],
+      [widthMix.gain, !karaokeActive && spatialLevel > 0 ? 1 : 0],
       [workletMixGain.gain, useWorklet ? 1 : 0],
     ] as const) {
       gain.cancelScheduledValues(now);
@@ -137,47 +170,24 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
       if (dur > 0) gain.linearRampToValueAtTime(value, now + dur);
       else gain.setValueAtTime(value, now);
     }
-    if (!needEffect && stereoConnected) {
-      const deadline = now + dur;
-      setTimeout(() => {
-        if (karaokeActive || spatialLevel > 0 || !stereoConnected || context.currentTime < deadline) return;
-        try {
-          input.disconnect(stereo);
-          stereoConnected = false;
-        } catch {}
-      }, 95);
-    }
+    if (!karaokeActive) retireAfterFade(now+dur);
   };
 
   const applyLegacyEq = (enabled: boolean, smooth: boolean) => {
     for (const { filter, gain } of [...center.filters, ...edges.filters]) {
       const level = enabled && !workletNode ? gain : 0;
+      filter.gain.cancelScheduledValues(context.currentTime);
       if (smooth) {
-        filter.gain.cancelScheduledValues(context.currentTime);
         filter.gain.setTargetAtTime(level, context.currentTime, .025);
       } else {
-        filter.gain.value = level;
+        filter.gain.setValueAtTime(level,context.currentTime);
       }
     }
   };
 
-  const connectProcessor = (enabled: boolean, smooth: boolean) => {
-    const node = workletNode;
-    if (!node) return;
-    if (enabled) {
-      cleanStage.connect(node);
-      node.connect(workletMixGain);
-    } else {
-      const deadline = context.currentTime + (smooth ? .075 : 0);
-      setTimeout(() => {
-        if (karaokeActive || node !== workletNode || context.currentTime < deadline) return;
-        try { cleanStage.disconnect(node); node.disconnect(); } catch {}
-      }, 120);
-    }
-  };
-
-  void ensureKaraokeDspWorklet(context).then((ok) => {
-    if (!ok) return;
+  let registered=false;
+  const attachProcessor=()=>{
+    if(!registered||!karaokeActive||workletNode)return;
     try {
       const node = new AudioWorkletNode(context, WORKLET_NAME, {
         numberOfInputs: 1,
@@ -193,32 +203,38 @@ export function createStereoEffects(context: BaseAudioContext, input: AudioNode)
         syncGraphBypass(false);
       };
       workletNode = node;
-      if (karaokeActive) {
-        connectProcessor(true, true);
-        applyLegacyEq(false, true);
-      }
-      syncGraphBypass(true);
+      cleanStage.connect(node);
+      node.connect(workletMixGain);
     } catch {
       // Fallback EQ branch remains active seamlessly.
+    }
+  };
+  void ensureKaraokeDspWorklet(context).then(ok=>{
+    registered=ok;
+    if(!ok||!karaokeActive)return;
+    attachProcessor();
+    if(workletNode){
+      applyLegacyEq(false,true);
+      syncGraphBypass(true);
     }
   });
 
   return {
     output,
     setWidth(level: number, smooth = true) {
+      if (level === spatialLevel) return;
+      const changeRoute = !level !== !spatialLevel;
       spatialLevel = level;
-      syncGraphBypass(smooth);
-      const gain = .5 * (1 + (level / 10) * 1.6);
+      if (changeRoute && !karaokeActive) syncGraphBypass(smooth);
+      const gain = .5 * (1 + (level / 10) * .65);
       if (smooth) side.gain.setTargetAtTime(gain, context.currentTime, .018);
       else side.gain.value = gain;
     },
     setKaraoke(enabled: boolean, smooth = true) {
       karaokeActive = enabled;
-      if (workletNode) {
-        connectProcessor(enabled, smooth);
-      } else {
-        applyLegacyEq(enabled, smooth);
-      }
+      clearTimeout(cleanup);
+      if(enabled)attachProcessor();
+      applyLegacyEq(enabled,smooth);
       syncGraphBypass(smooth);
     },
   };

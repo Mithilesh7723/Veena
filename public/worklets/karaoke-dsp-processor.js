@@ -52,6 +52,8 @@ function designBiquad(type, freq, q, gainDb, sr) {
 class KaraokeDspProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
+    this.retired=false;
+    this.port.onmessage=({data})=>{if(data==='retire')this.retired=true;};
     const sr = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 44100;
 
     // Mid vocal suppression + medium-low warmth + upper air
@@ -78,6 +80,7 @@ class KaraokeDspProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs) {
+    if(this.retired)return false;
     const input = inputs[0];
     const output = outputs[0];
     if (!input || !input.length || !output || output.length < 2) return true;

@@ -17,14 +17,14 @@ import './assistant.css';
 
 const wake = registerPlugin<Plugin & {
   cue(options: {name:string; level:number}): Promise<void>;
-  enable(): Promise<void>;
+  enable(options:{inApp:boolean;background:boolean}): Promise<void>;
   disable(): Promise<void>;
   resumeWake(): Promise<void>;
   reserve(options: {owner:'manual'|'search'; hold:boolean}): Promise<void>;
   renderPanel(data:{open:boolean;phase:string;text:string;message:string}):Promise<void>;
   foreground():Promise<void>;
   openWakeSettings():Promise<void>;
-  status(): Promise<{canOpen:boolean;state:string; enabled:boolean; granted:boolean}>;
+  status(): Promise<{canOpen:boolean;inApp:boolean;background:boolean;state:string; enabled:boolean; granted:boolean}>;
 }>('HandsFree');
 const mic = registerPlugin<Plugin & {
   start(options:{session:number; locale:string; fallback:boolean; hints?:string[]; assistant:boolean}): Promise<{text:string; alternatives?:string[]}>;
@@ -50,7 +50,7 @@ async function listeningSummary(){
   return {artists:top('artist:'),styles:top('style:'),languages:[...allowed].slice(0,5)};
 }
 
-export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection,screenName,autoQueue}:{onCollection:(choice:Choice)=>boolean;screenName:string;autoQueue:boolean;onPrepare:(cmd:AssistantAction,signal?:AbortSignal,catalog?:ReturnType<typeof catalogIntent>)=>Promise<{title:string;play:()=>boolean}|null>;offerSetup:boolean; onCommand:(plan:AssistantAction[])=>boolean}) {
+export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection,screenName,autoQueue}:{onCollection:(choice:Choice)=>boolean;screenName:string;autoQueue:boolean;onPrepare:(cmd:AssistantAction,signal?:AbortSignal,catalog?:ReturnType<typeof catalogIntent>,spoken?:string)=>Promise<{title:string;play:()=>boolean}|null>;offerSetup:boolean; onCommand:(plan:AssistantAction[])=>boolean}) {
   const [state, setState] = useState('off');
   const [page, setPage] = useState<'setup'|'assistant'|'settings'|'overlay'|null>(null);
   const [caption, setCaption] = useState('');
@@ -105,7 +105,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
   const timer = useRef<number>();
   const origin = useRef<{x:number; y:number} | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const active = state === 'ready' || state === 'loading' || state === 'wake';
+  const [modes,setModes]=useState({inApp:false,background:false});
 
   const floating=useRef(false);
   const panelTap=useRef<()=>void>(()=>{});
@@ -167,15 +167,16 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
     } else close();
   }
 
-  async function toggleWake() {
-    if (!active) { await start(true); return; }
-    setPending(true);
-    setHint('');
-    try {
-      await wake.disable();
-      setState('off');
-    } catch { setHint('Tap Stop listening in Veena’s notification to turn off Auto wake.'); }
-    finally { setPending(false); }
+  async function toggleWake(key:'inApp'|'background') {
+    const next={...modes,[key]:!modes[key]};
+    if(next[key]){await start(true,next);return;}
+    setPending(true);setHint('');
+    try{
+      if(next.inApp||next.background)await wake.enable(next);
+      else await wake.disable();
+      setModes(next);
+    }catch{setHint('Couldn’t change voice wake. Please try again.');}
+    finally{setPending(false);}
   }
 
   function close() {
@@ -227,7 +228,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
         lastAction.current=undefined;
       }
       const recent=library.current.until>Date.now()?library.current:undefined;
-      const player={catalog,lastAction:lastAction.current&&lastAction.current.until>Date.now()?lastAction.current.type:undefined,state:!track?'empty':engine.isPlaying?'playing':'paused',position:Math.floor(engine.currentTime),
+      const player={catalog,soundtrackAction:'play:Soundtrack <work title> for songs from a show, movie or album; artist:<name> for a performer',lastAction:lastAction.current&&lastAction.current.until>Date.now()?lastAction.current.type:undefined,state:!track?'empty':engine.isPlaying?'playing':'paused',position:Math.floor(engine.currentTime),
         screen:screenName,upNext:Math.max(0,engine.queue.length-engine.queueIndex-1),shuffle:engine.shuffle,
         repeat:engine.repeat,autoQueue,karaoke:engine.karaokeEnabled,
         source:engine.queue[engine.queueIndex]?.assistantSource||engine.queue[engine.queueIndex]?.queueOrigin,hasTrack:!!track};
@@ -302,7 +303,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
         }
       }else{
         if(!preview&&(!result.related||selection))library.current={until:0,played:[]};
-        prepared=selection?await prepare.current(selection,turn.signal,catalog).catch(()=>null):null;
+        prepared=selection?await prepare.current(selection,turn.signal,catalog,text).catch(()=>null):null;
       }
       if(!current())return;
       if(stale(result.actions)){close();return;}
@@ -480,7 +481,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
     }
   }
 
-  async function start(handsFree:boolean) {
+  async function start(handsFree:boolean,next={inApp:true,background:false}) {
     const token = ++revision.current;
     finish();
     setPending(true);
@@ -495,10 +496,11 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
       localStorage.setItem(setupKey,'1');
       if (handsFree) {
         setState('loading');
-        await wake.enable();
+        await wake.enable(next);
+        setModes(next);
         if (token === revision.current && screen.current === 'setup') {
           const status=await wake.status();
-          if(token===revision.current)setPage(status.canOpen?null:'overlay');
+          if(token===revision.current)setPage(!next.background||status.canOpen?null:'overlay');
         }
       } else void listen(true);
     } catch {
@@ -512,7 +514,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
   }
 
   useEffect(() => {
-    let alive = true, previous = 'off';
+    let alive = true;
     const speech = mic.addListener('speech', e => {
       if (!session.current || session.current !== e.session || capturing.current!==e.session) return;
       if(e.phase==='ready')void cue('wake');
@@ -526,13 +528,11 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
       if(action==='dismiss')close();
       else panelTap.current();
     });
-    const listener = wake.addListener('wakeState', ({state:next,floating:overlay}) => {
+    const listener = wake.addListener('wakeState', ({state:next,floating:overlay,inApp,background}) => {
       if (!alive) return;
+      setModes({inApp,background});
       if(next==='expired'){close();return;}
-      if (next === 'ready' && previous === 'loading') void cue('ready');
       if (next === 'error') setHint('Couldn’t start auto wake. Check your connection and microphone.');
-      if (next === 'off' && previous !== 'error') void cue('off');
-      previous = next;
       setState(next);
       if (next === 'wake') {
         floating.current=!!overlay;
@@ -543,13 +543,16 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
     const restore = async () => {
       const status = await wake.status();
       if (!alive || document.hidden) return;
-      previous = status.state;
       setState(status.state);
-      if (status.enabled && status.granted && status.state === 'off') await wake.enable();
+      setModes({inApp:status.inApp&&status.granted,background:status.background&&status.granted});
     };
     void restore().catch(() => {});
     const open = (event:Event) => {
-      if (searching || session.current) return;
+      if (searching || screen.current) return;
+      // A manual tap takes priority over a pending background dismissal.
+      if (session.current) finish();
+      floating.current=false;
+      clearTimeout(timer.current);
       origin.current = (event as CustomEvent).detail ?? null;
       setHint('');
       if (localStorage.getItem(setupKey)) {
@@ -641,16 +644,19 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
       </header>
       {settings ? (
         <div className="assistant-settings">
-          <button type="button" className="assistant-wake" role="switch" aria-label="Auto wake"
-            aria-checked={active} disabled={pending} onClick={toggleWake}>
-            <span>Auto wake</span>
-            <span className="assistant-switch" aria-hidden="true"><span/></span>
+          <h2>Voice wake</h2>
+          <p>Say “Hey Veena” or “Hello Veena” to start speaking.</p>
+          <button type="button" className="assistant-wake" role="switch" aria-checked={modes.inApp} disabled={pending} onClick={()=>void toggleWake('inApp')}>
+            <span>In-app voice wake</span><span className="assistant-switch" aria-hidden="true"><span/></span>
           </button>
-          <p aria-live="polite">{state === 'loading' ? 'Getting “Hello Veena” ready…' : active
-            ? 'Say “Hello Veena” or “Hey Veena” to ask for music, even while using another app.'
-            : 'Say “Hello Veena” or “Hey Veena” to control your music hands-free.'}</p>
+          <p>Listen while you’re using Veena.</p>
+          <button type="button" className="assistant-wake" role="switch" aria-checked={modes.background} disabled={pending} onClick={()=>void toggleWake('background')}>
+            <span>Background voice wake</span><span className="assistant-switch" aria-hidden="true"><span/></span>
+          </button>
+          <p>Listen while you use other apps or the screen is off. This uses more battery.</p>
+          {state==='loading' && <p role="status">Getting voice wake ready…</p>}
           {hint && <p role="status" className="text-rose-200">{hint}</p>}
-          {active && !canOpen && <>
+          {modes.background && !canOpen && <>
             <p>To see floating Halo over your current app, allow “Display over other apps” for Veena.</p>
             <button type="button" className="assistant-choice" onClick={()=>void wake.openWakeSettings().catch(()=>setHint('Open your phone’s settings and choose Veena.'))}>Open phone settings</button>
           </>}
@@ -680,7 +686,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
             <li>“Kuch soft sa chalao”</li>
           </ul>
           <h2><ShieldCheck size={17}/> Microphone &amp; privacy</h2>
-          <p>Auto wake listens for “Hello Veena” and “Hey Veena” on your phone. Veena doesn’t save or share this background audio.</p>
+          <p>Voice wake listens for “Hello Veena” and “Hey Veena” on your phone. Veena doesn’t save or share this background audio.</p>
           <p>After the chime, your speech may be processed online. Music searches share your search terms.</p>
           <details>
             <summary>What does Veena share?</summary>
@@ -696,8 +702,8 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
           </details>
           <details>
             <summary>How to control listening</summary>
-            <p>Auto wake needs internet for the first setup and uses extra battery. Similar sounds can sometimes wake Veena by mistake.</p>
-            <p>Turn off Auto wake here or tap Stop listening in Veena’s notification. You can still tap the orb to speak. To block microphone access entirely, use your phone’s settings.</p>
+            <p>Voice wake needs internet for the first setup and uses extra battery. Similar sounds can sometimes wake Veena by mistake.</p>
+            <p>Turn off both switches here or tap Stop listening in Veena’s notification. You can still tap the orb to speak. To block microphone access entirely, use your phone’s settings.</p>
           </details>
         </div>
       ) : page==='overlay' ? (
@@ -715,10 +721,11 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
           </div>
           <h2>Want to go hands-free?</h2>
           <p>Say “Hello Veena” or “Hey Veena”. After the chime, ask for a song, skip a track or adjust the volume.</p>
-          <p>Your phone listens for those words even while you use other apps. Background audio stays on your phone. After the chime, your request may be processed online.</p>
-          <p className="assistant-tip">You can always tap the orb to speak or change Auto wake in Assistant settings.</p>
+          <p>Start with voice wake inside Veena. You can also allow listening in the background. Background audio stays on your phone. After the chime, your request may be processed online.</p>
+          <p className="assistant-tip">You can always tap the orb to speak or change voice wake in Assistant settings.</p>
           {hint && <p role="status" className="text-rose-200">{hint}</p>}
-          <button disabled={pending} className="assistant-choice primary w-full" onClick={()=>void start(true)}>Enable Hello Veena</button>
+          <button disabled={pending} className="assistant-choice primary w-full" onClick={()=>void start(true)}>Only in Veena</button>
+          <button disabled={pending} className="assistant-choice w-full" onClick={()=>void start(true,{inApp:true,background:true})}>In Veena and in the background</button>
           <button disabled={pending} className="assistant-choice w-full text-white/80" onClick={close}>Not now</button>
         </div>
       ) : <>

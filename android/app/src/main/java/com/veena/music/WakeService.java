@@ -18,10 +18,23 @@ public final class WakeService extends Service {
     static volatile boolean awaiting;
     static volatile boolean searching, manual, recording;
     private volatile boolean stopped;
-    private static boolean reserved() { return searching || manual; }
+    static volatile boolean foreground=true, inApp, background;
+    static void restore(android.content.Context c){
+        android.content.SharedPreferences prefs=c.getSharedPreferences("veena-assistant",MODE_PRIVATE);
+        boolean legacy=prefs.getBoolean("handsFree",false);
+        inApp=prefs.getBoolean("inApp",legacy);
+        background=prefs.getBoolean("background",legacy);
+    }
+    static void configure(android.content.Context c,boolean app,boolean bg){
+        inApp=app;
+        background=bg;
+        c.getSharedPreferences("veena-assistant",MODE_PRIVATE).edit()
+            .remove("handsFree").putBoolean("inApp",app).putBoolean("background",bg).apply();
+    }
+    static boolean allowed(){return foreground?inApp:background;}
+    private static boolean reserved() { return searching || manual || !allowed(); }
     static void remember(android.content.Context context, boolean enabled) {
-        context.getSharedPreferences("veena-assistant", MODE_PRIVATE).edit()
-            .putBoolean("handsFree", enabled).apply();
+        if(!enabled)configure(context,false,false);
     }
     private Thread listener;
     private static final String MODEL = "vosk-model-small-en-us-0.15";
@@ -49,10 +62,22 @@ public final class WakeService extends Service {
         listener = new Thread(() -> {
             try (Model model = new Model(installModel()); Recognizer rec = new Recognizer(model,16000,GRAMMAR)) {
                 if (stopped) return;
-                nm.notify(5712,notification("Listening for “Hey Veena” or “Hello Veena”"));
+                boolean waiting=false;
                 while (!stopped) {
+                    if(!allowed()){
+                        if(!waiting){
+                            waiting=true;
+                            publish("standby");
+                            nm.notify(5712,notification("Voice wake paused in Veena"));
+                        }
+                        Thread.sleep(150);continue;
+                    }
                     if (reserved() || getSystemService(AudioManager.class).getMode() != AudioManager.MODE_NORMAL) {
                         Thread.sleep(500); continue;
+                    }
+                    if(waiting || !"ready".equals(state)){
+                        waiting=false;
+                        nm.notify(5712,notification("Listening for “Hey Veena” or “Hello Veena”"));
                     }
                     rec.reset();
                     if (listen(rec) && !stopped && !reserved()) {
@@ -85,12 +110,13 @@ public final class WakeService extends Service {
             mic.startRecording();
             if (mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Mic unavailable");
             if (stopped) return false;
-            remember(this, true);
+
             publish("ready");
             short[] data = new short[1600];
             while (!stopped && !reserved() && audio.getMode()==AudioManager.MODE_NORMAL) {
                 int n = mic.read(data,0,data.length);
                 if (n<=0) throw new IOException("Mic read failed");
+                if(stopped||reserved())return false;
                 boolean done = rec.acceptWaveForm(data,n);
                 String text = new JSONObject(done ? rec.getResult() : rec.getPartialResult()).optString(done ? "text":"partial");
                 if (text.matches(".*\\b(hey|hello) (vina|vena)\\b.*")) return true;

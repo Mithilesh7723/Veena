@@ -32,3 +32,12 @@ export function artistTracks(hits:SearchResult[],name:string,id?:string){
     return true;
   }).slice(0,15);
 }
+
+// "Of/from" can name a soundtrack or a performer. "By" is artist-only.
+export function musicSource(raw:string){
+  const q=raw.normalize('NFKC').toLowerCase().replace(/[?!.]+$/,'').trim();
+  const english=q.match(/^(?:(?:please )?play (?:me )?)?(?:(?:any|some|a|one|good|the) )*(?:songs?|tracks?|music|something|soundtrack) (?:from|of) (.+)$/);
+  const name=english?.[1]??(/ (?:ke|ka|ki|के|का|की) /.test(q)?requestedArtist(q):null);
+  if(!name||/^(?:my|this|that|your|the same|mere|मेरे) |\b(?:playlist|library|downloads)\b/.test(name))return;
+  return name.replace(/^(?:the )?(?:web series|series|movie|film|album|show) /,'').replace(/ (?:soundtrack|ost|series|movie|film|album)$/,'').trim();
+}
