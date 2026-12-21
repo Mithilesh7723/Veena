@@ -14,6 +14,17 @@ const destinations = {
   timer: /^(sleep timer|timer|टाइमर)$/,
 };
 const moods = [
+  [/^(?:bhajans?|भजन)/u,'bhajan'],
+  [/^(?:devotional|bhakti|भक्ति)/u,'devotional'],
+  [/^(?:ghazals?|gazals?|ग़ज़ल|गजल|ग़ज़लें)/u,'ghazal'],
+  [/^(?:qaww?alis?|कव्वाली)/u,'qawwali'],
+  [/^(?:sufi|सूफी)/u,'sufi'],
+  [/^(?:lo[ -]?fi|लोफाई)/u,'lofi'],
+  [/^(?:classical|शास्त्रीय)/u,'classical'],
+  [/^(?:jazz)/u,'jazz'],
+  [/^(?:instrumental)/u,'instrumental'],
+  [/^(?:study|focus)/u,'focus'],
+  [/^(?:90s|90's|nineties|नब्बे के दशक)/u,'90s'],
   [/^(?:something |kuch |कुछ )?(?:relaxing|calm|peaceful|sukoon|सुकून|सुकून भरा|chill)/u, 'calm acoustic'],
   [/^(?:something |kuch |कुछ )?(?:romantic|love|रोमांटिक)/u, 'romantic'],
   [/^(?:something |kuch |कुछ )?(?:sad|heartbreak|दर्द भरे|dard bhare|dil toot gaya)/u, 'sad'],
@@ -34,8 +45,9 @@ export function normalize(raw: string) {
     .trim()
     .replace(/\s+/g, ' ')
     .replace(/^(?:(?:hey|hello) (?:veena|vina|vena)|(?:हे|हेलो) वीना) /, '')
+    .replace(/^(?:okay |ok |well |umm? |hey )?(?:veena |vina |वीना )/, '')
     .replace(/^(?:(?:please|bhai|भाई|yaar|यार|zara|ज़रा|jara|can you|could you|would you) )+/, '')
-    .replace(/ (?:please|yaar|यार)$/, '');
+    .replace(/ (?:please|for me|right now|yaar|यार)$/, '');
 }
 const numbers: Record<string, number> = {
   five: 5,
@@ -66,7 +78,14 @@ export function localAction(q: string) {
     .replace(/^शफ़?ल /, 'shuffle ')
     .replace(/^कराओकी /, 'कराओके ')
     .replace(/^ऑटो क्यू /, 'auto queue ');
+  // Constrain sound-alikes to a request to open a screen. Keep song titles intact.
   const target = q
+    .replace(/^(?:take me to|bring me to|switch over to|please open|launch|go into) /, 'open ')
+    .replace(/^(?:open|show|switch to|go to) (?:the )?(?:dog|dork|doc|dock|duck) (?:mode|mod|mood)$/, 'dock mode')
+    .replace(/^(?:डॉग|डोक|डॉक|डाक|डॉक्) (?:मोड|मॉड) (?:खोलो|लगाओ|चालू करो|खोल दो)$/, 'dock mode')
+    .replace(/^(?:dog|doc|dock|duck) mode (?:kholo|khol do|lagao|on karo)$/, 'dock mode')
+    .replace(/^(?:open|show) (?:the )?(?:cue|q|que|upnext)$/, 'open queue')
+    .replace(/^(?:open|show) (?:the )?(?:lyric|lyrics page|song lyrics)$/, 'open lyrics')
     .replace(/^open it in /, 'open ')
     .replace(/^open (?:the )?music player$/, 'open player')
     .replace(/^(?:open|show me|show|go to|switch to|expand|enter|bring up|put|खोलो) /, '')

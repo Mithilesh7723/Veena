@@ -1,0 +1,1 @@
+{"name":"veena-flare-worker","private":true,"type":"module","scripts":{"test":"node --test test.mjs","deploy":"wrangler deploy","check":"wrangler deploy --dry-run"},"devDependencies":{"wrangler":"4.176.0"}}

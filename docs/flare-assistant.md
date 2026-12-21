@@ -1,24 +1,37 @@
-# Flare Intelligence™ integration plan
+# Flare Intelligence and Veena Voice
 
-## The default path
+## Android setup
 
-Android listens for the wake phrase locally when Auto wake is enabled. After the chime, VoiceSearchPlugin requests a transcript from Android. The system speech service may use a network connection. HandsFree passes the final transcript and alternatives to recognizedPlan. The parser runs locally. Music providers still receive catalog queries for music discovery.
+The Android app uses personal provider keys first and optionally routes missing keys through the [shared Cloudflare Worker](../server/flare-worker/README.md). It needs no computer connection after setup. In Assistant settings, enable Ask Veena and enter a personal Gemini key if prompted. Under Personal keys, use Manage keys to replace a key. A blank field preserves its previous value. Sarvam and ElevenLabs keys are optional. A provider may bill its account owner. Set usage limits with each provider before use.
 
-Keep direct controls silent in both modes. Preserve the user's chosen Auto wake setting independently of AI. Never route a failed operation, a denied permission or an ambiguous destructive request to the model as an alternative way of executing it.
+Keys entered in the secure Android dialog never go through the WebView. Only the encrypted envelope is cached. The private key stays in Android Keystore. App data removal also removes the local keys. Revoke exposed credentials directly with their provider. The developer provisioning script is an alternative for trusted devices that already have all three key files on the developer computer. Never distribute a provisioned data directory or embed credentials in a build.
 
-## Delivery sequence
+The desktop gateway is a separate loopback development harness. It shares reasoning and voice policy with the phone. It has no role in Android setup. Do not expose its pairing endpoint to the internet.
 
-1. Extract handleAssistant's action dispatcher from App.tsx behind a typed interface. Return explicit results for success, no match, unsupported, cancelled and failed. Await asynchronous work before reporting success. Bind player operations to the track ID and cancel obsolete requests on manual selection, interruption, dismissal and timeout.
-2. Add an optional provider gateway behind HTTPS. The current party server supports LAN clients and must not expose an unrestricted model proxy. Keep provider credentials in server configuration. Authenticate clients, cap requests and output length per session, enforce project spend limits and redact transcripts from logs. Start with a fake provider in tests. Verify provider terms, region, audience and data use before selecting a production provider.
-3. Offer separate consent for enhanced understanding and spoken replies. Send only unhandled, opted-in text and the minimum context needed. Keep wake audio, listening history, identifiers and preferences local. Resolve references like “this song” with a temporary handle. No raw audio to the reasoning provider.
-4. Validate proposed actions at runtime on the device. Begin with playback, screens, mood queries and sleep timers. Reject unknown fields, URLs, invalid numbers, contradictory instructions and plans longer than three actions. Keep downloads, library edits, privacy settings and purchases outside the initial cloud action list. Require confirmation for destructive operations. Treat song titles, lyrics and artist names as data.
-5. Reply in the listener's language. Use concise, gently playful Hindi, English or Hinglish when appropriate. For “Aaj ka din thoda heavy tha”, try “चलिए, थोड़ा मूड हल्का करते हैं।” Avoid humour when the listener sounds distressed. Use verified catalog results for track details. Ask one short question when intent is ambiguous.
-6. Audition a feminine voice on the POCO with Hindi, English, artist names and mixed sentences. Speak only eligible AI replies. On speech failure, display text. On AI timeout, offline status or exhausted quota, preserve silent controls. Do not automatically resend private data to another provider. Cancel speech on interruption, suppress self-triggering and restore the prior audio gain even on failure. Never change system volume for assistant speech.
+## Turn lifecycle
 
-## Release checks
+Auto wake detects the wake phrase on the phone. Android speech recognition after the chime may use a network connection. With overlay access, Halo can appear over the foreground app. Without it, voice control still works and the notification can open Veena. Android and device-specific restrictions may prevent bringing up a requested screen.
 
-- With AI off, verify zero requests to reasoning and speech-generation endpoints.
-- Simulate invalid JSON, stale results, duplicate delivery, timeouts, rate limits and a missing voice. Confirm no duplicate playback and no late speech.
-- Exercise foreground, background, lock screen, headphones, Bluetooth, Karaoke and Sync. Verify no unrequested foreground launch or changes to audio routing.
-- Test follow-ups with short-lived, in-memory context. Discard it on expiry, explicit reset or disabling AI. Keep persistent memory separately opt-in.
-- Record aggregate latency and failure counts without transcripts. Compare against local-only behaviour before enabling a public rollout.
+Only complete, unambiguous single controls qualify for local execution before Gemini. Android may supply multiple alternatives. Conflicting readings, recommendations, compound requests and conversations go to Gemini with Ask Veena enabled. Basic local commands also work when Ask Veena is off or the service fails. The app validates every proposed action. Model output cannot select network destinations, change permissions or install software.
+
+Ask Veena can send up to four alternative readings and two recent exchanges within 90 seconds. Music preferences are opt-in and gated by request relevance. Catalogue metadata can be sparse. A request for a specific artist, decade or style can return no matches. Ordinary mixes exclude devotional music. An explicit language overrides the default language for that request only.
+
+The app resolves a real title before announcing a selection. Natural advances preserve unrelated replies and pending new music. A newer manual selection invalidates pending playback. Track-specific actions expire on track change. Closing the assistant aborts the active turn. A native timeout releases wake detection if the app stops responding.
+
+Veena Voice is separately opt-in. Hindi and Hinglish prefer Sarvam, English prefers ElevenLabs. The other configured voice is tried on failure. The shared policy prepares a spoken copy while preserving the displayed words. Music starts after the introduction or falls back to text if neither voice works.
+
+## Verification
+
+Run the assistant, assistant-artist, assistant-mood, assistant-audit, mood-conversation, flare and halo test scripts with Node. The gateway audio tests use ffmpeg and fake providers. Verify both languages, interrupted answers, background wake and playback on a device before distribution. The mobile workflows build dist from source. Never commit preview outputs or local key files.
+
+## Optional model configuration
+
+Personal builds have no configuration server. To build for an operator-controlled deployment, set VEENA_FLARE_CONFIG_URL to a trusted HTTPS JSON file before building the Android app. The app checks once when the first provider request starts, without attaching credentials or utterances. Only version 1 is accepted. Optional fields are gemini (model ID), sarvam (Bulbul model), elevenlabs (model ID) and voice (ElevenLabs voice ID). The provider hosts and request paths remain fixed. An invalid document or unavailable server leaves the bundled settings in use. Changing models can change cost and compatibility. Validate the chosen accounts and models before enabling this option.
+
+## Playback context and saved music
+
+The Android assistant passes a compact playback snapshot to Gemini with the latest request. The model can call respond for conversation and player controls or playCollection to select a saved source. Veena validates the arguments, resolves tracks locally and inserts a real title before speaking. The library database and playlist inventory stay local. The words of a request, recent conversation, relevant track metadata and the text spoken aloud may contain names and titles. Ordinal playlist options use numbers in model context.
+
+A collection can be Liked Songs, downloads, a named playlist, all playlists, the library, recent plays or On Repeat. Library combines saved playlists, likes and downloads. Automatic recommendations stay out of voice-selected collections. A follow-up can exclude up to twelve previous selections within 90 seconds. Forgotten songs require a recorded play at least 14 days ago with no more recent play in the available history. Filtering depends on available title, genre, album, artist and language metadata.
+
+Run node scripts/test-library.mjs for synthetic library, routing and function-call checks. On a device, verify that a paused track resumes, a requested favourite belongs to Liked Songs and a request for another item in an exhausted collection does not start unrelated music.

@@ -831,17 +831,17 @@ export async function saavnGetAlbumDetails(albumId: string, quality: AudioQualit
   return job;
 }
 
-export async function saavnGetPlaylistDetails(playlistId: string, quality: AudioQuality = 'high'): Promise<SaavnCollectionDetails | null> {
+export async function saavnGetPlaylistDetails(playlistId: string, quality: AudioQuality = 'high',signal?:AbortSignal): Promise<SaavnCollectionDetails | null> {
   const cleanId = playlistId.replace(/^pl_/, '').trim();
   const key = `playlist:${cleanId}:${quality}`;
   const cached = DETAILS_CACHE.get(key);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
   const pending = DETAILS_INFLIGHT.get(key);
-  if (pending) return pending;
+  if (!signal && pending) return pending;
 
   const job = (async (): Promise<SaavnCollectionDetails | null> => {
     try {
-      const data = await callSaavnRaw({ __call: 'playlist.getDetails', listid: cleanId, p: '1', n: '60' });
+      const data = await callSaavnRaw({ __call: 'playlist.getDetails', listid: cleanId, p: '1', n: '60' },{signal});
       const list = Array.isArray(data?.list) ? data.list : [];
       const tracks = list.map((s: any) => normalizeSaavnSong(s, quality)).filter(Boolean) as SearchResult[];
       const result: SaavnCollectionDetails = {
@@ -857,10 +857,10 @@ export async function saavnGetPlaylistDetails(playlistId: string, quality: Audio
     } catch {
       return null;
     } finally {
-      DETAILS_INFLIGHT.delete(key);
+      if(!signal)DETAILS_INFLIGHT.delete(key);
     }
   })();
-  DETAILS_INFLIGHT.set(key, job);
+  if(!signal)DETAILS_INFLIGHT.set(key, job);
   return job;
 }
 

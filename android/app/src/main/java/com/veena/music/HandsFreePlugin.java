@@ -31,20 +31,82 @@ public class HandsFreePlugin extends Plugin {
         if (id != null && level > 0 && sounds != null) sounds.play(id,level,level,1,0,1);
         call.resolve();
     }
+    @PluginMethod public void openWakeSettings(PluginCall call) {
+        try {
+            getActivity().startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:" + getContext().getPackageName())));
+            call.resolve();
+        } catch (RuntimeException e) { call.reject("Settings unavailable"); }
+    }
+    private HaloPanel panel;
+    private void hidePanel(boolean instant) {
+        if(panel!=null){panel.hidePanel(instant);panel=null;}
+    }
+    private void showOnWake() {
+        android.app.Activity a=getActivity();
+        if(a==null || a.hasWindowFocus() || a.isDestroyed() || a.isFinishing()
+            || !a.getSystemService(android.os.PowerManager.class).isInteractive()
+            || a.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())return;
+        if(android.os.Build.VERSION.SDK_INT<26 || !android.provider.Settings.canDrawOverlays(a)){
+            return;
+        }
+        hidePanel(true);
+        try {
+            panel=new HaloPanel(new android.view.ContextThemeWrapper(a,R.style.HaloOverlay),action->{
+                if("dismiss".equals(action))hidePanel(false);
+                JSObject event=new JSObject();
+                event.put("action",action);
+                notifyListeners("panelAction",event);
+            });
+            panel.showPanel();
+        } catch(RuntimeException ignored){hidePanel(true);}
+    }
+    static void soundLevel(float value){
+        HandsFreePlugin p=ref.get();
+        if(p!=null && p.panel!=null)p.panel.level(value);
+    }
+    @PluginMethod public void renderPanel(PluginCall call){
+        getActivity().runOnUiThread(()->{
+            if(panel!=null){
+                if(call.getBoolean("open",false))panel.update(call.getString("phase","idle"),
+                    call.getString("text",""),call.getString("message",""));
+                else hidePanel(false);
+            }
+            call.resolve();
+        });
+    }
+    @PluginMethod public void foreground(PluginCall call){
+        getActivity().runOnUiThread(()->{hidePanel(true);openApp();call.resolve();});
+    }
+    @Override protected void handleOnResume(){hidePanel(true);}
+    private void openApp() {
+        android.app.Activity a = getActivity();
+        if (a == null || a.hasWindowFocus() || a.isFinishing() || a.isDestroyed()
+            || !a.getSystemService(android.os.PowerManager.class).isInteractive()
+            || a.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) return;
+        try {
+            a.startActivity(new Intent(a,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+        } catch (RuntimeException ignored) { /* Voice control remains available via notification. */ }
+    }
     static void event(String state) {
         HandsFreePlugin p = ref.get();
         if (p == null || p.getActivity() == null) return;
         p.getActivity().runOnUiThread(() -> {
+            if ("wake".equals(state)) p.showOnWake();
+            if ("off".equals(state)||"expired".equals(state)) p.hidePanel(true);
             if ("wake".equals(state) && p.getBridge().getWebView() instanceof PlaybackWebView)
                 ((PlaybackWebView)p.getBridge().getWebView()).wakeForPlayback();
             JSObject data = new JSObject();
             data.put("state",state);
+            data.put("floating",p.panel!=null);
             p.notifyListeners("wakeState",data);
         });
     }
     @PluginMethod public void status(PluginCall call) {
         JSObject data = new JSObject();
         data.put("state", WakeService.state);
+        data.put("canOpen", android.provider.Settings.canDrawOverlays(getContext()));
         data.put("granted", ContextCompat.checkSelfPermission(getContext(), android.Manifest.permission.RECORD_AUDIO)
             == android.content.pm.PackageManager.PERMISSION_GRANTED);
         data.put("enabled", getContext().getSharedPreferences("veena-assistant", 0)
@@ -81,6 +143,7 @@ public class HandsFreePlugin extends Plugin {
         call.resolve();
     }
     @Override protected void handleOnDestroy() {
+        hidePanel(true);
         if (sounds != null) { sounds.release(); sounds = null; }
         if (ref.get() == this) {
             WakeService.manual = WakeService.searching = false;

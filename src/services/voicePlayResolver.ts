@@ -1,3 +1,4 @@
+import { artistName, artistTracks } from './assistant/artist';
 import {
   fetchTrendingTracks,
   loadCatalogArtistDetails,
@@ -58,13 +59,27 @@ export function normalizeVoiceSearchPayload(raw: any): VoicePlayRequest | null {
 
 export async function resolveVoiceSearchResults(
   request: VoicePlayRequest,
-  quality: AudioQuality,
+  quality: AudioQuality,signal?:AbortSignal,
 ): Promise<VoiceSearchResolution | null> {
   const focus = (request.focus || '').toLowerCase();
   const cleaned = cleanVoiceQuery(request.query);
   const title = cleanVoiceQuery(request.title || '');
   const artist = cleanVoiceQuery(request.artist || '');
   const album = cleanVoiceQuery(request.album || '');
+
+  if (focus==='artistmix' && artist) {
+    const candidates=await saavnSearchArtists(artist,6,signal).catch(()=>[]);
+    const exact=candidates.find(item=>artistName(item.title)===artistName(artist));
+    if(signal?.aborted)return null;
+    if(exact){
+      const details=await loadCatalogArtistDetails(exact,quality).catch(()=>null);
+      const results=artistTracks(details?.tracks??[],exact.title,exact.id);
+      if(results.length)return {results,resolvedQuery:exact.title};
+    }
+    const hits=await searchAll(artist,quality,signal).catch(()=>[]);
+    const results=artistTracks(hits,artist,exact?.id);
+    return results.length?{results,resolvedQuery:artist}:null;
+  }
 
   // Explicit artist focus: play top artist track & seed smart radio
   if ((focus.includes('artist') || (artist && !title && !album)) && (artist || cleaned)) {
@@ -107,7 +122,7 @@ export async function resolveVoiceSearchResults(
     return trending.length ? { results: trending, resolvedQuery: '' } : null;
   }
 
-  const hits = await searchAll(term, quality).catch(() => []);
+  const hits = await searchAll(term, quality,signal).catch(() => []);
   const relevantHits = hits.filter((hit) => relevance(term, hit.title, `${hit.artist} ${hit.album || ''}`) >= 0.45);
   if (!relevantHits.length) return null;
   return {

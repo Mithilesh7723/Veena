@@ -35,6 +35,7 @@ public final class WakeService extends Service {
         PendingIntent stop = PendingIntent.getService(this, 11, new Intent(this,WakeService.class).setAction("stop"),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new NotificationCompat.Builder(this,"handsfree").setSmallIcon(R.mipmap.ic_launcher)
+            .setContentIntent(PendingIntent.getActivity(this,12,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE))
             .setContentTitle("Hey Veena").setContentText(text).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(0,"Stop listening",stop).build();
     }
@@ -57,8 +58,9 @@ public final class WakeService extends Service {
                     if (listen(rec) && !stopped && !reserved()) {
                         awaiting = true;
                         publish("wake");
-                        long end = SystemClock.elapsedRealtime()+16000;
+                        long end = SystemClock.elapsedRealtime()+125000;
                         while (!stopped && awaiting && SystemClock.elapsedRealtime()<end) Thread.sleep(80);
+                        if(awaiting && !stopped){awaiting=false;publish("expired");}
                         Thread.sleep(350);
                     }
                 }

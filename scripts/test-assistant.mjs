@@ -6,7 +6,7 @@ const bundle = await build({
   format: 'esm',
   write: false,
 });
-const { assistantCommand: parse, assistantPlan: plan, recognizedPlan } = await import(
+const { assistantCommand: parse, assistantPlan: plan, dockTranscript, recognizedPlan } = await import(
   'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
 );
 for (const [command, type] of Object.entries({
@@ -24,7 +24,7 @@ for (const [command, type] of Object.entries({
   'कुछ अच्छा सुनाओ': 'suggest',
   'play something romantic': 'mood',
   'तुम ही हो बजाओ': 'search',
-  'Arijit Singh ke gaane bajao': 'search',
+  'Arijit Singh ke gaane bajao': 'namedArtist',
 }))
   assert.equal(parse(command)?.type, type, command);
 assert.equal(parse('hello there'), null);
@@ -106,3 +106,27 @@ assert.deepEqual(recognizedPlan('go back 10 second please now',['go back 20 seco
 assert.deepEqual(recognizedPlan('do not go back 10 seconds',['go back 10 seconds']),[]);
 assert.deepEqual(recognizedPlan('go back 10 second please now',['forward 10 seconds']),[]);
 console.log('Assistant regression, routing and seek checks passed');
+for (const phrase of ['open dog mode','switch to doc mode','डॉग मोड खोलो','dog mode kholo','could you open dock mode for me','open the duck mode'])assert.equal(plan(phrase)[0]?.name,'dock',phrase);
+assert.equal(recognizedPlan('open docking moat',['open dock mode'])[0]?.name,'dock');
+assert.equal(parse('play dog mode').term,'dog mode');
+for(const q of ['what is dog mode','open dark mode','do not open dog mode'])assert.deepEqual(recognizedPlan(q,['open dock mode']),[]);
+for (const input of ['kishor kumar ke koi acche se gane chalao','Kishore Kumar ke kuch achhe gaane suna do','किशोर कुमार के कोई अच्छे से गाने चलाओ','play some good songs by Kishore Kumar','play Kishore Kumar hits']){
+  assert.deepEqual(plan(input),[{type:'namedArtist',name:'kishore kumar'}],input);
+}
+assert.deepEqual(plan('Lata Mangeshkar ke gaane bajao')[0],{type:'namedArtist',name:'lata mangeshkar'});
+assert.equal(parse('Kishore Kumar ka Pal Pal Dil Ke Paas bajao').type,'search');
+assert.equal(parse('play bhojpuri songs').type,'search');
+assert.equal(parse('play romantic songs').type,'mood');
+
+for(const q of ['Open dog mode.', 'ओपन डॉग मोड','डॉक मोड खोलो','please open doc mode','dog mode kholo']){
+  assert.equal(dockTranscript(q),'Open Dock Mode');
+  assert.equal(recognizedPlan(dockTranscript(q))[0]?.name,'dock');
+}
+assert.equal(dockTranscript('open document',['open dog mode']),'Open Dock Mode');
+assert.equal(dockTranscript('open document'),'Open Dock Mode');
+assert.equal(dockTranscript('open document',['open document from downloads']),'open document');
+for(const q of ['open dark mode','open document from Downloads','play dog mode','what is dog mode','do not open dog mode','open documents']){
+  assert.equal(dockTranscript(q,['open dock mode']),q);
+}
+assert.equal(dockTranscript('open document',['open dark mode','open dock mode']),'open document');
+console.log('Dock transcript corrections and ambiguous commands passed');

@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LauncherShortcutsPlugin.class);
         registerPlugin(SongRecognitionPlugin.class);
         registerPlugin(VoiceSearchPlugin.class);
+        registerPlugin(FlarePlugin.class);
         registerPlugin(HandsFreePlugin.class);
         registerPlugin(OfflineFilesPlugin.class);
         super.onCreate(savedInstanceState);

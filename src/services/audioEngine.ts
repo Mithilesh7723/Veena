@@ -100,6 +100,8 @@ export class AudioEngine {
   private _expectedStreamSrc = '';
   private _syncPlayId = 0;
   private _shuffleHistory: number[] = [];
+  private _selectionRevision = 0;
+  get selectionRevision(){return this._selectionRevision;}
   private _loadRequestId = 0;
   private _lastStreamErrorTime = 0;
   private _lastHandledErrorKey = '';
@@ -619,7 +621,7 @@ export class AudioEngine {
   }
 
   public setVoiceListening(active: boolean) {
-    this._voiceFactor = active ? .08 : 1;
+    this._voiceFactor = active ? .025 : 1;
     this.applyActiveOutputVolume();
   }
 
@@ -1219,7 +1221,8 @@ export class AudioEngine {
     }
   }
 
-  async loadTrack(track: Track, autoplay = true, origin: 'local' | 'remote' = 'local', immediate = false) {
+  async loadTrack(track: Track, autoplay = true, origin: 'local' | 'remote' = 'local', immediate = false, automatic = false) {
+    if(!automatic)this._selectionRevision++;
     this.cancelWebAudioPreparation();
     this.cancelActiveCrossfade();
     this.clearStreamLoadWatchdog();
@@ -2331,7 +2334,7 @@ export class AudioEngine {
     }
   }
 
-  next() {
+  next(automatic=false) {
     if (!this.queue.length) return;
     if (this._shuffle && this.queue.length > 1) {
       this._shuffleHistory.push(this.queueIndex);
@@ -2357,7 +2360,7 @@ export class AudioEngine {
       this.seekToTime(0);
       return;
     }
-    this.loadTrack(this.queue[this.queueIndex], true);
+    this.loadTrack(this.queue[this.queueIndex], true, 'local', false, automatic);
   }
 
   prev() {
@@ -2422,17 +2425,17 @@ export class AudioEngine {
             if (this._loadRequestId !== request || this.peekNextTrackIndex() !== nextIdx || this.queue[nextIdx!] !== nextTrack ||
                 this._preloadedTrackId !== nextTrack.id) {
               if (preloaded !== this.audioEl) preloaded.pause();
-              if (this._loadRequestId === request && this._isPlaying) this.next();
+              if (this._loadRequestId === request && this._isPlaying) this.next(true);
               return;
             }
             this.promotePreloadedDeck(preloaded, nextTrack, nextIdx!, !!deck);
           }).catch(() => {
-            if (this._loadRequestId === request && this._isPlaying) this.next();
+            if (this._loadRequestId === request && this._isPlaying) this.next(true);
           });
           return;
         }
       }
-      this.next();
+      this.next(true);
     }
   }
 
@@ -3525,6 +3528,7 @@ export class AudioEngine {
         isLossless: t.isLossless,
         formatBadge: t.formatBadge,
         queueOrigin: t.queueOrigin,
+        assistantSource: t.assistantSource,
       });
       const sliceStart = Math.max(0, Math.min(this.queueIndex - 10, Math.max(0, this.queue.length - 25)));
       const slicedQueue = this.queue.slice(sliceStart, sliceStart + 25).map(sanitizeTrack);

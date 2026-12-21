@@ -6,3 +6,12 @@ android/keystore.properties
 .env
 .env.*
 !.env.example
+
+# Local previews and generated web bundles (both mobile workflows rebuild).
+/.21st/
+/outputs/
+/dist/
+/tsconfig.tsbuildinfo
+
+.wrangler/
+.dev.vars*

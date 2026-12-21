@@ -1,10 +1,10 @@
 import HandsFree from './components/HandsFree';
 import {buildPersonalizedHomeFeed,loadListeningTaste} from './services/recommendationEngine';
-import {rankDiscovery} from './services/musicRelevance';
+import {findMood} from './services/assistant/mood';
 import {LIVE_RADIO_STATIONS} from './services/musicApi';
-import {getSelectedMusicLanguages,saavnGetPlaylistDetails,saavnSearchPlaylists} from './services/saavnApi';
+import {saavnSearchSongs,saavnGetPlaylistDetails,saavnSearchPlaylists} from './services/saavnApi';
 import {getRecentlyPlayed} from './services/recommendationEngine';
-import {recognizedPlan, type AssistantAction} from './services/assistantCommand';
+import {type AssistantAction} from './services/assistantCommand';
 import {onRepeat} from './services/onRepeat';
 import { radioIntent, selectRadio } from './services/radioRanking';
 import { recordingAliases, sameRecording } from '@/services/recordingIdentity';
@@ -58,7 +58,7 @@ import { mediaNotificationService, NativeMediaNotification } from '@/services/me
 import { partyClient, type PartyConnectionState } from '@/services/partySync';
 import { vLock } from '@/services/vLock';
 import {
-  appendHistory, getHistory, getAllLikedTracks, getAllLikedTrackIds, toggleLikeTrack,
+  appendHistory, getHistory, getAllPlaylists, getAllOfflineTracks, getAllLikedTracks, getAllLikedTrackIds, toggleLikeTrack,
   downloadTrack, isTrackDownloaded, toggleDownloadTrack,
   subscribeToDownloads, savePlaylist, deletePlaylist, deduplicateQueuePlaylists,
 } from '@/services/offlineStorage';
@@ -69,21 +69,13 @@ import { LauncherShortcuts, readLauncherPosition, saveLauncherPosition, type Lau
 import { cleanVoiceQuery, resolveVoiceSearchResults, type VoicePlayRequest } from '@/services/voicePlayResolver';
 import type { PlayerState, Track, LyricLine, AudioQuality, PartyPeer, Playlist } from '@/types/music';
 
-function preferredLanguage(current?:string) {
-  const selected=getSelectedMusicLanguages();
-  return selected.find(language=>language.toLowerCase()===current?.toLowerCase()) ?? selected[0];
-}
-
-// Mood words describe a playlist, not a literal title or artist.
-async function resolveMood(query:string,quality:Parameters<typeof saavnGetPlaylistDetails>[1]) {
-  const [matches,taste]=await Promise.all([saavnSearchPlaylists(query,6),loadListeningTaste()]);
-  for(const item of matches.slice(0,2)){
-    const list=await saavnGetPlaylistDetails(item.id,quality).catch(()=>null);
-    if(!list?.tracks.length)continue;
-    const results=rankDiscovery(list.tracks,taste).slice(0,12);
-    if(results.length)return {results,resolvedQuery:query};
-  }
-  return null;
+async function resolveMood(mood:string,quality:AudioQuality,artist?:string,signal?:AbortSignal) {
+  return findMood(mood,artist,await loadListeningTaste(),{
+    lists:(q,s)=>saavnSearchPlaylists(q,6,s),
+    tracks:async (id,s)=>(await saavnGetPlaylistDetails(id,quality,s))?.tracks??[],
+    songs:(q,s)=>saavnSearchSongs(q,quality,20,s),
+    key:buildSearchDedupKey,
+  },signal);
 }
 
 type NavTab = 'home' | 'browse' | 'library' | 'search';
@@ -626,7 +618,7 @@ export default function App() {
   }, [playerState.currentTrack?.id, playerState.isPlaying, autoplayRadio]);
 
   const refillRadio = useCallback((current: Track, explicit = false) => {
-    if (isLiveRadioTrack(current)) return Promise.resolve();
+    if (isLiveRadioTrack(current)||(!explicit&&engine.queue[engine.queueIndex]?.assistantSource)) return Promise.resolve();
     const seed = radioSeed.current ??= current;
     const generation = radioGeneration.current;
     const requestKey = JSON.stringify([generation, seed.id, current.id, playerState.quality, engine.queueIndex,
@@ -1595,7 +1587,7 @@ export default function App() {
     };
   }, [handlePlay, handlePause, handleNextTrack, handlePrevTrack, handleSeek, selectQueuedTrack, playerState.currentTrack?.duration]);
 
-  const handlePlayAlbum = useCallback((tracks: Track[], title: string, artworkUrl?: string) => {
+  const handlePlayAlbum = useCallback((tracks: Track[], title: string, artworkUrl?: string, assistantSource?:string) => {
     if (!tracks.length) return;
     const now = Date.now();
     if (now - lastTrackClickTime.current < 300) return;
@@ -1616,7 +1608,7 @@ export default function App() {
     radioContext.current = '';
     engagedRadioTrack.current = null;
     radioSeed.current = tracks[0];
-    engine.setQueue(tracks.map(track => ({ ...track, queueOrigin: 'context' })), 0);
+    engine.setQueue(tracks.map(track => ({ ...track, assistantSource, queueOrigin: 'context' })), 0);
   }, [resetRadioExclusions, showPartyToast]);
 
   const handleRestoreStashedQueue = useCallback(() => {
@@ -2289,12 +2281,20 @@ export default function App() {
     void (async () => {
       updateState({ isBuffering: true });
       const resolved = await (req.focus==='mood'
-        ? resolveMood(req.query, engine.quality)
+        ? resolveMood(req.query, engine.quality,req.artist)
         : resolveVoiceSearchResults(req, engine.quality)).catch(()=>null);
       if (seq !== voicePlaySeqRef.current) return;
 
       if (!resolved || !resolved.results.length) {
         updateState({ isBuffering: false });
+        if(req.focus==='artistMix'){
+          showPartyToast('No playable songs found for '+req.artist,'info');
+          return;
+        }
+        if(req.focus==='mood'){
+          showPartyToast('No matching songs available. Try another mood.','info');
+          return;
+        }
         const displayTerm = cleaned || req.title || req.artist || req.album || req.query;
         if (displayTerm) {
           showPartyToast(`Couldn't find "${displayTerm}"`, 'warning');
@@ -2310,7 +2310,7 @@ export default function App() {
 
       if (req.autoplay) {
         if (req.openFullscreen) dismissModalsForVoice(true);
-        const collection = req.focus==='mood' || req.focus?.includes('album') || (req.album && !req.title);
+        const collection = req.focus==='artistMix' || req.focus==='mood' || req.focus?.includes('album') || (req.album && !req.title);
         await handleSelectSearchResult(resolved.results[0], resolved.results, collection ? 'replace' : 'smart_insert', undefined, resolved.resolvedQuery);
       } else {
         const chosen = await buildTrack(resolved.results[0], engine.quality);
@@ -2471,11 +2471,46 @@ export default function App() {
     try { localStorage.setItem('veena_autoplay_radio', String(next)); } catch {}
   };
 
-  function handleAssistant(text:string,alternatives?:string[]) {
-    const plan=recognizedPlan(text,alternatives);
+  async function prepareAssistantSong(cmd:AssistantAction,signal?:AbortSignal,catalog?:'outside'|'different') {
+    const seq=++voicePlaySeqRef.current;
+    const blocked:Track[]=catalog&&engine.currentTrack?[engine.currentTrack]:[];
+    if(catalog==='outside'){
+      const [liked,downloads,lists]=await Promise.all([getAllLikedTracks(),getAllOfflineTracks(),getAllPlaylists()]);
+      blocked.push(...liked,...downloads,...lists.flatMap(l=>l.tracks));
+    }
+    const eligible=(song:Track|SearchResult)=>!blocked.some(t=>sameRecording(t,song)||t.id===song.id);
+    const discover=async()=>{
+      const feed=await buildPersonalizedHomeFeed();
+      if(signal?.aborted||seq!==voicePlaySeqRef.current)return null;
+      const tracks=feed.recommendedTracks.filter(eligible);
+      if(!tracks.length)return null;
+      const song=tracks[Math.floor(Math.random()*Math.min(8,tracks.length))];
+      return {title:song.title.slice(0,110),play:()=>{
+        if(seq!==voicePlaySeqRef.current||signal?.aborted)return false;
+        handlePlayAlbum([song],'Recommended');return true;
+      }};
+    };
+    if(cmd.type==='suggest')return discover();
+    if(cmd.type!=='mood'&&cmd.type!=='namedArtist'&&cmd.type!=='search')return null;
+    const resolved=cmd.type==='mood'?await resolveMood(cmd.mood,engine.quality,undefined,signal):
+      await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
+        query:cmd.type==='namedArtist'?cmd.name:cmd.term,
+        ...(cmd.type==='namedArtist'?{artist:cmd.name,focus:'artistMix'}:{})},engine.quality,signal);
+    if(seq!==voicePlaySeqRef.current||signal?.aborted)return null;
+    const results=resolved?.results.filter(eligible);
+    if(!results?.length||!resolved)return catalog?discover():null;
+    const song=results[0];
+    return {title:song.title.slice(0,110),play:()=>{
+      if(seq!==voicePlaySeqRef.current)return false;
+      void handleSelectSearchResult(song,results,!catalog&&cmd.type==='search'?'smart_insert':'replace',undefined,resolved.resolvedQuery);
+      return true;
+    }};
+  }
+
+  function handleAssistant(plan:AssistantAction[]) {
     if(!plan.length)return false;
     const track=engine.currentTrack;
-    if(plan.some(a=>['pause','next','previous','resume','station','recent','liked','suggest','repeatList','artist','mood','search'].includes(a.type))){
+    if(plan.some(a=>['pause','next','previous','resume','station','recent','liked','suggest','repeatList','artist','namedArtist','mood','search'].includes(a.type))){
       voicePlaySeqRef.current++;
       searchSelectSeq.current++;
       updateState({isBuffering:false});
@@ -2562,12 +2597,16 @@ export default function App() {
           break;
         }
         case 'find':dismissModalsForVoice(false);handleNavigateTab('search',{searchQuery:cmd.term});break;
+        case 'namedArtist':
+          setVoicePlayRequest({action:'playFromSearch',query:cmd.name,artist:cmd.name,focus:'artistMix',
+            autoplay:true,openFullscreen:plan.some(a=>a.type==='open'&&a.name==='fullscreen')});
+          break;
         case 'artist':case 'mood':case 'search':{
           const artist=track?.artist.split(',')[0]?.trim();
           if(cmd.type==='artist'&&!artist)return false;
           const query=cmd.type==='artist'?artist!:cmd.type==='mood'?
-            [cmd.refine?artist:preferredLanguage(track?.language),cmd.mood,'songs'].filter(Boolean).join(' '):cmd.term;
-          setVoicePlayRequest({action:'playFromSearch',query,focus:cmd.type==='artist'?'artist':cmd.type==='mood'?'mood':undefined,
+            cmd.mood:cmd.term;
+          setVoicePlayRequest({action:'playFromSearch',query,artist:cmd.type==='mood'&&cmd.refine?artist:undefined,focus:cmd.type==='artist'?'artist':cmd.type==='mood'?'mood':undefined,
             autoplay:true,openFullscreen:plan.some(a=>a.type==='open'&&a.name==='fullscreen')});
           break;
         }
@@ -2829,7 +2868,14 @@ export default function App() {
 
           {Capacitor.getPlatform() === 'android' && <HandsFree
                 offerSetup={!isLoadingLaunch && !isStandByActive && !anyModalActive && !fullscreen && activeTab === 'home' && !launcherShortcut && !isAndroidTv}
-                onCommand={handleAssistant}
+                screenName={isStandByActive?'dock':showQueue?'queue':fullscreen?'fullscreen':activeTab}
+                autoQueue={autoplayRadio}
+                onCollection={({tracks,label,pick})=>{
+                  if(!tracks.length||(partyCodeRef.current&&!isPartyHostRef.current&&!partyClient.djDemocracy)||Date.now()-lastTrackClickTime.current<300)return false;
+                  voicePlaySeqRef.current++;searchSelectSeq.current++;
+                  handlePlayAlbum(tracks,label,undefined,pick.source);return true;
+                }}
+                onCommand={handleAssistant} onPrepare={prepareAssistantSong}
           />}
 
           <div className={activeTab === 'search' ? 'h-full' : 'hidden'}>

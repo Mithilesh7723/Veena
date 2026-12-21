@@ -92,6 +92,7 @@ export interface ArtistRef {
 }
 
 export interface Track {
+  assistantSource?: string;
   genre?: string;
   language?: string;
   id: string;

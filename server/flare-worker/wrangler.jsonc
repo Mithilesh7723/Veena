@@ -1,0 +1,22 @@
+{
+  "name": "veena-flare",
+  "main": "index.mjs",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "ratelimits": [
+    { "name": "BURST", "namespace_id": "7649321", "simple": { "limit": 12, "period": 60 } }
+  ],
+  "durable_objects": { "bindings": [{ "name": "QUOTA", "class_name": "Quota" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Quota"] }],
+  "vars": {
+    "ENABLED": "true",
+    "IP_DAILY_REQUESTS": "60",
+    "GEMINI_DAILY": "100",
+    "SARVAM_DAILY": "2000",
+    "SARVAM_MONTHLY": "10000",
+    "ELEVENLABS_DAILY": "1000",
+    "ELEVENLABS_MONTHLY": "8000"
+  }
+}

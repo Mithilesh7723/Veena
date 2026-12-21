@@ -1,0 +1,15 @@
+import {build} from 'esbuild';
+import assert from 'node:assert/strict';
+const output=await build({stdin:{contents:"export {findMood} from './src/services/assistant/mood';export {buildListeningTaste} from './src/services/musicRelevance'",resolveDir:process.cwd()},bundle:true,format:'esm',write:false});
+const {findMood,buildListeningTaste}=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0].contents).toString('base64'));
+const taste=buildListeningTaste([],[],['haryanvi','hindi']);
+const songs=['Bhajan','Dance remix','Quiet acoustic melody','Quiet acoustic melody','Radio','Wake Up','Dance Party Acoustic','Gym Mix'].map((title,i)=>({title,artist:'Singer',genre:i===4?'english':'hindi',id:String(i),saavnId:String(i),duration:190}));
+const catalog={lists:async()=>[],tracks:async()=>[],songs:async q=>q.startsWith('haryanvi')?[]:songs,key:s=>s.title};
+const run=changes=>findMood('calm acoustic',undefined,taste,{...catalog,...changes});
+assert.deepEqual((await run({})).results.map(s=>s.title),['Quiet acoustic melody']);
+assert.equal(await run({songs:async()=>[]}),null);
+assert.equal((await run({lists:async q=>q==='Relaxing'?[{id:'playlist',title:'Relaxing'}]:[],tracks:async()=>songs,songs:async()=>[]})).results.length,1);
+assert.equal((await run({lists:async()=>{throw Error('Unavailable')}})).results.length,1);
+console.log('Mood fallback, language restrictions, style filtering and duplicates passed');
+const era=await findMood('90s',undefined,taste,{...catalog,songs:async()=>[1991,1999,2000,1989].map(year=>({...songs[2],year,title:String(year),id:String(year)}))});
+assert.deepEqual(era.results.map(s=>s.year).sort(),[1991,1999]);

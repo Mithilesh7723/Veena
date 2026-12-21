@@ -1,3 +1,4 @@
+import {requestedArtist} from './assistant/artist';
 import { localAction, normalize } from './assistant/local';
 export function assistantCommand(raw: string) {
   const q = normalize(raw);
@@ -10,7 +11,7 @@ export function assistantCommand(raw: string) {
   if (/^(vividh bharati|विविध भारती|radio maharani|radio rimjhim|punjabi radio|classic fm)$/.test(station))
     return { type: 'station', name: station === 'विविध भारती' ? 'vividh bharati' : station } as const;
   if (
-    /^(?:pause|stop|pause music|stop music|(?:gaana |gana |music )?(?:rok do|band karo|roko)|(?:गाना |म्यूजिक )?(?:रोक दो|रोको|बंद करो|बन्द करो))$/.test(
+    /^(?:pause|पॉज़|पॉज|पॉज़ करो|पॉज करो|stop|pause music|stop music|(?:gaana |gana |music )?(?:rok do|band karo|roko)|(?:गाना |म्यूजिक )?(?:रोक दो|रोको|बंद करो|बन्द करो))$/.test(
       q,
     )
   )
@@ -40,6 +41,8 @@ export function assistantCommand(raw: string) {
   )
     return { type: 'suggest' } as const;
   if (/^(?:play )?(?:my )?on repeat$/.test(q)) return { type: 'repeatList' } as const;
+  const name=requestedArtist(q);
+  if(name)return {type:'namedArtist',name} as const;
   const term = q
     .replace(/^(?:play|listen to|bajao|चलाओ|बजाओ) /, '')
     .replace(/ (?:baja do|chala do|bajao|chalao|sunao|बजा दो|बजाओ|चलाओ|सुनाओ)$/, '')
@@ -47,7 +50,7 @@ export function assistantCommand(raw: string) {
   return term && term !== q ? ({ type: 'search', term } as const) : null;
 }
 
-export type AssistantAction = NonNullable<ReturnType<typeof assistantCommand>>;
+export type AssistantAction = NonNullable<ReturnType<typeof assistantCommand>> | {type:'collection';pick:import('./assistant/collection').PickMusic};
 
 // Only split when every clause is understood. Preserve titles like Love and War.
 export function assistantPlan(raw: string): AssistantAction[] {
@@ -56,7 +59,7 @@ export function assistantPlan(raw: string): AssistantAction[] {
   const parts = text.split(/ (?:and then|and|aur phir|aur|और फिर|और|then|फिर) /);
   const single = assistantCommand(text);
   if (parts.length === 1 || single?.type === 'artist') return single ? [single] : [];
-  const actions = parts.map(assistantCommand);
+  const actions: (AssistantAction|null)[] = parts.map(assistantCommand);
   if (actions.some((a) => !a)) {
     if (
       actions.some((a, i) => i > 0 && a && a.type !== 'search') ||
@@ -73,6 +76,7 @@ export function assistantPlan(raw: string): AssistantAction[] {
       case 'search':
       case 'mood':
       case 'station':
+      case 'namedArtist':
       case 'artist':
       case 'recent':
       case 'liked':
@@ -107,6 +111,19 @@ export function assistantPlan(raw: string): AssistantAction[] {
   return plan;
 }
 
+// Normalize only a complete navigation utterance, before online/offline routing.
+// Only the bare mishearing is an alias. Never redirect a named file or plural documents.
+export function dockTranscript(text:string, alternatives:string[]=[]){
+  const q=normalize(text);
+  const direct=(line:string)=>/^(?:(?:open|show|switch to|launch|go to|ओपन) (?:the )?(?:dock|dog|doc|duck|dork|डॉक|डॉग|डोक|डाक) (?:mode|mod|mood|मोड|मॉड)|(?:dock|dog|doc|duck|डॉक|डॉग|डोक|डाक) (?:mode|मोड|मॉड) (?:kholo|khol do|lagao|on karo|खोलो|खोल दो|लगाओ|चालू करो)|dock mode|डॉक मोड)$/.test(line);
+  const document=/^(?:open|ओपन) (?:document|डॉक्यूमेंट|डॉक्युमेंट|डॉकुमेंट)$/.test(q);
+  if(!direct(q) && !document)return text;
+  const readings=alternatives.slice(0,6).map(normalize);
+  if(readings.some(r=>/^(?:open (?:the )?dark mode|do not |don't |never |मत )/.test(r)||/(?:^| )(?:नहीं|मत|nahi)(?: |$)/.test(r)))return text;
+  if(document && readings.some(r=>/^open (?:my |a |the )?(?:documents|document |file |downloads)/.test(r)))return text;
+  return 'Open Dock Mode';
+}
+
 // Android may transcribe “back” or a time unit incorrectly. Only accept
 // an alternate seek when the first transcript carries the same direction.
 export function recognizedPlan(text:string,alternatives:string[]=[]){
@@ -114,6 +131,20 @@ export function recognizedPlan(text:string,alternatives:string[]=[]){
   if(plan.length)return plan;
   const q=normalize(text);
   if(/(?:not|never|don't|dont|मत|नहीं|nahi|and|और|aur|then)/.test(q))return [];
+  // Rescue a noisy navigation request only if Android agrees on the screen.
+  if(/^(open|show|switch to|go to|launch|expand|take me to|ओपन) /.test(q) && q.split(' ').length<=6){
+    const options=alternatives.slice(0,5).map(assistantCommand).filter(a=>a?.type==='open');
+    const candidate=options[0];
+    if(candidate && options.every(a=>a?.name===candidate.name)){
+      const heard=q.replace(/^(?:open|show|switch to|go to|launch|expand|take me to|ओपन) (?:the )?/,'');
+      const aliases: Record<string,RegExp>={
+        dock:/^(?:do[cgk]|duc|डॉ|डो|डॉ़|डाक)/,fullscreen:/^(?:ful|फुल|player)/,
+        lyrics:/^(?:lir|lyr|लिर)/,queue:/^(?:q|cue|up|क्यू)/,library:/^(?:lib|लाइब)/,
+        equalizer:/^(?:eq|इक्व)/,browse:/^(?:brow|ब्राउ)/,playlists:/^(?:play ?li|प्ले लि)/,
+      };
+      if(aliases[candidate.name]?.test(heard))return [candidate];
+    }
+  }
   const back=/(?:back|rewind|peeche|piche|पीछे|पिछे|बैक)/.test(q);
   const forward=/(?:forward|ahead|aage|आगे)/.test(q);
   if(back===forward || !/(?:second|sec|सेक|minute|मिनट|\d)/.test(q))return [];

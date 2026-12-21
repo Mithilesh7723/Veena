@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+const out=await build({entryPoints:['src/services/assistant/moodConversation.ts'],bundle:true,format:'esm',write:false});
+const {changesMusic,afterIntroduction}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
+assert(changesMusic([{type:'open'},{type:'mood'}]));
+assert(!changesMusic([{type:'open'}]));
+let count=0,resolve;
+const commit=()=>{count++;return true};
+const pending=afterIntroduction(()=>new Promise(done=>resolve=done),()=>true,commit);
+assert.equal(count,0);
+resolve();
+assert.equal(await pending,'done');
+assert.equal(count,1);
+assert.equal(await afterIntroduction(async()=>{},()=>false,commit),'cancelled');
+assert.equal(count,1);
+assert.equal(await afterIntroduction(async()=>{throw Error('quota')},()=>true,commit),'text-only');
+assert.equal(count,2);
