@@ -205,6 +205,7 @@ public class FlarePlugin extends Plugin {
         if(id.isEmpty() || jobs.size()>=6 || jobs.putIfAbsent(id,job)!=null){
             call.reject("Busy");return;
         }
+        final long started=android.os.SystemClock.elapsedRealtime();
         // Queue after key initialization, without serializing the network requests.
         worker.execute(()->network.execute(()->{
             HttpsURLConnection conn=null;
@@ -258,7 +259,18 @@ public class FlarePlugin extends Plugin {
                     result.put("data",name.equals("elevenlabs")?Base64.encodeToString(bytes,Base64.NO_WRAP):new String(bytes,UTF_8));
                 }
                 call.resolve(result);
-            } catch(Exception ignored){call.reject("Veena is unavailable");}
+            } catch(Exception e){
+                String code=job.cancelled?"CANCELLED":
+                    e instanceof java.net.SocketTimeoutException?"TIMEOUT":
+                    e instanceof java.net.UnknownHostException?"DNS":
+                    e instanceof javax.net.ssl.SSLException?"TLS":
+                    e instanceof GeneralSecurityException?"KEY":
+                    e instanceof IOException?"NETWORK":"INTERNAL";
+                // Do not log the request, response, endpoint, or exception message.
+                android.util.Log.w("VeenaFlare",code+" "+e.getClass().getSimpleName()+" "+
+                    (android.os.SystemClock.elapsedRealtime()-started)+"ms");
+                call.reject("Veena is unavailable",code);
+            }
             finally { jobs.remove(id,job); if(conn!=null) conn.disconnect(); }
         }));
     }

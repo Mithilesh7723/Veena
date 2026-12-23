@@ -118,6 +118,8 @@ export interface SearchResult {
   encryptedMediaUrl?: string;
   has320kbps?: boolean;
   ytVideoId?: string;
+  videoDescription?: string;
+  unknownDuration?: boolean;
   isExplicit?: boolean;
   genre?: string;
   year?: number;
@@ -1428,6 +1430,8 @@ export async function searchInnerTube(query: string, signal?: AbortSignal): Prom
           album: 'YouTube Music',
           artworkUrl: upgradeArtworkUrl(rawArt),
           duration: parseInnerTubeDuration(vr.lengthText?.simpleText) || 210,
+          unknownDuration: !parseInnerTubeDuration(vr.lengthText?.simpleText),
+          videoDescription: vr.detailedMetadataSnippets?.[0]?.snippetText?.runs?.map((r:{text:string})=>r.text).join('').slice(0,320),
           source: 'youtube',
           ytVideoId: vr.videoId,
         });

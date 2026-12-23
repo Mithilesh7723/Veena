@@ -61,13 +61,57 @@ async function post(provider:string,body:unknown,shared:unknown,signal?:AbortSig
   try{return await native.request({id,provider,body:JSON.stringify(body),sharedBody:JSON.stringify(shared)});}
   finally{signal?.removeEventListener('abort',cancel);}
 }
+export function flareFailure(error:unknown){
+  const status=(error as {status?:number})?.status;
+  if(status===408||status===504)return 'The answer took too long. Please ask again.';
+  if(status===502||status===503)return 'Ask Veena is temporarily unavailable. Please try again shortly.';
+  if(status===400||status===413)return 'Try asking in a shorter sentence.';
+  if(status===495)return 'Veena couldn’t make a secure connection. Check your network and phone clock.';
+  if(status===500)return 'Veena couldn’t complete this request. Please try again.';
+  if(status===429)return 'Ask Veena has reached its limit. Try later. Music controls still work.';
+  if(status===401||status===403)return 'Ask Veena couldn’t sign in. Check your key in Assistant settings.';
+  if(status===422)return 'I couldn’t understand the reply. Could you ask another way?';
+  return 'Ask Veena couldn’t connect. Try again in a moment. Music controls still work.';
+}
+
 export async function askFlare(input:{text:string;context:string},signal?:AbortSignal){
-  const answer=await reason(input,async body=>{
-    const res=await post('gemini',body,input,signal);
-    if(res.status!==200)throw Error('Unavailable');
-    return JSON.parse(res.data);
-  });
-  return {...answer,id:crypto.randomUUID().replaceAll('-','')};
+  const started=Date.now();
+  for(let attempt=0;;attempt++){
+    if(signal?.aborted)throw Error('Cancelled');
+    let status=0;
+    try{
+      const answer=await reason(input,async body=>{
+        const res=await post('gemini',body,input,signal);
+        status=res.status;
+        if(status!==200)throw Error('Unavailable');
+        const data=JSON.parse(res.data);
+        const stop=data?.candidates?.[0]?.finishReason;
+        if(data?.promptFeedback?.blockReason || ['SAFETY','BLOCKLIST','PROHIBITED_CONTENT','RECITATION','SPII'].includes(stop)){
+          status=422;
+          throw Error('Blocked');
+        }
+        return data;
+      });
+      if(signal?.aborted)throw Error('Cancelled');
+      const raw={...answer,id:crypto.randomUUID().replaceAll('-','')};
+      return validateReply(raw);
+    }catch(error){
+      if(signal?.aborted)throw Error('Cancelled');
+      const code=(error as {code?:string})?.code;
+      if(!status && code==='TIMEOUT')status=408;
+      if(!status && code==='TLS')status=495;
+      if(!status && code==='KEY')status=401;
+      // Allow the first Android read timeout (up to 13s) to reach the retry.
+      // Retry generation only, never a playback action or a quota rejection.
+      if(attempt || Date.now()-started>18000 || ![0,200,408,500,502,503,504].includes(status))
+        throw Object.assign(Error('Assistant unavailable'),{status:status===200?422:status});
+      await new Promise<void>((resolve,reject)=>{
+        const cancel=()=>{clearTimeout(timer); reject(Error('Cancelled'))};
+        const timer=setTimeout(()=>{signal?.removeEventListener('abort',cancel); resolve()},350);
+        signal?.addEventListener('abort',cancel,{once:true});
+      });
+    }
+  }
 }
 
 const cooldown=new Map<string,number>();

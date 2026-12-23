@@ -1,3 +1,7 @@
+import {filmAudio} from '@/services/assistant/filmAudio';
+import {askFlare as rankFilmAudio} from '@/services/assistant/flare';
+import {searchInnerTube as searchFilmVideos} from '@/services/musicApi';
+import {songName} from '@/services/assistant/songName';
 import HandsFree from './components/HandsFree';
 import {buildPersonalizedHomeFeed,loadListeningTaste} from './services/recommendationEngine';
 import {findMood} from './services/assistant/mood';
@@ -66,7 +70,7 @@ import { precacheAppImages } from '@/services/imageOfflineCache';
 import { sleepTimerService } from '@/services/sleepTimer';
 import { handleBackGesture, subscribeBackHandlerCount } from '@/services/backHandler';
 import { LauncherShortcuts, readLauncherPosition, saveLauncherPosition, type LauncherShortcut } from '@/services/launcherShortcuts';
-import { musicSource } from '@/services/assistant/artist';
+import { datedFilm, musicSource, movieSource, otherBySinger } from '@/services/assistant/artist';
 import { cleanVoiceQuery, resolveVoiceSearchResults, type VoicePlayRequest } from '@/services/voicePlayResolver';
 import type { PlayerState, Track, LyricLine, AudioQuality, PartyPeer, Playlist } from '@/types/music';
 
@@ -405,6 +409,7 @@ export default function App() {
 
     let stateListenerSub: any = null;
     CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) window.dispatchEvent(new Event('veena:resume'));
       if (!isActive) {
         engine.saveState();
       }
@@ -2283,7 +2288,7 @@ export default function App() {
       updateState({ isBuffering: true });
       const resolved = await (req.focus==='mood'
         ? resolveMood(req.query, engine.quality,req.artist)
-        : resolveVoiceSearchResults(req, engine.quality)).catch(()=>null);
+        : resolveVoiceSearchResults(req, engine.quality,undefined,req.focus==='artistMix'?engine.currentTrack??undefined:undefined)).catch(()=>null);
       if (seq !== voicePlaySeqRef.current) return;
 
       if (!resolved || !resolved.results.length) {
@@ -2474,7 +2479,9 @@ export default function App() {
 
   async function prepareAssistantSong(cmd:AssistantAction,signal?:AbortSignal,catalog?:'outside'|'different',spoken='') {
     const seq=++voicePlaySeqRef.current;
-    const blocked:Track[]=catalog&&engine.currentTrack?[engine.currentTrack]:[];
+    const anchor=engine.currentTrack;
+    const artistFollow=otherBySinger(spoken);
+    const blocked:Track[]=(catalog||cmd.type==='namedArtist'||artistFollow)&&anchor?[anchor]:[];
     if(catalog==='outside'){
       const [liked,downloads,lists]=await Promise.all([getAllLikedTracks(),getAllOfflineTracks(),getAllPlaylists()]);
       blocked.push(...liked,...downloads,...lists.flatMap(l=>l.tracks));
@@ -2486,30 +2493,45 @@ export default function App() {
       const tracks=feed.recommendedTracks.filter(eligible);
       if(!tracks.length)return null;
       const song=tracks[Math.floor(Math.random()*Math.min(8,tracks.length))];
-      return {title:song.title.slice(0,110),play:()=>{
+      return {title:songName(song.title,song.artist),play:()=>{
         if(seq!==voicePlaySeqRef.current||signal?.aborted)return false;
         handlePlayAlbum([song],'Recommended');return true;
       }};
     };
-    if(cmd.type==='suggest')return discover();
-    if(cmd.type!=='mood'&&cmd.type!=='namedArtist'&&cmd.type!=='search')return null;
+    const film=datedFilm(spoken);
+    if(film&&!film.name)return null;
+    if(cmd.type==='suggest'&&!film)return discover();
+    if(cmd.type!=='mood'&&cmd.type!=='namedArtist'&&cmd.type!=='search'&&cmd.type!=='suggest')return null;
     const soundtrack=cmd.type==='search'?cmd.term.match(/^soundtrack (.+)$/i)?.[1]:undefined;
-    const source=soundtrack||(cmd.type==='search'||cmd.type==='namedArtist'?musicSource(spoken):undefined);
+    const movie=movieSource(spoken,cmd.type==='search'?cmd.term:cmd.type==='namedArtist'?cmd.name:'');
+    const source=film?.name||soundtrack||movie||(cmd.type==='search'&&!artistFollow?musicSource(spoken):undefined);
     const resolved=source?await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
-      query:source,focus:soundtrack?'soundtrack':'source'},engine.quality,signal):cmd.type==='mood'?await resolveMood(cmd.mood,engine.quality,undefined,signal):
+      query:source,filmYear:film?.year,focus:film||soundtrack||movie?'soundtrack':'source'},engine.quality,signal):cmd.type==='mood'?await resolveMood(cmd.mood,engine.quality,undefined,signal):
       await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
-        query:cmd.type==='namedArtist'?cmd.name:cmd.term,
-        ...(cmd.type==='namedArtist'?{artist:cmd.name,focus:'artistMix'}:{})},engine.quality,signal);
+        query:cmd.type==='namedArtist'?cmd.name:cmd.type==='search'?cmd.term:'',
+        ...(cmd.type==='namedArtist'?{artist:cmd.name,focus:'artistMix'}:{})},engine.quality,signal,anchor??undefined);
     if(seq!==voicePlaySeqRef.current||signal?.aborted)return null;
     const results=resolved?.results.filter(eligible);
-    if(!results?.length||!resolved)return catalog?discover():null;
+    if(!results?.length && film && localStorage.getItem('flare.enabled')==='1'){
+      const hit=await filmAudio(film.name,film.year,searchFilmVideos,async(text,metadata,abort)=>{
+        const answer=await rankFilmAudio({text,context:JSON.stringify({metadata})},abort);
+        return answer.actions.length?'':answer.reply;
+      },signal);
+      if(!hit||!eligible(hit)||signal?.aborted||seq!==voicePlaySeqRef.current)return null;
+      return {title:songName(hit.title,hit.artist),confirmSeconds:hit.duration,play:()=>{
+        if(seq!==voicePlaySeqRef.current)return false;
+        void handleSelectSearchResult(hit,[hit],'smart_insert',undefined,film.name);
+        return true;
+      }};
+    }
+    if(!results?.length||!resolved)return catalog&&!source?discover():null;
     if(source && results.length>1){
       const choices=results.filter(t=>!engine.currentTrack||!sameRecording(engine.currentTrack,t));
       const selected=choices[Math.floor(Math.random()*choices.length)];
       if(selected)results.unshift(...results.splice(results.indexOf(selected),1));
     }
     const song=results[0];
-    return {title:song.title.slice(0,110),play:()=>{
+    return {title:songName(song.title,song.artist),play:()=>{
       if(seq!==voicePlaySeqRef.current)return false;
       void handleSelectSearchResult(song,results,!catalog&&cmd.type==='search'?'smart_insert':'replace',undefined,resolved.resolvedQuery);
       return true;
@@ -2613,9 +2635,10 @@ export default function App() {
         case 'artist':case 'mood':case 'search':{
           const artist=track?.artist.split(',')[0]?.trim();
           if(cmd.type==='artist'&&!artist)return false;
+          const film=cmd.type==='search'?cmd.term.match(/^Soundtrack (.+)$/i)?.[1]:undefined;
           const query=cmd.type==='artist'?artist!:cmd.type==='mood'?
-            cmd.mood:cmd.term;
-          setVoicePlayRequest({action:'playFromSearch',query,artist:cmd.type==='mood'&&cmd.refine?artist:undefined,focus:cmd.type==='artist'?'artist':cmd.type==='mood'?'mood':undefined,
+            cmd.mood:film||cmd.term;
+          setVoicePlayRequest({action:'playFromSearch',query,artist:cmd.type==='artist'||cmd.type==='mood'&&cmd.refine?artist:undefined,focus:cmd.type==='artist'?'artistMix':cmd.type==='mood'?'mood':film?'soundtrack':undefined,
             autoplay:true,openFullscreen:plan.some(a=>a.type==='open'&&a.name==='fullscreen')});
           break;
         }
@@ -2726,7 +2749,7 @@ export default function App() {
             className="w-full flex items-center gap-2.5 p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition-all text-left active:scale-[0.98]"
           >
             <div className="w-8 h-8 rounded-full bg-white/[0.08] border border-white/20 flex items-center justify-center flex-shrink-0">
-              <AvatarIcon id={userAvatar} size={16} />
+              <AvatarIcon id={userAvatar} name={sidebarDisplayName} />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
@@ -2876,7 +2899,6 @@ export default function App() {
           </div>
 
           {Capacitor.getPlatform() === 'android' && <HandsFree
-                offerSetup={!isLoadingLaunch && !isStandByActive && !anyModalActive && !fullscreen && activeTab === 'home' && !launcherShortcut && !isAndroidTv}
                 screenName={isStandByActive?'dock':showQueue?'queue':fullscreen?'fullscreen':activeTab}
                 autoQueue={autoplayRadio}
                 onCollection={({tracks,label,pick})=>{

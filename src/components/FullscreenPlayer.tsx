@@ -144,6 +144,23 @@ export default function FullscreenPlayer({
     }
   }, [karaokeEnabled, lyrics]);
   const [showLyricSearch, setShowLyricSearch] = useState(false);
+  useEffect(() => {
+    if (!showLyricSearch) return;
+    // Consume the dismissing tap so it cannot also seek, open Halo or toggle karaoke.
+    const outside = (event: Event) => {
+      if (!(event.target instanceof Element) ||
+          event.target.closest('[data-lyrics-search], dialog') ||
+          !event.target.closest('[data-lyrics-player]')) return;
+      event.stopPropagation();
+      if (event.type === 'click') {
+        event.preventDefault();
+        setShowLyricSearch(false);
+      }
+    };
+    const events = ['pointerdown','pointerup','touchstart','click'];
+    events.forEach(type => document.addEventListener(type, outside, true));
+    return () => events.forEach(type => document.removeEventListener(type, outside, true));
+  }, [showLyricSearch]);
   const [customLyricQuery, setCustomLyricQuery] = useState('');
   const [lyricCandidates, setLyricCandidates] = useState<LyricCandidate[]>([]);
   const [searchingLyricsList, setSearchingLyricsList] = useState(false);
@@ -534,6 +551,7 @@ export default function FullscreenPlayer({
   return (
     <div
       ref={fullscreenRootRef}
+      data-lyrics-player
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -833,7 +851,7 @@ export default function FullscreenPlayer({
                 {onApplyLyrics && (
                   <button
                     type="button"
-                    aria-label="Search lyrics"
+                    data-lyrics-search aria-expanded={showLyricSearch} aria-label="Search lyrics"
                     onClick={() => {
                       hapticSelection();
                       const nextOpen = !showLyricSearch;
@@ -856,7 +874,7 @@ export default function FullscreenPlayer({
               </div>
 
               {showLyricSearch && onApplyLyrics && (
-                <div className="py-2.5 border-b border-white/[0.06] space-y-2 shrink-0 max-h-[72%] overflow-y-auto scrollbar-none">
+                <div data-lyrics-search className="py-2.5 border-b border-white/[0.06] space-y-2 shrink-0 max-h-[72%] overflow-y-auto scrollbar-none">
                   <div className="flex items-center justify-between gap-2 text-[11px] text-white/60">
                     <LyricsPicker value={lyricDisplay} songOnly={manualLyrics} onChange={onDisplayChange} />
                     {manualLyrics && <button type="button" className="text-[#E6C76A] py-1.5"
@@ -896,7 +914,7 @@ export default function FullscreenPlayer({
                       No matching lyrics found for &ldquo;{customLyricQuery.trim()}&rdquo;
                     </p>
                   ) : lyricCandidates.length > 0 ? (
-                    <div className="max-h-40 overflow-y-auto space-y-1.5 pr-0.5">
+                    <LyricResults>
                       {lyricCandidates.map((cand, index) => (
                         <button
                           key={cand.id + scriptOf(cand.lines)}
@@ -935,7 +953,7 @@ export default function FullscreenPlayer({
                           </span>
                         </button>
                       ))}
-                    </div>
+                    </LyricResults>
                   ) : null}
                 </div>
               )}
@@ -1503,4 +1521,28 @@ export default function FullscreenPlayer({
 
     </div>
   );
+}
+
+function LyricResults({children}:{children:React.ReactNode}) {
+  const list=useRef<HTMLDivElement>(null);
+  const [more,setMore]=useState(false);
+  React.useLayoutEffect(()=>{
+    const el=list.current!;
+    const update=()=>setMore(el.scrollHeight-el.scrollTop-el.clientHeight>2);
+    const observer=new ResizeObserver(update);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    el.addEventListener('scroll',update,{passive:true});
+    update();
+    return ()=>{observer.disconnect();el.removeEventListener('scroll',update);};
+  },[]);
+  return <div className="lyric-results" data-more={more}>
+    <div ref={list} className="lyric-results-scroll scrollbar-none" onTouchStart={e=>e.stopPropagation()}>
+      <div className="space-y-1.5">{children}</div>
+    </div>
+    {more && <button type="button" aria-label="Show more lyrics results" onClick={()=>{
+      const el=list.current!;
+      el.scrollBy({top:Math.max(48,el.clientHeight-42),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+    }}><ChevronDown size={16} strokeWidth={1.8}/></button>}
+  </div>;
 }

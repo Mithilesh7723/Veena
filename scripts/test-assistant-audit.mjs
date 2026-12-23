@@ -48,3 +48,48 @@ const stop=new AbortController();
 const queryJob=findMood('ghazal',undefined,taste,{...catalog,lists:slow,songs:slow},stop.signal);
 stop.abort();assert.equal(await queryJob,null);
 console.log('Routing, conflicting transcripts, track changes, cancellation, validated mixes, genre and artist checks passed');
+
+// Simulate Gemini responses through the same bridge used on Android.
+const input={text:'Play Tum Hi Ho',context:'{"player":{"state":"paused"}}'};
+const response=args=>({status:200,data:JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{functionCall:{name:'respond',args}}]}}]})});
+for(const first of [{status:503},{status:200,data:'{'},response({intent:'execute',actions:['invalid'],reply:''})]){
+  let count=0;
+  globalThis.phone.request=async()=>++count===1?first:response({intent:'execute',actions:['play: Tum Hi Ho'],reply:'Playing {song}'});
+  assert.deepEqual((await askFlare(input)).actions,[{type:'search',term:'Tum Hi Ho'}]);
+  assert.equal(count,2);
+}
+for(const code of [401,429,503]){
+  let count=0;
+  globalThis.phone.request=async()=>{count++;return {status:code}};
+  await assert.rejects(askFlare(input),e=>e.status===code);
+  assert.equal(count,code===503?2:1);
+}
+globalThis.phone.request=async()=>response({intent:'answer',reply:'A string instrument.'});
+assert.equal((await askFlare({text:'What is a sitar?',context:''})).reply,'A string instrument.');
+const names=await build({entryPoints:['src/services/assistant/songName.ts'],bundle:true,format:'esm',write:false});
+const {songName}=await import('data:text/javascript;base64,'+Buffer.from(names.outputFiles[0].contents).toString('base64'));
+for(const [raw,artist,expected] of [
+ ['Tum Hi Ho (From "Aashiqui 2") | Full Video','Arijit Singh','Tum Hi Ho'],
+ ['#VIDEO #Khesari Lal #Aamrapali Dubey | टूट जाई पलंग राजा जी - Tut Jai Palang Raja Ji | Bhojpuri','PBR MUSIC','टूट जाई पलंग राजा जी'],
+ ['Kishore Kumar - O Mere Dil Ke Chain (Official Video)','Kishore Kumar','O Mere Dil Ke Chain'],
+ ['80 Lakh [4K Video] | D Naveen','D Naveen','80 Lakh'],
+ ['Mera Dil Bhi Kitna Pagal Hai (From "Saajan")','','Mera Dil Bhi Kitna Pagal Hai'],
+ ['रात बाकी बात बाकी','','रात बाकी बात बाकी'],
+ ['Love You Zindagi (Official Audio)','','Love You Zindagi'],
+ ['Shape of You feat. Someone','','Shape of You']
+]) assert.equal(songName(raw,artist),expected);
+console.log('Assistant recovery, quota handling and short song names passed');
+
+const realNow=Date.now;
+try {
+  let time=realNow(), attempts=0;
+  Date.now=()=>time;
+  globalThis.phone.request=async()=>{
+    if(++attempts===1){time+=13000;throw Object.assign(Error('Timeout'),{code:'TIMEOUT'})}
+    return response({intent:'answer',reply:'A string instrument.',actions:[]});
+  };
+  const answer=await askFlare({text:'What is a sitar?',context:''});
+  assert.equal(answer.reply,'A string instrument.');
+  assert.equal(attempts,2);
+} finally {Date.now=realNow}
+console.log('Slow Android read timeout recovered on the second attempt');

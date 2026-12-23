@@ -61,7 +61,7 @@ interface MediaNotificationPluginType {
   isPartyServerRunning(): Promise<{ running: boolean }>;
   getLocalMediaPort(): Promise<{ port: number }>;
   setLoadingState(options: { loading: boolean; title?: string; artist?: string }): Promise<void>;
-  isBatteryOptimizationIgnored(): Promise<{ supported: boolean; ignored: boolean }>;
+  isBatteryOptimizationIgnored(): Promise<{ supported: boolean; ignored: boolean; restricted?: boolean }>;
   requestIgnoreBatteryOptimization(): Promise<void>;
   requestCameraPermission(): Promise<{ granted: boolean }>;
   hasCameraPermission(): Promise<{ granted: boolean }>;
@@ -794,13 +794,13 @@ class MediaNotificationService {
     }).catch(() => {});
   }
 
-  async isBatteryOptimizationIgnored(): Promise<{ supported: boolean; ignored: boolean }> {
+  async isBatteryOptimizationIgnored(): Promise<{ supported: boolean; ignored: boolean; restricted?: boolean }> {
     if (!Capacitor.isNativePlatform()) {
       return { supported: false, ignored: true };
     }
     try {
       const res = await NativeMediaNotification.isBatteryOptimizationIgnored();
-      return { supported: !!res?.supported, ignored: !!res?.ignored };
+      return { supported: !!res?.supported, ignored: !!res?.ignored, restricted: res?.restricted };
     } catch {
       return { supported: false, ignored: true };
     }

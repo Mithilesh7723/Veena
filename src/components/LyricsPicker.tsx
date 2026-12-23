@@ -1,6 +1,7 @@
+import './popupGlass.css';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, Check, ChevronDown, Languages, Quote, X } from 'lucide-react';
+import { AudioLines, Check, ChevronDown, Quote, X } from 'lucide-react';
 import { registerBackHandler } from '@/services/backHandler';
 import { hapticSelection } from '@/services/haptics';
 import { displayOptions, readingLabel, type DisplayScript } from '@/services/lyricDisplay';
@@ -41,13 +42,13 @@ export default function LyricsPicker({ value, songOnly, onChange }: Props) {
   return <>
     <button type="button" aria-haspopup="dialog" aria-expanded={open}
       className="lyric-language-trigger" onClick={() => { hapticSelection(); setOpen(true); }}>
-      <Languages size={15} aria-hidden />
-      <span>{songOnly ? 'This song' : 'Read in'}</span>
-      <strong>{readingLabel(value)}</strong>
-      <ChevronDown size={13} aria-hidden />
+      <span className="sr-only">{songOnly ? 'Language for this song' : 'Lyrics language'}, </span>
+      <span className="lyric-language-mark" aria-hidden="true">A<span>अ</span></span>
+      <span>{readingLabel(value)}</span>
+      <ChevronDown size={13} strokeWidth={1.75} aria-hidden />
     </button>
     {open && createPortal(
-      <dialog ref={dialog} className="lyric-language-sheet" aria-labelledby="lyrics-language-title"
+      <dialog ref={dialog} className="lyric-language-sheet veena-glass" aria-labelledby="lyrics-language-title"
         onClose={() => setOpen(false)}
         onPointerDown={e => e.stopPropagation()} onTouchStart={e => e.stopPropagation()}
         onTouchMove={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}
@@ -61,7 +62,7 @@ export default function LyricsPicker({ value, songOnly, onChange }: Props) {
             <button type="button" aria-label="Close" onClick={() => dialog.current?.close()}><X size={18} /></button>
           </header>
           {displayOptions.map(view => (
-            <button key={view} type="button" aria-pressed={view === value} onClick={() => {
+            <button key={view} className={view === value ? "glass-control" : undefined} type="button" aria-pressed={view === value} onClick={() => {
               hapticSelection();
               dialog.current?.close();
               if (view !== value) onChange(view);

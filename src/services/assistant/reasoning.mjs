@@ -65,14 +65,15 @@ export async function reason(input,generate){
   if(calls.length>1||calls.some(c=>!['respond','playCollection'].includes(c.name)))throw Error('Unexpected tool');
   const call=calls[0];
   const args=call?call.args:JSON.parse(candidate.content.parts.filter(p=>!p.thought).map(p=>p.text).join(''));
-  const {related,reply,...pick}=args;
+  const {related,reply='',...pick}=args;
   const intent=call?.name==='playCollection'?'execute':args.intent;
-  const actions=call?.name==='playCollection'?['collection:'+JSON.stringify(pick)]:args.actions;
+  const actions=call?.name==='playCollection'?['collection:'+JSON.stringify(pick)]:args.actions??(['answer','clarify'].includes(intent)?[]:undefined);
   if(!Array.isArray(actions)||typeof reply!=='string')throw Error('Invalid tool arguments');
   // A biography or definition is not permission to start an artist mix.
   const informationOnly=/^(?:tell me about|who (?:is|was)|what (?:is|are)|explain|describe)\s|के बारे में (?:बताओ|बताइए)/i.test(input.text.trim()) &&
     !/\b(?:play|start|open|resume|pause|skip)\b|बजाओ|चलाओ/i.test(input.text);
-  const plan=!informationOnly&&intent==='execute'&&!/[?？؟]/.test(reply)?actions:[];
+  if(!reply.trim() && !actions.length)throw Error('Empty response');
+  const plan=!informationOnly&&intent==='execute'&&!/[?？؟]/.test(reply)?actions.map(a=>a.trim().replace(/^([a-z ]+): +/,'$1:')):[];
   const music=plan.some(a=>/^(play|artist|mood|collection):/.test(a));
   const answer=reply.split(/(?<=[.!?।])\s+/u).filter(line=>!line.includes('{song}')).join(' ').trim();
   const spoken=music?reply:plan.length?'':answer||'Which song did you mean?';

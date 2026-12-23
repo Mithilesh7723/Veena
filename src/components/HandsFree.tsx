@@ -1,14 +1,17 @@
+import {datedFilm,otherBySinger,referencesSinger} from '@/services/assistant/artist';
+import {songName} from '@/services/assistant/songName';
+import AssistantConsent, {type ConsentRequest} from './AssistantConsent';
 import {catalogIntent,asksAnother,constrainPick,isResume,localPick,requestedSource,type Choice,type PickMusic} from '@/services/assistant/collection';
 import {loadCollection} from '@/services/assistant/loadCollection';
 import {directControl,staleActions,wantsTaste} from '@/services/assistant/routing';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Capacitor, registerPlugin, type Plugin } from '@capacitor/core';
-import { ChevronLeft, Settings, ShieldCheck, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronLeft, PanelsTopLeft, Settings, ShieldCheck, X } from 'lucide-react';
 import { requestMicrophone } from '@/services/songRecognition';
 import { afterIntroduction, changesMusic } from '@/services/assistant/moodConversation';
 import { dockTranscript, recognizedPlan, type AssistantAction } from '@/services/assistantCommand';
-import { configureFlare, checkFlare, askFlare, validateReply, playReply } from '@/services/assistant/flare';
+import { configureFlare, checkFlare, askFlare, flareFailure, playReply } from '@/services/assistant/flare';
 import { engine } from '@/services/audioEngine';
 import { registerBackHandler } from '@/services/backHandler';
 import VoicePoweredOrb from './ui/VoicePoweredOrb';
@@ -24,7 +27,7 @@ const wake = registerPlugin<Plugin & {
   renderPanel(data:{open:boolean;phase:string;text:string;message:string}):Promise<void>;
   foreground():Promise<void>;
   openWakeSettings():Promise<void>;
-  status(): Promise<{canOpen:boolean;inApp:boolean;background:boolean;state:string; enabled:boolean; granted:boolean}>;
+  status(): Promise<{percent:number;canOpen:boolean;inApp:boolean;background:boolean;state:string; enabled:boolean; granted:boolean}>;
 }>('HandsFree');
 const mic = registerPlugin<Plugin & {
   start(options:{session:number; locale:string; fallback:boolean; hints?:string[]; assistant:boolean}): Promise<{text:string; alternatives?:string[]}>;
@@ -50,21 +53,53 @@ async function listeningSummary(){
   return {artists:top('artist:'),styles:top('style:'),languages:[...allowed].slice(0,5)};
 }
 
-export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection,screenName,autoQueue}:{onCollection:(choice:Choice)=>boolean;screenName:string;autoQueue:boolean;onPrepare:(cmd:AssistantAction,signal?:AbortSignal,catalog?:ReturnType<typeof catalogIntent>,spoken?:string)=>Promise<{title:string;play:()=>boolean}|null>;offerSetup:boolean; onCommand:(plan:AssistantAction[])=>boolean}) {
+export default function HandsFree({onCommand, onPrepare,onCollection,screenName,autoQueue}:{onCollection:(choice:Choice)=>boolean;screenName:string;autoQueue:boolean;onPrepare:(cmd:AssistantAction,signal?:AbortSignal,catalog?:ReturnType<typeof catalogIntent>,spoken?:string)=>Promise<{title:string;confirmSeconds?:number;play:()=>boolean}|null>; onCommand:(plan:AssistantAction[])=>boolean}) {
+  const [consent,setConsent]=useState<ConsentRequest|null>(null);
   const [state, setState] = useState('off');
-  const [page, setPage] = useState<'setup'|'assistant'|'settings'|'overlay'|null>(null);
+  const [page, setPage] = useState<'setup'|'assistant'|'settings'|null>(null);
   const [caption, setCaption] = useState('');
   const [hint, setHint] = useState('');
   const [phase, setPhase] = useState<'idle'|'starting'|'listening'|'processing'|'speaking'>('idle');
   const [pending, setPending] = useState(false);
   const [canOpen,setCanOpen]=useState(true);
+  const [percent,setPercent]=useState(-1);
+  const preparing=['loading','downloading','installing'].includes(state);
+  const [slow,setSlow]=useState(false);
+  useEffect(()=>{
+    setSlow(false);
+    if(!preparing)return;
+    const timer=setTimeout(()=>setSlow(true),12000);
+    return ()=>clearTimeout(timer);
+  },[preparing,percent,state]);
   useEffect(()=>{
     localStorage.removeItem('flare.token');
-    const refresh=()=>{void wake.status().then(s=>setCanOpen(s.canOpen)).catch(()=>{});};
-    refresh();
-    window.addEventListener('focus',refresh);
-    return ()=>window.removeEventListener('focus',refresh);
-  },[]);
+    let alive=true, serial=0, timer:number;
+    const refresh=async()=>{
+      const id=++serial;
+      const s=await wake.status().catch(()=>null);
+      if(!s||!alive||id!==serial)return;
+      setCanOpen(s.canOpen);
+      setState(s.state);
+      setModes({inApp:s.inApp&&s.granted,background:s.background&&s.granted});
+      setPercent(s.state==='downloading'?s.percent:-1);
+    };
+    const resume=()=>{
+      void refresh();
+      clearTimeout(timer);
+      timer=window.setTimeout(refresh,600);
+    };
+    resume();
+    const poll=preparing?window.setInterval(refresh,500):undefined;
+    window.addEventListener('focus',resume);
+    window.addEventListener('veena:resume',resume);
+    document.addEventListener('visibilitychange',resume);
+    return ()=>{
+      alive=false;clearTimeout(timer);clearInterval(poll);
+      window.removeEventListener('focus',resume);
+      window.removeEventListener('veena:resume',resume);
+      document.removeEventListener('visibilitychange',resume);
+    };
+  },[page,preparing]);
   const [cloud,setCloud] = useState(()=>localStorage.getItem('flare.enabled')==='1');
   const [spoken,setSpoken] = useState(()=>localStorage.getItem('flare.voice.sarvam-elevenlabs')==='1');
   const [personal,setPersonal]=useState(()=>localStorage.getItem('flare.taste')==='1');
@@ -81,6 +116,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
   }
   const prepare=useRef(onPrepare);
   prepare.current=onPrepare;
+  const filmOffer=useRef<{until:number;revision:number;track?:string;play:()=>boolean}>();
   const pendingTurn=useRef<AbortController|null>(null);
   const capturing=useRef(0);
   const [transcript,setTranscript]=useState('');
@@ -168,11 +204,12 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
   }
 
   async function toggleWake(key:'inApp'|'background') {
-    const next={...modes,[key]:!modes[key]};
-    if(next[key]){await start(true,next);return;}
+    if(key==='background'&&!modes.inApp)return;
+    if(!modes[key]){setConsent(key);return;}
+    const next={inApp:key==='background',background:false};
     setPending(true);setHint('');
     try{
-      if(next.inApp||next.background)await wake.enable(next);
+      if(next.inApp)await wake.enable(next);
       else await wake.disable();
       setModes(next);
     }catch{setHint('Couldn’t change voice wake. Please try again.');}
@@ -180,8 +217,9 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
   }
 
   function close() {
+    filmOffer.current=undefined;
+    setConsent(null);
 
-    if (screen.current === 'setup') localStorage.setItem(setupKey,'1');
     revision.current++;
     if (session.current) void cue('off');
     finish();
@@ -221,6 +259,16 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
     engine.setVoiceListening(false);
     timer.current=window.setTimeout(()=>{if(current())finish()},55000);
     try{
+      const offer=filmOffer.current;
+      filmOffer.current=undefined;
+      if(!preview&&offer&&offer.until>Date.now()&&offer.revision===engine.selectionRevision&&offer.track===track?.id){
+        const response=text.trim().toLowerCase().replace(/[.!?।]+$/,'');
+        if(/^(?:yes(?: please)?|play (?:it|the clip)|sure|haan|han|हाँ|हां|जी)(?:[, ]+play it| चलाओ| चला दो| chalao)?$/.test(response)){
+          const ok=offer.play(); finish(); setCaption(ok?'Playing':'That clip is no longer available.');
+          timer.current=window.setTimeout(close,1500);return;
+        }
+        if(/^(?:no|no thanks|nope|skip it|nahi|नहीं|रहने दो)$/.test(response)){finish();close();return;}
+      }
       const catalog=catalogIntent(text)||(asksAnother(text)&&(!library.current.pick||library.current.until<=Date.now())?'different':undefined);
       if(catalog){
         library.current={until:0,played:[]};
@@ -232,31 +280,46 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
         screen:screenName,upNext:Math.max(0,engine.queue.length-engine.queueIndex-1),shuffle:engine.shuffle,
         repeat:engine.repeat,autoQueue,karaoke:engine.karaokeEnabled,
         source:engine.queue[engine.queueIndex]?.assistantSource||engine.queue[engine.queueIndex]?.queueOrigin,hasTrack:!!track};
-      const metadata=(personal&&wantsTaste(text)||/(?:this (?:track|song|singer|artist)|like this|similar to|ऐसा ही|इस जैसा|who (?:sings|sang)|what.s playing|is gaane|ye gaana|इस गाने|ये गाना)/i.test(text)) && track
-        ? JSON.stringify({song:track.title,artist:track.artist,album:track.album,genre:track.genre,language:track.language}).slice(0,220):'';
+      const singerFollow=otherBySinger(text);
+      const metadata=(referencesSinger(text)||personal&&wantsTaste(text)||/(?:this (?:track|song|singer|artist)|like this|similar to|ऐसा ही|इस जैसा|who (?:sings|sang)|what.s playing|is gaane|ye gaana|इस गाने|ये गाना)/i.test(text)) && track
+        ? JSON.stringify({song:songName(track.title,track.artist),artist:track.artist,album:track.album,genre:track.genre,language:track.language}).slice(0,220):'';
       const turns=memory.current.until>Date.now()?memory.current.turns:[];
       const preferences=!preview && wantsTaste(text,turns.at(-1)?.answer) && localStorage.getItem('flare.taste')==='1'
         ? await listeningSummary().catch(()=>undefined):undefined;
       if(!current())return;
       const heard=[...new Set(alternatives)].filter(t=>t && t!==text).slice(0,4).map(t=>t.slice(0,180));
-      let raw;
+      let result;
       try{
-        raw=await askFlare({text,context:preview?'':JSON.stringify({heard,turns,metadata,preferences,player,
+        result=await askFlare({text,context:preview?'':JSON.stringify({heard,turns,metadata,preferences,player,
           lastCollection:recent?.pick?.source,playlistOptions:recent?.options?.map((_,i)=>String(i+1))})},turn.signal);
-      }catch{
+      }catch(error){
         if(!current())return;
         if(preview)throw Error();
+        if((error as {status?:number}).status===422){finish();setHint(flareFailure(error));return;}
         if(stale(recognizedPlan(text,alternatives))){close();return;}
-        offline(text,alternatives,manual);
+        await offline(text,alternatives,manual,flareFailure(error));
         return;
       }
       if(!current())return;
-      const result=validateReply(raw);
+
       if(stale(result.actions)){close();return;}
       if(preview&&result.actions.length)throw Error();
       if(catalog&&(!result.actions.length||!result.actions.some(a=>['search','namedArtist','mood'].includes(a.type)))&&
         (catalog==='different'||/^(?:please )?(?:play|put on|start|shuffle|something)|chalao|bajao|चलाओ|बजाओ/i.test(text))){
         result.actions=[{type:'suggest'}];result.reply='';
+      }
+      const singerActions=['search','namedArtist','suggest','next','previous'];
+      if(singerFollow&&track&&result.actions.some(a=>singerActions.includes(a.type))){
+        const artist=result.actions.find(a=>a.type==='namedArtist');
+        const credits=track.artist.split(/[,;&]/).map(v=>v.trim()).filter(Boolean);
+        const name=credits.find(v=>v.toLowerCase()===artist?.name.toLowerCase())||credits[0];
+        if(name)result.actions=result.actions.map(a=>singerActions.includes(a.type)?{type:'namedArtist',name}:a);
+      }
+      const film=datedFilm(text);
+      if(film&&result.actions.some(a=>['search','namedArtist','mood','suggest','collection','next','liked','recent'].includes(a.type))){
+        if(!film.name){finish();setHint('Which movie did you mean?');return;}
+        result.actions=[{type:'search',term:'Soundtrack '+film.name}];
+        result.reply=/[अ-ह]|chalao|bajao|gane/i.test(text)?'चलिए, {song} सुनते हैं।':'Let’s play {song}.';
       }
       const proposed=result.actions.find(a=>a.type==='collection');
       const explicit=localPick(text);
@@ -289,7 +352,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
       if(stale(result.actions)){close();return;}
       const selection=result.actions.find(a=>['search','namedArtist','mood','collection','suggest'].includes(a.type));
       const excluded=follow?recent?.played||[]:[];
-      let prepared:{title:string;play:()=>boolean}|null=null;
+      let prepared:{title:string;confirmSeconds?:number;play:()=>boolean}|null=null;
       if(pick){
         const choice=await loadCollection(pick,excluded,personal);
         if(!current())return;
@@ -298,7 +361,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
           library.current={until:choice.options?Date.now()+90000:0,options:choice.options,played:[]};
           result.actions=[];result.reply=choice.message;
         }else{
-          prepared={title:choice.tracks[0].title.slice(0,110),play:()=>remember(choice,excluded)};
+          prepared={title:songName(choice.tracks[0].title,choice.tracks[0].artist),play:()=>remember(choice,excluded)};
           if(!result.reply.includes('{song}'))result.reply=/[अ-ह]|chalao|bajao|gaane/i.test(text)?'चलिए, {song} सुनते हैं।':'Let’s listen to {song}.';
         }
       }else{
@@ -307,9 +370,20 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
       }
       if(!current())return;
       if(stale(result.actions)){close();return;}
+      if(prepared?.confirmSeconds){
+        const seconds=prepared.confirmSeconds;
+        const duration=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+        const title=prepared.title.replace(/\s+song$/i,'');
+        filmOffer.current={until:Date.now()+60000,revision:revisionAtStart,track:track?.id,play:prepared.play};
+        result.reply=/[अ-ह]|chalao|bajao|gane/i.test(text)
+          ? 'YouTube पर '+title+' मिला है ('+duration+')। क्या इसे चलाऊँ?'
+          : 'I found a possible '+duration+' '+(seconds<120?'clip':'recording')+' of '+title+' on YouTube. Play it?';
+        result.actions=[];prepared=null;
+      }
       if(selection&&result.actions.length){
-        if(!prepared){finish();setHint('I couldn’t find a matching recording. Try another song or artist.');return;}
-        const template=result.reply.includes('{song}')?result.reply:catalog?'Let’s try {song}.':result.reply+' {song}';
+        if(!prepared){finish();setHint(film?`I couldn’t verify a song from ${film.name} (${film.year}). Do you know a song title?`:singerFollow?'I couldn’t find another song by this artist.':'I couldn’t find a matching recording. Try another song or artist.');return;}
+        const template=result.reply.split('{song}').length===2 && result.reply.length<115
+          ?result.reply:/[अ-ह]|chalao|bajao|gaane/i.test(text)?'चलिए, {song} सुनते हैं।':'Let’s play {song}.';
         result.reply=template.replaceAll('{song}',()=>prepared.title.trim()).slice(0,350);
       }
       const rest=result.actions.filter(a=>a!==selection);
@@ -352,7 +426,8 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
       const failed=outcome==='text-only';
       setReply(result.reply);
       if(failed)setHint('Veena Voice couldn’t read this reply aloud.');
-      if(!manual||result.actions.length)timer.current=window.setTimeout(close,wantsVoice&&!failed?1200:6000);
+      if(filmOffer.current)timer.current=window.setTimeout(close,45000);
+      else if(!manual||result.actions.length)timer.current=window.setTimeout(close,wantsVoice&&!failed?1200:6000);
     }catch{
       if(!current())return;
       finish();
@@ -360,7 +435,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
     }
   }
 
-  async function offline(text:string,alternatives:string[]=[],manual:boolean){
+  async function offline(text:string,alternatives:string[]=[],manual:boolean,failure?:string){
     const recent=library.current.until>Date.now()?library.current:undefined;
     const catalog=catalogIntent(text)||(asksAnother(text)&&!recent?.pick?'different':undefined);
     if(catalog&&(catalog==='different'||/^(?:please )?(?:play|put on|start|shuffle|something)|chalao|bajao|चलाओ|बजाओ/i.test(text))){
@@ -388,7 +463,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
         setCaption(choice.message);setReply(choice.message);return;
       }
       const ok=remember(choice,previous);
-      setCaption(ok?choice.tracks[0].title:'Couldn’t start playback.');
+      setCaption(ok?songName(choice.tracks[0].title,choice.tracks[0].artist):'Couldn’t start playback.');
       timer.current=window.setTimeout(close,2000);return;
     }
     if(isResume(text)&&engine.currentTrack){
@@ -403,7 +478,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
     finish();
     void cue(handled?'done':'miss');
     setCaption(text);
-    if(!handled)setHint('Try “Play Kishore Kumar songs”, “Open Dock” or “Go back ten seconds”.');
+    if(!handled)setHint(failure||'Try “Play Kishore Kumar songs”, “Open Dock” or “Go back ten seconds”.');
     if(handled||!manual)timer.current=window.setTimeout(close,handled?950:3500);
   }
 
@@ -499,9 +574,11 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
         await wake.enable(next);
         setModes(next);
         if (token === revision.current && screen.current === 'setup') {
-          const status=await wake.status();
-          if(token===revision.current)setPage(!next.background||status.canOpen?null:'overlay');
+          fromProfile.current=true;
+          setPage('settings');
         }
+        const status=await wake.status();
+        if(token===revision.current)setState(status.state);
       } else void listen(true);
     } catch {
       if (token === revision.current) {
@@ -540,13 +617,6 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
         else void listen(false);
       }
     });
-    const restore = async () => {
-      const status = await wake.status();
-      if (!alive || document.hidden) return;
-      setState(status.state);
-      setModes({inApp:status.inApp&&status.granted,background:status.background&&status.granted});
-    };
-    void restore().catch(() => {});
     const open = (event:Event) => {
       if (searching || screen.current) return;
       // A manual tap takes priority over a pending background dismissal.
@@ -560,7 +630,10 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
         void start(false);
       } else setPage('setup');
     };
-    const settings = () => openSettings(true);
+    const settings = () => {
+      if (localStorage.getItem(setupKey)) openSettings(true);
+      else setPage('setup');
+    };
     window.addEventListener('veena-assistant-settings',settings);
     window.addEventListener('veena-assistant',open);
     return () => {
@@ -577,14 +650,8 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
   },[]);
 
   useEffect(() => {
-    if (!offerSetup || localStorage.getItem(setupKey)) return;
-    const offer = () => {
-      if (!document.hidden && !screen.current && !searching && !localStorage.getItem(setupKey)) setPage('setup');
-    };
-    offer();
-    document.addEventListener('visibilitychange',offer);
-    return () => document.removeEventListener('visibilitychange',offer);
-  },[offerSetup]);
+    if (page === 'setup') localStorage.setItem(setupKey,'1');
+  },[page]);
 
   useLayoutEffect(() => {
     if (!page) return;
@@ -644,25 +711,45 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
       </header>
       {settings ? (
         <div className="assistant-settings">
-          <h2>Voice wake</h2>
-          <p>Say “Hey Veena” or “Hello Veena” to start speaking.</p>
+          <h2>Hands-free listening</h2>
           <button type="button" className="assistant-wake" role="switch" aria-checked={modes.inApp} disabled={pending} onClick={()=>void toggleWake('inApp')}>
-            <span>In-app voice wake</span><span className="assistant-switch" aria-hidden="true"><span/></span>
+            <span>Veena Wake</span><span className="assistant-switch" aria-hidden="true"><span/></span>
           </button>
-          <p>Listen while you’re using Veena.</p>
+          <p>Say “Hey Veena” or “Hello Veena” while the app is open.</p>
+          {modes.inApp && <>
           <button type="button" className="assistant-wake" role="switch" aria-checked={modes.background} disabled={pending} onClick={()=>void toggleWake('background')}>
-            <span>Background voice wake</span><span className="assistant-switch" aria-hidden="true"><span/></span>
+            <span>Background Voice Wake</span><span className="assistant-switch" aria-hidden="true"><span/></span>
           </button>
           <p>Listen while you use other apps or the screen is off. This uses more battery.</p>
-          {state==='loading' && <p role="status">Getting voice wake ready…</p>}
-          {hint && <p role="status" className="text-rose-200">{hint}</p>}
-          {modes.background && !canOpen && <>
-            <p>To see floating Halo over your current app, allow “Display over other apps” for Veena.</p>
-            <button type="button" className="assistant-choice" onClick={()=>void wake.openWakeSettings().catch(()=>setHint('Open your phone’s settings and choose Veena.'))}>Open phone settings</button>
           </>}
+          {modes.inApp && preparing && <div className="wake-transfer">
+            <div className="wake-line">
+              <span role="status">{state==='downloading'?'Downloading voice wake':state==='installing'?'Installing voice wake':'Starting voice wake'}</span>
+              {state==='downloading' && percent>=0 && <span className="wake-count">{percent}%</span>}
+            </div>
+            <div className="wake-track" role="progressbar" aria-label="Voice wake setup"
+              aria-valuenow={state==='downloading' && percent>=0 ? percent : undefined}>
+              <span style={state==='downloading' && percent>=0 ? {transform:'scaleX('+percent/100+')'} : undefined}/>
+            </div>
+            <p>{slow?'Taking longer than usual. Check your connection and try again.':'Setup continues if you close this screen.'}</p>
+          </div>}
+          {!preparing && (modes.background||modes.inApp) && (state==='standby'||state==='ready') &&
+            <div role="status" className="wake-live"><span aria-hidden="true"/>{state==='standby'?'Ready when you leave Veena':'Listening for your wake words'}</div>}
+          {hint && <p role="status" className="text-rose-200">{hint}</p>}
+          {modes.inApp && modes.background && <section className="floating-veena">
+            <div className="wake-line">
+              <span><PanelsTopLeft size={16} strokeWidth={1.5} aria-hidden/>Floating Veena</span>
+              {canOpen ? <span role="status" className="wake-allowed"><Check size={14} aria-hidden/>Allowed</span> :
+                <button type="button" className="wake-grant" aria-label="Open Display over other apps settings for Veena"
+                  onClick={()=>void wake.openWakeSettings().catch(()=>setHint('In Settings, open Apps → Special app access → Display over other apps → Veena.'))}>
+                  Set up <ArrowUpRight size={14} aria-hidden/>
+                </button>}
+            </div>
+            <p>{canOpen?'See replies without leaving the app you’re using.':'To see replies over other apps, tap Set up, choose Veena and allow “Display over other apps”.'}</p>
+          </section>}
           <h2>Flare Intelligence™</h2>
           <button type="button" className="assistant-wake" role="switch" aria-checked={cloud} disabled={pending}
-            onClick={()=>enableCloud(!cloud)}>
+            onClick={()=>cloud?void enableCloud(false):setConsent('cloud')}>
             <span>Ask Veena</span><span className="assistant-switch" aria-hidden="true"><span/></span>
           </button>
           <p>Ask a question, find music for your mood or ask Veena to narrow down a suggestion.</p>
@@ -703,16 +790,8 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
           <details>
             <summary>How to control listening</summary>
             <p>Voice wake needs internet for the first setup and uses extra battery. Similar sounds can sometimes wake Veena by mistake.</p>
-            <p>Turn off both switches here or tap Stop listening in Veena’s notification. You can still tap the orb to speak. To block microphone access entirely, use your phone’s settings.</p>
+            <p>Turn off Veena Wake here or tap Stop listening in Veena’s notification. You can still tap the orb to speak. To block microphone access entirely, use your phone’s settings.</p>
           </details>
-        </div>
-      ) : page==='overlay' ? (
-        <div className="assistant-intro">
-          <h2>Bring Veena anywhere</h2>
-          <p>See what Veena hears and read answers over your current app. Allow “Display over other apps” for Veena, or keep using voice alone.</p>
-          <button className="assistant-choice primary w-full" onClick={()=>void wake.openWakeSettings().then(close).catch(()=>setHint('Open Veena in your phone’s settings.'))}>Allow floating Halo</button>
-          <button className="assistant-choice w-full" onClick={close}>Voice only</button>
-          {hint && <p role="status">{hint}</p>}
         </div>
       ) : setup ? (
         <div className="assistant-intro">
@@ -721,11 +800,10 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
           </div>
           <h2>Want to go hands-free?</h2>
           <p>Say “Hello Veena” or “Hey Veena”. After the chime, ask for a song, skip a track or adjust the volume.</p>
-          <p>Start with voice wake inside Veena. You can also allow listening in the background. Background audio stays on your phone. After the chime, your request may be processed online.</p>
+          <p>Veena Wake works while this app is open. You can add background listening later in Assistant settings.</p>
           <p className="assistant-tip">You can always tap the orb to speak or change voice wake in Assistant settings.</p>
           {hint && <p role="status" className="text-rose-200">{hint}</p>}
-          <button disabled={pending} className="assistant-choice primary w-full" onClick={()=>void start(true)}>Only in Veena</button>
-          <button disabled={pending} className="assistant-choice w-full" onClick={()=>void start(true,{inApp:true,background:true})}>In Veena and in the background</button>
+          <button disabled={pending} className="assistant-choice primary w-full" onClick={()=>setConsent('inApp')}>Enable Veena Wake</button>
           <button disabled={pending} className="assistant-choice w-full text-white/80" onClick={close}>Not now</button>
         </div>
       ) : <>
@@ -745,7 +823,7 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
               <p>{phase==='processing'?'Thinking…':caption}</p>
             </> : <>
             <h2>{caption || (state==='loading' ? 'Getting “Hello Veena” ready…' : 'What shall we play?')}</h2>
-            <p>“Play Tum Hi Ho”  ·  “अगला गाना”</p>
+            {!hint && <p>“Play Tum Hi Ho”  ·  “अगला गाना”</p>}
             </>}
           </>}
         </div>
@@ -764,6 +842,11 @@ export default function HandsFree({onCommand, onPrepare, offerSetup,onCollection
           </button>
       </div>
       </>}
+      {consent && <AssistantConsent request={consent} cancel={()=>setConsent(null)} accept={()=>{
+        setConsent(null);
+        if(consent==='cloud')void enableCloud(true);
+        else if(consent==='inApp'||modes.inApp)void start(true,{inApp:true,background:consent==='background'});
+      }}/>}
       <footer className="veena-recognition-credit">Powered by <span>Flare Intelligence<sup>™</sup></span></footer>
     </dialog>,document.body);
 }

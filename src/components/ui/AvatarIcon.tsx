@@ -1,97 +1,54 @@
 import React from 'react';
-import { Headphones, Disc, Waves, Sparkles, Mic, User } from 'lucide-react';
-import { cn } from '@/lib/utils';
 
-export interface AvatarPreset {
-  id: string;
-  name: string;
+export const AVATAR_PRESETS = [
+  ['raag','Raag'], ['vinyl','Noir'], ['waveform','Echo'],
+  ['headphones','Velvet'], ['mic','Muse'], ['cassette','Mixtape'],
+  ['eclipse','Eclipse'], ['tabla','Sur'], ['chrome','Resonance'],
+  ['star','Flare'], ['initials','Monogram'],
+].map(([id,name]) => ({id,name}));
+
+const photoKey = 'veena_custom_avatar_img';
+const avatarKey = 'veena_user_avatar';
+export function getCustomAvatarImage() {
+  try { return localStorage.getItem(photoKey); } catch { return null; }
+}
+export function getUserAvatar() {
+  try {
+    const saved = localStorage.getItem(avatarKey);
+    if (saved && AVATAR_PRESETS.some(p => p.id === saved)) return saved;
+    if (getCustomAvatarImage()) return 'custom';
+    if (localStorage.getItem('veena_profile_display_name')) return 'headphones';
+  } catch {}
+  return 'raag';
 }
 
-export const AVATAR_PRESETS: AvatarPreset[] = [
-  { id: 'headphones', name: 'Studio' },
-  { id: 'vinyl', name: 'Vinyl' },
-  { id: 'waveform', name: 'Wave' },
-  { id: 'star', name: 'Star' },
-  { id: 'mic', name: 'Vocal' },
-];
-
-export function getUserAvatar(): string {
+export function saveAvatar(id: string, photo: string | null) {
+  const old = localStorage.getItem(avatarKey);
+  localStorage.setItem(avatarKey, id);
   try {
-    const saved = localStorage.getItem('veena_user_avatar');
-    if (saved && AVATAR_PRESETS.some((p) => p.id === saved)) {
-      return saved;
-    }
-    if (saved === 'custom' && localStorage.getItem('veena_custom_avatar_img')) {
-      return 'custom';
-    }
-    if (localStorage.getItem('veena_custom_avatar_img')) {
-      return 'custom';
-    }
-    return 'headphones';
-  } catch (_) {
-    return 'headphones';
+    if (photo === null) localStorage.removeItem(photoKey);
+    else if (photo !== getCustomAvatarImage()) localStorage.setItem(photoKey, photo);
+  } catch (error) {
+    if (old === null) localStorage.removeItem(avatarKey);
+    else localStorage.setItem(avatarKey, old);
+    throw error;
   }
 }
 
-export function setUserAvatar(id: string): void {
-  try {
-    localStorage.setItem('veena_user_avatar', id);
-    if (id !== 'custom') {
-      localStorage.removeItem('veena_custom_avatar_img');
-    }
-  } catch (_) {}
-}
-
-export function getCustomAvatarImage(): string | null {
-  try {
-    return localStorage.getItem('veena_custom_avatar_img');
-  } catch (_) {
-    return null;
-  }
-}
-
-export function setCustomAvatarImage(dataUrl: string | null): void {
-  try {
-    if (dataUrl) {
-      localStorage.setItem('veena_custom_avatar_img', dataUrl);
-      localStorage.setItem('veena_user_avatar', 'custom');
-    } else {
-      localStorage.removeItem('veena_custom_avatar_img');
-    }
-  } catch (_) {}
-}
-
-interface AvatarIconProps {
-  id?: string;
-  size?: number;
-  className?: string;
-}
-
-export default function AvatarIcon({ id = 'headphones', size = 18, className }: AvatarIconProps) {
+interface Props {id: string; name: string; photo?: string | null}
+export default function AvatarIcon({id,name,photo}: Props) {
+  const base = 'block w-full h-full rounded-full overflow-hidden';
   if (id === 'custom') {
-    const customImg = getCustomAvatarImage();
-    if (customImg) {
-      return (
-        <img
-          src={customImg}
-          alt="Avatar"
-          className={cn('w-full h-full object-cover rounded-full', className)}
-        />
-      );
-    }
+    const src = photo ?? getCustomAvatarImage();
+    if (src) return <img alt="" src={src} className={base+' object-cover'} />;
   }
-
-  switch (id) {
-    case 'vinyl':
-      return <Disc size={size} strokeWidth={1.5} className={cn('text-white/80', className)} />;
-    case 'waveform':
-      return <Waves size={size} strokeWidth={1.5} className={cn('text-white/80', className)} />;
-    case 'star':
-      return <Sparkles size={size} strokeWidth={1.5} className={cn('text-white/80', className)} />;
-    case 'mic':
-      return <Mic size={size} strokeWidth={1.5} className={cn('text-white/80', className)} />;
-    case 'headphones':
-    default:
-      return <Headphones size={size} strokeWidth={1.5} className={cn('text-white/80', className)} />;
+  if (id === 'initials') {
+    const letters = name.trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
+    return <svg viewBox="0 0 100 100" className={base} style={{background:'radial-gradient(at 25% 0%,#694634,#1f1211 80%)'}} aria-hidden>
+      <text x="50" y="65" fill="#ffe3b6" textAnchor="middle" fontFamily="serif" fontSize="44">{letters || 'V'}</text>
+    </svg>;
   }
+  if (id === 'star') return <span className={base} style={{background:'radial-gradient(circle,#0a0719 28%,transparent 43%,#090919 58%),conic-gradient(#ffc799,#e498d7,#7c8efa,#b8fff7,#ffc799)'}}/>;
+  const slot = Math.max(0, AVATAR_PRESETS.findIndex(p=>p.id===id));
+  return <span aria-hidden className={base} style={{backgroundImage:'url(/artwork/avatars.webp)',backgroundSize:'300% 300%',backgroundPosition:(slot%3)*50+'% '+Math.floor(slot/3)*50+'%'}}/>;
 }

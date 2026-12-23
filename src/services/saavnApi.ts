@@ -33,11 +33,11 @@ export function getSelectedMusicLanguages(): string[] {
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
   } catch (_) {}
-  return ['english', 'hindi'];
+  return ['hindi'];
 }
 
 export function setSelectedMusicLanguages(ids: string[]): void {
-  const clean = ids.length > 0 ? ids : ['english', 'hindi'];
+  const clean = ids.length > 0 ? ids : ['hindi'];
   try {
     localStorage.setItem(LANG_STORAGE_KEY, JSON.stringify(clean));
     window.dispatchEvent(new CustomEvent('veena_languages_changed', { detail: { languages: clean } }));
@@ -55,7 +55,7 @@ export function getSaavnLanguageCookieHeader(): string {
       expanded.add(id);
     }
   }
-  return Array.from(expanded).join(',') || 'english,hindi';
+  return Array.from(expanded).join(',') || 'hindi';
 }
 
 // =========================================================
@@ -285,6 +285,7 @@ export function upgradeSaavnImage(
 }
 
 export interface SaavnCollectionItem {
+  year?: number;
   id: string;
   type: 'album' | 'playlist' | 'artist' | 'chart';
   title: string;
@@ -604,6 +605,7 @@ export async function saavnSearchAlbums(query: string, limit = 15, signal?: Abor
       subtitle: decodeHtml(a.more_info?.music || a.subtitle || a.year || 'Album'),
       artworkUrl: upgradeSaavnImage(a.image),
       language: a.language,
+      year: Number(a.year) || undefined,
       songCount: Number(a.more_info?.song_count || 0) || undefined,
     }));
     // Prioritize multi-track albums over 1-song singles while keeping artist results intact

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   AudioLines, X, Copy, Check, Edit3, Download, Upload,
-  Bell, RefreshCw, Info, ImagePlus, Vibrate, LayoutGrid, Disc3,
+  Bell, BatteryMedium, RefreshCw, Info, Camera, Vibrate, LayoutGrid, Disc3,
   HelpCircle, Mail, Send, ShieldCheck, ChevronRight, MonitorDown, Languages
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
@@ -28,13 +28,8 @@ import {
   type AppUpdateInfo,
 } from '@/services/appUpdate';
 import { NativeMediaNotification, mediaNotificationService } from '@/services/mediaNotification';
-import AvatarIcon, {
-  AVATAR_PRESETS,
-  getUserAvatar,
-  setUserAvatar,
-  setCustomAvatarImage,
-  getCustomAvatarImage
-} from '@/components/ui/AvatarIcon';
+import AvatarIcon, {getUserAvatar} from '@/components/ui/AvatarIcon';
+import AvatarPicker from './AvatarPicker';
 
 interface ProfileModalProps {
   onClose: () => void;
@@ -75,7 +70,8 @@ export default function ProfileModal({
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const customPhotoRef = useRef<HTMLInputElement>(null);
+  const [picker, showPicker] = useState(false);
+  const closePicker = useCallback(() => showPicker(false), []);
 
   // Notification controls toggle
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => {
@@ -134,7 +130,7 @@ export default function ProfileModal({
   // PWA Desktop install state (only for web / desktop browsers)
   const [canInstallPwa, setCanInstallPwa] = useState(() => pwaInstallService.canInstall());
   const [pwaInstalled, setPwaInstalled] = useState(() => pwaInstallService.isInstalled());
-  const [batteryStatus, setBatteryStatus] = useState<{ supported: boolean; ignored: boolean } | null>(null);
+  const [batteryStatus, setBatteryStatus] = useState<{ supported: boolean; ignored: boolean; restricted?: boolean } | null>(null);
 
   useEffect(() => {
     return pwaInstallService.subscribe((avail) => {
@@ -173,10 +169,19 @@ export default function ProfileModal({
         mediaNotificationService.isBatteryOptimizationIgnored().then(setBatteryStatus).catch(() => {});
         mediaNotificationService.hasNotificationPermission().then(setNotifPermission).catch(() => {});
       };
-      window.addEventListener('focus', onFocusRefresh);
+      let timer: number;
+      const refresh = () => {
+        onFocusRefresh();
+        clearTimeout(timer);
+        timer = window.setTimeout(onFocusRefresh, 650);
+      };
+      window.addEventListener('veena:resume', refresh);
+      window.addEventListener('focus', refresh);
       document.addEventListener('visibilitychange', onFocusRefresh);
       return () => {
-        window.removeEventListener('focus', onFocusRefresh);
+        clearTimeout(timer);
+        window.removeEventListener('veena:resume', refresh);
+        window.removeEventListener('focus', refresh);
         document.removeEventListener('visibilitychange', onFocusRefresh);
       };
     }
@@ -241,29 +246,6 @@ export default function ProfileModal({
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 2000);
     } catch (_) {}
-  };
-
-  const handleSelectAvatar = (avatarId: string) => {
-    hapticSelection();
-    setSelectedAvatar(avatarId);
-    setUserAvatar(avatarId);
-    onAvatarChange?.(avatarId);
-  };
-
-  const handleCustomPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result as string;
-      setCustomAvatarImage(dataUrl);
-      setSelectedAvatar('custom');
-      onAvatarChange?.('custom');
-      hapticSuccess();
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
   };
 
   useEffect(() => {
@@ -526,117 +508,37 @@ export default function ProfileModal({
         <div className="p-4 sm:p-5 overflow-y-auto scrollbar-none flex-1 min-h-0 landscape:grid landscape:grid-cols-2 md:grid md:grid-cols-2 gap-4 space-y-4 landscape:space-y-0 md:space-y-0">
           {/* ── LEFT COLUMN: Identity, Avatar & Backup ── */}
           <div className="space-y-4">
-            {/* ── 1. USER IDENTITY & MONOCHROME AVATAR ──────────────────── */}
-        <div className="rounded-2xl veena-liquid-panel p-4 space-y-3.5">
-          <div className="flex items-center gap-4">
-            {/* Minimalist Avatar Frame */}
-            <div className="relative w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.12] shadow-sm flex items-center justify-center flex-shrink-0 overflow-hidden">
-              <AvatarIcon id={selectedAvatar} size={24} />
-            </div>
-
-            {/* Name & ID */}
-            <div className="flex-1 min-w-0 space-y-1">
-              {isEditingName ? (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                    className="bg-white/10 text-white font-bold text-sm px-2.5 py-1 rounded-xl outline-none border border-white/25 w-full"
-                    autoFocus
-                    onKeyDown={(e) => e.key === 'Enter' && handleSaveName()}
-                  />
-                  <button
-                    onClick={handleSaveName}
-                    className="px-3 py-1 rounded-xl bg-white text-black text-xs font-bold active:scale-95 transition-all"
-                  >
-                    Save
+            <section className="listener-card" aria-label="Listener profile">
+              <div aria-hidden className="listener-bloom"><AvatarIcon id={selectedAvatar} name={name}/></div>
+              <button className="portrait-rim relative w-20 h-20 shrink-0 active:scale-95 transition-transform"
+                aria-label="Change profile picture" onClick={()=>{hapticLight(); showPicker(true)}}>
+                <AvatarIcon id={selectedAvatar} name={name}/>
+                <span className="absolute bottom-0 right-0 p-1.5 bg-[#211f20] rounded-full border border-white/25 text-white"><Camera size={14}/></span>
+              </button>
+              <div className="flex-1 min-w-0">
+                {isEditingName ? (
+                  <div className="flex gap-2">
+                    <input aria-label="Display name" value={nameInput} autoFocus
+                      onChange={e=>setNameInput(e.target.value)}
+                      onKeyDown={e=>{if(e.key==='Enter') handleSaveName(); if(e.key==='Escape') setIsEditingName(false)}}
+                      className="min-w-0 w-full bg-white/10 px-2 rounded-xl text-white text-sm"/>
+                    <button onClick={handleSaveName} className="text-[#ffe1b9] h-12 text-sm font-semibold">Save</button>
+                  </div>
+                ) : (
+                  <button className="flex items-center gap-2 max-w-full min-h-12 text-white" aria-label={'Edit name, '+name}
+                    onClick={()=>{hapticLight(); setNameInput(name); setIsEditingName(true)}}>
+                    <span className="truncate text-xl font-semibold tracking-tight">{name}</span>
+                    <Edit3 size={14} className="shrink-0 text-white/55"/>
                   </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    hapticLight();
-                    setNameInput(name);
-                    setIsEditingName(true);
-                  }}
-                  className="flex items-center gap-2 cursor-pointer group text-left p-0 bg-transparent border-0 outline-none"
-                >
-                  <h3 className="text-white font-bold text-base tracking-tight truncate group-hover:text-white/80">
-                    {name}
-                  </h3>
-                  <span className="p-1 rounded-full text-white/40 group-hover:text-white transition-colors">
-                    <Edit3 size={12} />
-                  </span>
-                </button>
-              )}
-
-              {/* Listener ID */}
-              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                <span className="text-[10px] sm:text-[11px] font-mono text-white/40 tracking-tight sm:tracking-wider truncate">
-                  ID: {listenerId}
-                </span>
-                <button
-                  onClick={handleCopyId}
-                  className="p-1 rounded text-white/40 hover:text-white transition-colors flex-shrink-0"
-                  title="Copy ID"
-                >
-                  {copiedId ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                )}
+                <button onClick={handleCopyId} aria-label="Copy listener ID" className="flex items-center gap-2 max-w-full min-h-12 text-white/65 text-xs">
+                  <span className="font-mono truncate">{copiedId?'ID copied':'ID '+listenerId}</span>
+                  {copiedId?<Check size={14}/>:<Copy size={13} className="shrink-0"/>}
                 </button>
               </div>
-            </div>
-          </div>
-
-          {/* Minimal Avatar Selector (Monochrome & Custom) */}
-          <div className="pt-2.5 border-t border-white/[0.08] flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-            {/* Custom Photo Upload Button */}
-            <input
-              type="file"
-              ref={customPhotoRef}
-              accept="image/*"
-              onChange={handleCustomPhoto}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                hapticLight();
-                customPhotoRef.current?.click();
-              }}
-              className={cn(
-                'flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-all active:scale-95 flex-shrink-0',
-                selectedAvatar === 'custom'
-                  ? 'bg-white text-black font-semibold shadow-sm'
-                  : 'bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white/70'
-              )}
-            >
-              <ImagePlus size={13} />
-              <span>Custom Photo</span>
-            </button>
-
-            {/* Monochrome Presets */}
-            {AVATAR_PRESETS.map((preset) => {
-              const isSelected = preset.id === selectedAvatar;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => handleSelectAvatar(preset.id)}
-                  className={cn(
-                    'w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 flex-shrink-0',
-                    isSelected
-                      ? 'bg-white/25 border border-white/40 shadow-sm'
-                      : 'bg-white/[0.06] hover:bg-white/[0.12] border border-white/15'
-                  )}
-                  title={preset.name}
-                >
-                  <AvatarIcon id={preset.id} size={15} />
-                </button>
-              );
-            })}
-          </div>
-        </div>
+            </section>
+            {picker && <AvatarPicker current={selectedAvatar} name={name} close={closePicker}
+              commit={id=>{setSelectedAvatar(id); onAvatarChange?.(id); closePicker(); hapticSuccess()}}/>}
 
         {/* ── 2. BACKUP & RESTORE ───────────────────────────────────── */}
         <div className="space-y-2">
@@ -875,12 +777,13 @@ export default function ProfileModal({
                 <div className="flex items-center justify-between gap-2 p-3 border-t border-white/[0.04]">
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="w-7 h-7 rounded-lg bg-white/[0.08] flex items-center justify-center text-white/75 flex-shrink-0">
-                      <ShieldCheck size={13} />
+                      <BatteryMedium size={17} aria-hidden />
                     </div>
                     <div className="min-w-0">
                       <p className="text-white font-semibold text-xs truncate">Background Playback</p>
-                      <p className="text-white/40 text-[10px] truncate">
-                        {batteryStatus.ignored ? 'Unrestricted battery enabled' : 'Allow unrestricted for screen-off play'}
+                      <p className="text-white/55 text-[11px]">
+                        {batteryStatus.restricted ? 'Android restricts background activity.' : batteryStatus.restricted === false ? 'Background activity allowed.' : 'Screen-off playback'}
+                        {' '}{batteryStatus.ignored ? 'Battery limits removed.' : 'Battery saver may interrupt music.'}
                       </p>
                     </div>
                   </div>
@@ -897,7 +800,7 @@ export default function ProfileModal({
                       }}
                       className="px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[10px] font-medium text-white/90 whitespace-nowrap flex-shrink-0 active:scale-95 transition-all"
                     >
-                      Allow
+                      Battery settings
                     </button>
                   )}
                 </div>

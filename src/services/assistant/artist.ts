@@ -39,5 +39,36 @@ export function musicSource(raw:string){
   const english=q.match(/^(?:(?:please )?play (?:me )?)?(?:(?:any|some|a|one|good|the) )*(?:songs?|tracks?|music|something|soundtrack) (?:from|of) (.+)$/);
   const name=english?.[1]??(/ (?:ke|ka|ki|के|का|की) /.test(q)?requestedArtist(q):null);
   if(!name||/^(?:my|this|that|your|the same|mere|मेरे) |\b(?:playlist|library|downloads)\b/.test(name))return;
-  return name.replace(/^(?:the )?(?:web series|series|movie|film|album|show) /,'').replace(/ (?:soundtrack|ost|series|movie|film|album)$/,'').trim();
+  return name.replace(/^(?:the )?(?:web series|series|movie|film|album|show) /,'').replace(/ (?:soundtrack|ost|series|movie|film|album|मूवी|फिल्म|फ़िल्म)$/,'').trim();
+}
+
+export function referencesSinger(text:string){
+  return /\b(?:this|same|current|that) (?:artist|singer|band)\b|\b(?:is|isi|us|usi|ye|yah|yeh|abhi wale) (?:jo )?(?:singer|artist|gayak)\b|(?:इस|इसी|उस|उसी|ये|यह) (?:जो )?(?:सिंगर|गायक|कलाकार|आर्टिस्ट)/iu.test(text);
+}
+
+export function otherBySinger(text:string){
+  return referencesSinger(text) && /\b(?:more|other|another|different|else|aur|dusra|doosra|dusre|doosre)\b|और|अन्य|दूसर/iu.test(text);
+}
+
+export function movieSource(text:string,modelTerm=''){
+  if(!/(?:\b(?:movie|film|series|soundtrack|ost)\b|मूवी|फिल्म|फ़िल्म|सीरीज)/iu.test(text))return;
+  const spoken=musicSource(text);
+  const translated=modelTerm.replace(/^soundtrack\s+/i,'').replace(/\s+(?:movie|film|soundtrack|ost)$/i,'').trim();
+  if(spoken&&/[अ-ह]/.test(spoken)&&/^[a-z]/i.test(translated))return translated;
+  return spoken;
+}
+
+// Preserve explicit film constraints even if the model proposes a generic song.
+export function datedFilm(raw:string){
+  const text=raw.normalize('NFKC').replace(/[०-९]/g,d=>String(d.charCodeAt(0)-2406))
+    .replace(/[?!,।()“”"]/g,' ').replace(/\s+/g,' ').trim();
+  const year=text.match(/\b(?:19|20)\d{2}\b/)?.[0];
+  if(!year||!/(?:\b(?:movie|film|soundtrack)\b|मूवी|फिल्म|फ़िल्म)/iu.test(text))return;
+  const clean=text.replace(year,' ').replace(/\s+/g,' ').trim()
+    .replace(/^(?:(?:please |can you )?play (?:me )?)?(?:(?:any|some|the|a|one|good) )*(?:(?:songs?|music|tracks?|soundtrack) (?:from|of) )?(?:the )?/i,'')
+    .replace(/^(?:mujhe |मुझे |(?:mein|me|में) (?:aayi|aai|आई) (?:thi |थी )?|ki |की )+/i,'');
+  const [before,after]=clean.split(/(?:\b(?:movie|film|soundtrack)\b|मूवी|फिल्म|फ़िल्म)/iu);
+  const name=(before.trim()||after?.trim().replace(/\s+(?:ke|ka|ki|के|का|की|songs?|tracks?|released|jo|जो)\s*.*$/i,'')||'')
+    .replace(/\s+(?:ki|की|from|in)$/i,'').trim();
+  return {name,year:Number(year)};
 }

@@ -1,0 +1,28 @@
+/* Dark optical tint, with highlights confined to the curved edges. */
+dialog.veena-glass {
+  isolation:isolate;
+  border:0;
+  border-radius:30px;
+  background:
+    radial-gradient(ellipse 52% 8px at 23% 0%, #ffffff13, transparent),
+    radial-gradient(ellipse 38% 8px at 84% 100%, #c7d9ff0e, transparent),
+    rgb(12 13 17 / 66%);
+  -webkit-backdrop-filter:blur(18px) saturate(175%) brightness(.82);
+  backdrop-filter:blur(18px) saturate(175%) brightness(.82);
+  box-shadow:inset 0 0 0 1px #ffffff14,inset 0 0 9px #ffffff07,
+    0 4px 10px #0005,0 22px 55px #0009;
+}
+dialog.veena-glass::before {
+  content:""; position:absolute; inset:0; pointer-events:none;
+  border-radius:inherit; padding:1px;
+  background:linear-gradient(143deg,#ffffffa1,#ffffff0b 18%,#ffffff03 42%,#d0e2ff3b 62%,transparent 76%,#fff2dc70);
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor;
+  mask-composite:exclude;
+}
+dialog.veena-glass::backdrop { background:#01010469; backdrop-filter:blur(3px); }
+.veena-glass .glass-control {
+  background:radial-gradient(ellipse 86% 60% at 50% 115%,#d0def11c,transparent),
+    linear-gradient(180deg,#ffffff15,transparent 58%),#ffffff04;
+  box-shadow:inset 0 1px #ffffff34,inset 0 -1px #ffffff1c,inset 0 0 0 1px #ffffff0c,0 4px 10px #0004;
+}

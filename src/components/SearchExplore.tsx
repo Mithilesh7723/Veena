@@ -568,11 +568,11 @@ export default function SearchExplore({
             {(
               [
                 { id: 'all', label: 'All' },
+                { id: 'videos', label: 'YouTube Audio' },
                 { id: 'songs', label: 'Songs' },
                 { id: 'artists', label: 'Artists' },
                 { id: 'albums', label: 'Albums' },
                 { id: 'playlists', label: 'Playlists' },
-                { id: 'videos', label: 'YouTube Audio' },
               ] as { id: SearchTab; label: string }[]
             ).map((tab) => (
               <button

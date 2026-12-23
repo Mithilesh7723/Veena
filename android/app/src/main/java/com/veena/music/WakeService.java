@@ -14,6 +14,7 @@ import java.security.*;
 import java.util.zip.*;
 
 public final class WakeService extends Service {
+    static volatile int downloadPercent = -1;
     static volatile String state = "off";
     static volatile boolean awaiting;
     static volatile boolean searching, manual, recording;
@@ -23,13 +24,16 @@ public final class WakeService extends Service {
         android.content.SharedPreferences prefs=c.getSharedPreferences("veena-assistant",MODE_PRIVATE);
         boolean legacy=prefs.getBoolean("handsFree",false);
         inApp=prefs.getBoolean("inApp",legacy);
-        background=prefs.getBoolean("background",legacy);
+        // Never expand microphone access for an old background-only opt-in.
+        boolean savedBackground=prefs.getBoolean("background",legacy);
+        background=inApp && savedBackground;
+        if(savedBackground && !inApp) configure(c,false,false);
     }
     static void configure(android.content.Context c,boolean app,boolean bg){
         inApp=app;
-        background=bg;
+        background=app && bg;
         c.getSharedPreferences("veena-assistant",MODE_PRIVATE).edit()
-            .remove("handsFree").putBoolean("inApp",app).putBoolean("background",bg).apply();
+            .remove("handsFree").putBoolean("inApp",app).putBoolean("background",background).apply();
     }
     static boolean allowed(){return foreground?inApp:background;}
     private static boolean reserved() { return searching || manual || !allowed(); }
@@ -38,7 +42,7 @@ public final class WakeService extends Service {
     }
     private Thread listener;
     private static final String MODEL = "vosk-model-small-en-us-0.15";
-    private static final String GRAMMAR = "[\"hey vina\",\"hello vina\",\"hey vena\",\"hello vena\",\"[unk]\"]";
+    private static final String GRAMMAR = "[\"hey vina\",\"hello vina\",\"hey vena\",\"hello vena\",\"hey there\",\"hello there\",\"hey you\",\"hello everyone\",\"hey google\",\"[unk]\"]";
     @Override public IBinder onBind(Intent i) { return null; }
     private void publish(String value) {
         state = value;
@@ -62,6 +66,7 @@ public final class WakeService extends Service {
         listener = new Thread(() -> {
             try (Model model = new Model(installModel()); Recognizer rec = new Recognizer(model,16000,GRAMMAR)) {
                 if (stopped) return;
+                rec.setWords(true);
                 boolean waiting=false;
                 while (!stopped) {
                     if(!allowed()){
@@ -117,16 +122,31 @@ public final class WakeService extends Service {
                 int n = mic.read(data,0,data.length);
                 if (n<=0) throw new IOException("Mic read failed");
                 if(stopped||reserved())return false;
-                boolean done = rec.acceptWaveForm(data,n);
-                String text = new JSONObject(done ? rec.getResult() : rec.getPartialResult()).optString(done ? "text":"partial");
-                if (text.matches(".*\\b(hey|hello) (vina|vena)\\b.*")) return true;
+                // Interim guesses often change as the speaker finishes a sentence.
+                if (!rec.acceptWaveForm(data,n)) continue;
+                org.json.JSONArray words = new JSONObject(rec.getResult()).optJSONArray("result");
+                if (words == null || words.length()<2 || words.length()>3) continue;
+                int offset=words.length()-2;
+                if(offset==1) {
+                    JSONObject noise=words.getJSONObject(0);
+                    if(!"[unk]".equals(noise.optString("word")) ||
+                            noise.optDouble("end")-noise.optDouble("start")>.28 ||
+                            !"hello".equals(words.getJSONObject(1).optString("word"))) continue;
+                }
+                JSONObject greeting=words.getJSONObject(offset), name=words.getJSONObject(offset+1);
+                if (WakePhrase.matches(greeting.optString("word"),name.optString("word"),
+                        greeting.optDouble("conf",0),name.optDouble("conf",0),
+                        greeting.optDouble("start"),greeting.optDouble("end"),
+                        name.optDouble("start"),name.optDouble("end"))) return true;
             }
             return false;
         } finally { mic.release(); recording = false; }
     }
     private String installModel() throws Exception {
+        downloadPercent=-1;
         File root = getNoBackupFilesDir(), target = new File(root,MODEL);
         if (new File(target,"complete").exists()) return target.getPath();
+        publish("downloading");
         File zip = new File(root,"wake.zip");
         try {
             java.net.URLConnection conn = new URL("https://alphacephei.com/vosk/models/"+MODEL+".zip").openConnection();
@@ -135,13 +155,16 @@ public final class WakeService extends Service {
             byte[] buf = new byte[65536];
             try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(zip)) {
                 int n,total=0;
+                int length=conn.getContentLength();
                 while ((n=in.read(buf))!=-1) {
                     if (stopped || (total+=n)>45000000) throw new IOException("Download interrupted");
                     digest.update(buf,0,n); out.write(buf,0,n);
+                    if(length>0)downloadPercent=(int)Math.min(99,total*100L/length);
                 }
             }
             if (!new java.math.BigInteger(1,digest.digest()).toString(16).equals("30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"))
                 throw new IOException("Unexpected model");
+            publish("installing");
             try (ZipInputStream in = new ZipInputStream(new FileInputStream(zip))) {
                 ZipEntry e;
                 while ((e=in.getNextEntry())!=null) {
@@ -155,13 +178,14 @@ public final class WakeService extends Service {
                 }
             }
             new File(target,"complete").createNewFile();
+            publish("loading");
             return target.getPath();
         } finally { zip.delete(); }
     }
     @Override public void onDestroy() {
         stopped=true; awaiting=false;
         if (listener!=null) listener.interrupt();
-        publish("off");
+        if(!"error".equals(state))publish("off");
         super.onDestroy();
     }
 }

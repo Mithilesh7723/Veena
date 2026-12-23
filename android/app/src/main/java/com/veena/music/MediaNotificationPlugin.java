@@ -1290,6 +1290,10 @@ public class MediaNotificationPlugin extends Plugin {
             boolean ignored = pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
             ret.put("supported", true);
             ret.put("ignored", ignored);
+            if (Build.VERSION.SDK_INT >= 28) {
+                android.app.ActivityManager am = getContext().getSystemService(android.app.ActivityManager.class);
+                if (am != null) ret.put("restricted", am.isBackgroundRestricted());
+            }
             call.resolve(ret);
         } catch (Exception e) {
             ret.put("supported", false);

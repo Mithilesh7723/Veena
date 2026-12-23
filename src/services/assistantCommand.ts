@@ -1,4 +1,4 @@
-import {requestedArtist} from './assistant/artist';
+import {requestedArtist,movieSource,datedFilm} from './assistant/artist';
 import { localAction, normalize } from './assistant/local';
 export function assistantCommand(raw: string) {
   const q = normalize(raw);
@@ -41,6 +41,13 @@ export function assistantCommand(raw: string) {
   )
     return { type: 'suggest' } as const;
   if (/^(?:play )?(?:my )?on repeat$/.test(q)) return { type: 'repeatList' } as const;
+  const film=datedFilm(q);
+  if(film){
+    if(!film.name||!/(?:^play |chalao|bajao|sunao|चलाओ|बजाओ|सुनाओ|चला दो|बजा दो)/i.test(q))return null;
+    return {type:'search',term:'Soundtrack '+film.name+' ('+film.year+')'} as const;
+  }
+  const movie=movieSource(q);
+  if(movie)return {type:'search',term:'Soundtrack '+movie} as const;
   const name=requestedArtist(q);
   if(name)return {type:'namedArtist',name} as const;
   const term = q

@@ -121,6 +121,7 @@ public class HandsFreePlugin extends Plugin {
     @PluginMethod public void status(PluginCall call) {
         JSObject data = new JSObject();
         data.put("state", WakeService.state);
+        data.put("percent",WakeService.downloadPercent);
         data.put("canOpen", android.provider.Settings.canDrawOverlays(getContext()));
         data.put("granted", ContextCompat.checkSelfPermission(getContext(), android.Manifest.permission.RECORD_AUDIO)
             == android.content.pm.PackageManager.PERMISSION_GRANTED);
@@ -134,7 +135,7 @@ public class HandsFreePlugin extends Plugin {
         boolean priorApp=WakeService.inApp,priorBg=WakeService.background;
         try {
             WakeService.configure(getContext(),app,bg);
-            if(app||bg)ContextCompat.startForegroundService(getContext(),new Intent(getContext(),WakeService.class));
+            if(app)ContextCompat.startForegroundService(getContext(),new Intent(getContext(),WakeService.class));
             else getContext().stopService(new Intent(getContext(),WakeService.class));
             call.resolve();
         } catch (Exception e) { WakeService.configure(getContext(),priorApp,priorBg); call.reject("Open Veena and allow microphone access."); }
