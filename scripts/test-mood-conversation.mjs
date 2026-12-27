@@ -15,3 +15,13 @@ assert.equal(await afterIntroduction(async()=>{},()=>false,commit),'cancelled');
 assert.equal(count,1);
 assert.equal(await afterIntroduction(async()=>{throw Error('quota')},()=>true,commit),'text-only');
 assert.equal(count,2);
+
+const conversation=await build({entryPoints:['src/services/assistant/conversation.ts'],bundle:true,format:'esm',write:false});
+const {replyWindow,dismissConversation}=await import('data:text/javascript;base64,'+Buffer.from(conversation.outputFiles[0].contents).toString('base64'));
+assert.equal(replyWindow('choice','Tell me more',false,false,false),8000);
+assert.equal(replyWindow('done','Shall we listen?',false,true,false),6000);
+assert.equal(replyWindow('answer','It’s a string instrument.',false,false,false),4000);
+assert.equal(replyWindow('choice','Playing',true,true,true),0);
+assert.equal(replyWindow('done','Bye!',false,false,false),0);
+for(const input of ['बस।','रहने दो','Leave it!', 'never mind','बस करो'])assert(dismissConversation(input));
+for(const input of ['बस एक और गाना','play leave it','हाँ','pause'])assert(!dismissConversation(input));

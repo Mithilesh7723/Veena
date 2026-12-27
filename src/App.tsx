@@ -1,8 +1,12 @@
+import {tune} from './services/assistant/sound';
 import {filmAudio} from '@/services/assistant/filmAudio';
 import {askFlare as rankFilmAudio} from '@/services/assistant/flare';
 import {searchInnerTube as searchFilmVideos} from '@/services/musicApi';
 import {songName} from '@/services/assistant/songName';
 import HandsFree from './components/HandsFree';
+import {artistName as canonicalArtist} from './services/assistant/artist';
+import {musicSession,allowVersion,titleKey} from './services/assistant/musicSession';
+import {rankDiscovery} from './services/musicRelevance';
 import {buildPersonalizedHomeFeed,loadListeningTaste} from './services/recommendationEngine';
 import {findMood} from './services/assistant/mood';
 import {LIVE_RADIO_STATIONS} from './services/musicApi';
@@ -1143,6 +1147,7 @@ export default function App() {
       if (!initCancelled) setPlaybackRestored(true);
     });
 
+    engine.onRecordingStarted = track => musicSession.started(track);
     engine.onPlayStateChange = (playing, origin = 'local') => {
       const track = engine.currentTrack;
       if (track && !engine.isPartyGuest && (playing || playedTrackId.current === track.id)) {
@@ -1651,6 +1656,7 @@ export default function App() {
     mode: 'smart_insert' | 'replace' = 'smart_insert',
     preparedTrack?: Track,
     query = '',
+    selectedArtist?:string,
   ) => {
     voicePlaySeqRef.current++;
     const seq = ++searchSelectSeq.current;
@@ -1721,8 +1727,10 @@ export default function App() {
       if (seq !== searchSelectSeq.current) return;
       if (mode === 'replace') resetRadioExclusions();
       engine.setQueue(tracks, idx);
+      if(selectedArtist)musicSession.tagQueue(engine.queue,selectedArtist);
     } catch (err) {
       if (seq === searchSelectSeq.current) {
+        showPartyToast('Couldn’t start this recording. Try another version.', 'error');
         console.error('[VEENA] Failed to load track:', err);
         updateState({ isBuffering: false });
       }
@@ -2481,12 +2489,19 @@ export default function App() {
     const seq=++voicePlaySeqRef.current;
     const anchor=engine.currentTrack;
     const artistFollow=otherBySinger(spoken);
-    const blocked:Track[]=(catalog||cmd.type==='namedArtist'||artistFollow)&&anchor?[anchor]:[];
+    const filmFollow=/(?:same|this|that) (?:film|movie|album)|इसी (?:फ़िल्म|फिल्म|मूवी)|isi (?:movie|film)/iu.test(spoken);
+    const blocked:Track[]=(catalog||cmd.type==='namedArtist'||artistFollow||filmFollow)&&anchor?[anchor]:[];
     if(catalog==='outside'){
       const [liked,downloads,lists]=await Promise.all([getAllLikedTracks(),getAllOfflineTracks(),getAllPlaylists()]);
       blocked.push(...liked,...downloads,...lists.flatMap(l=>l.tracks));
     }
-    const eligible=(song:Track|SearchResult)=>!blocked.some(t=>sameRecording(t,song)||t.id===song.id);
+    const artistMix=cmd.type==='namedArtist';
+    const eligible=(song:Track|SearchResult)=>allowVersion(spoken,song.title)&&
+      (!(artistMix&&artistFollow&&song.vocalists?.length)||song.vocalists.some(v=>canonicalArtist(v)===canonicalArtist(cmd.name)))&&
+      (!(catalog||artistMix||artistFollow||filmFollow||cmd.type==='mood')||(
+        !musicSession.seen(song,artistMix||filmFollow)&&!radioExcluded.current.has(song.id)&&
+        !recordingAliases(song).some(key=>radioExcluded.current.has(key))))&&
+      !blocked.some(t=>sameRecording(t,song)||t.id===song.id);
     const discover=async()=>{
       const feed=await buildPersonalizedHomeFeed();
       if(signal?.aborted||seq!==voicePlaySeqRef.current)return null;
@@ -2504,27 +2519,46 @@ export default function App() {
     if(cmd.type!=='mood'&&cmd.type!=='namedArtist'&&cmd.type!=='search'&&cmd.type!=='suggest')return null;
     const soundtrack=cmd.type==='search'?cmd.term.match(/^soundtrack (.+)$/i)?.[1]:undefined;
     const movie=movieSource(spoken,cmd.type==='search'?cmd.term:cmd.type==='namedArtist'?cmd.name:'');
-    const source=film?.name||soundtrack||movie||(cmd.type==='search'&&!artistFollow?musicSource(spoken):undefined);
-    const resolved=source?await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
-      query:source,filmYear:film?.year,focus:film||soundtrack||movie?'soundtrack':'source'},engine.quality,signal):cmd.type==='mood'?await resolveMood(cmd.mood,engine.quality,undefined,signal):
+    const source=artistMix?undefined:film?.name||soundtrack||movie||(cmd.type==='search'&&!artistFollow?musicSource(spoken):undefined);
+    const checkVideo=!!(source&&(film||soundtrack||movie)&&localStorage.getItem('flare.enabled')==='1');
+    let resolved=source?await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
+      query:source,filmYear:film?.year,albumFirst:checkVideo,focus:film||soundtrack||movie?'soundtrack':'source'},engine.quality,signal):cmd.type==='mood'?await resolveMood(cmd.mood,engine.quality,undefined,signal):
       await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
         query:cmd.type==='namedArtist'?cmd.name:cmd.type==='search'?cmd.term:'',
-        ...(cmd.type==='namedArtist'?{artist:cmd.name,focus:'artistMix'}:{})},engine.quality,signal,anchor??undefined);
+        ...(cmd.type==='namedArtist'?{artist:cmd.name,focus:'artistMix'}:{})},engine.quality,signal,anchor??undefined,artistMix?eligible:undefined);
     if(seq!==voicePlaySeqRef.current||signal?.aborted)return null;
-    const results=resolved?.results.filter(eligible);
-    if(!results?.length && film && localStorage.getItem('flare.enabled')==='1'){
-      const hit=await filmAudio(film.name,film.year,searchFilmVideos,async(text,metadata,abort)=>{
+    if(!resolved?.results.length && source && checkVideo){
+      const hit=await filmAudio(source,film?.year,(q,s)=>searchFilmVideos(q,s,true),async(text,metadata,abort)=>{
         const answer=await rankFilmAudio({text,context:JSON.stringify({metadata})},abort);
         return answer.actions.length?'':answer.reply;
       },signal);
-      if(!hit||!eligible(hit)||signal?.aborted||seq!==voicePlaySeqRef.current)return null;
-      return {title:songName(hit.title,hit.artist),confirmSeconds:hit.duration,play:()=>{
+      if(signal?.aborted||seq!==voicePlaySeqRef.current)return null;
+      if(hit&&eligible(hit))return {title:songName(hit.title,hit.artist),confirmSeconds:hit.duration,play:()=>{
         if(seq!==voicePlaySeqRef.current)return false;
-        void handleSelectSearchResult(hit,[hit],'smart_insert',undefined,film.name);
+        void handleSelectSearchResult(hit,[hit],'smart_insert',undefined,source);
         return true;
       }};
+      resolved=await resolveVoiceSearchResults({action:'playFromSearch',autoplay:true,openFullscreen:false,
+        query:source,filmYear:film?.year,focus:'soundtrack'},engine.quality,signal);
+      if(signal?.aborted||seq!==voicePlaySeqRef.current)return null;
     }
-    if(!results?.length||!resolved)return catalog&&!source?discover():null;
+    let results=resolved?.results.filter(eligible);
+    if(artistMix&&results?.length){
+      const unique=new Set<string>();
+      results=results.filter(t=>{
+        const k=titleKey(t)||t.id;
+        if(unique.has(k))return false;
+        unique.add(k);return true;
+      });
+      const taste=await loadListeningTaste().catch(()=>null);
+      if(signal?.aborted||seq!==voicePlaySeqRef.current)return null;
+      if(taste){
+        const ranked=rankDiscovery(results,taste);
+        const preferred=new Set(ranked.map(r=>r.id));
+        results=[...ranked,...results.filter(r=>!preferred.has(r.id))];
+      }
+    }
+    if(!results?.length||!resolved)return catalog&&!source&&!artistMix&&!artistFollow&&cmd.type!=='mood'?discover():null;
     if(source && results.length>1){
       const choices=results.filter(t=>!engine.currentTrack||!sameRecording(engine.currentTrack,t));
       const selected=choices[Math.floor(Math.random()*choices.length)];
@@ -2533,13 +2567,14 @@ export default function App() {
     const song=results[0];
     return {title:songName(song.title,song.artist),play:()=>{
       if(seq!==voicePlaySeqRef.current)return false;
-      void handleSelectSearchResult(song,results,!catalog&&cmd.type==='search'?'smart_insert':'replace',undefined,resolved.resolvedQuery);
+      musicSession.expect(song.id,cmd.type==='namedArtist'?cmd.name:undefined);
+      void handleSelectSearchResult(song,results,!catalog&&cmd.type==='search'?'smart_insert':'replace',undefined,resolved.resolvedQuery,cmd.type==='namedArtist'?cmd.name:undefined);
       return true;
     }};
   }
 
   function handleAssistant(plan:AssistantAction[]) {
-    if(!plan.length)return false;
+    if(!plan.length||plan.filter(a=>a.type==='volume').length>1)return false;
     const track=engine.currentTrack;
     if(plan.some(a=>['pause','next','previous','resume','station','recent','liked','suggest','repeatList','artist','namedArtist','mood','search'].includes(a.type))){
       voicePlaySeqRef.current++;
@@ -2646,10 +2681,38 @@ export default function App() {
         case 'pause': handlePause(true); break;
         case 'next': handleNextTrack(); break;
         case 'previous': handlePrevTrack(); break;
-        case 'volume':
-          changePlaybackVolume(/^\d+$/.test(cmd.value) ? Number(cmd.value)/100 :
-            controlVolume.current + (['down','kam','कम'].includes(cmd.value) ? -.1 : .1));
+        case 'tone': {
+          if(!engine.getEqEnabled()){
+            if(engine.bassBoost||engine.spatialAudio||engine.getEqGains().some(Boolean)){
+              showPartyToast('Turn on Equalizer to use your saved settings first','info');
+              return false;
+            }
+            engine.setEqualizerEnabled(true);
+          }
+          engine.applyEqPreset('custom',tune(engine.getEqGains(),cmd));
+          window.dispatchEvent(new Event('veena-tone-change'));
           break;
+        }
+        case 'volume': {
+          const lower=['down','kam','कम'].includes(cmd.value);
+          const absolute=/^\d+$/.test(cmd.value);
+          const target=absolute?Number(cmd.value)/100:lower?0:1;
+          if(androidVolume){
+            if(changingVolume.current)return false;
+            const stamp=latestVolumeAt.current=performance.now();
+            void NativeMediaNotification.setMediaVolume({level:target,voice:true,lower}).then(({level})=>{
+              if(latestVolumeAt.current!==stamp)return;
+              controlVolume.current=level;
+              updateState({volume:level});
+              if((absolute&&target>level+.04)||(!absolute&&!lower&&level>=.6))
+                showPartyToast('Use the volume slider to go higher','info');
+            }).catch(()=>showPartyToast('Use your phone’s volume buttons','info'));
+          }else{
+            const current=controlVolume.current;
+            changePlaybackVolume(lower?current-.04:Math.min(target,Math.max(current,Math.min(.6,current+.04))));
+          }
+          break;
+        }
         case 'repeatList':
           const repeatSeq=voicePlaySeqRef.current;
           void getHistory(1000).then(rows=>{

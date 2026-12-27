@@ -78,7 +78,7 @@ const {assistantCommand}=await import('data:text/javascript;base64,'+Buffer.from
 for(const q of ['kaalo movie jo 2010 me aayi thi uske gane chalao','play songs from the 2010 movie Kaalo','play songs from Kaalo movie (2010)']){
   assert.deepEqual(assistantCommand(q),{type:'search',term:'Soundtrack kaalo (2010)'},q);
 }
-assert.equal(assistantCommand('कालो मूवी जो २०१० में आई थी उसके गाने चलाओ').term,'Soundtrack कालो (2010)');
+assert.equal(assistantCommand('कालो मूवी जो २०१० में आई थी उसके गाने चलाओ').term,'Soundtrack kaalo (2010)');
 console.log('Year-specific films, Hindi and Hinglish requests and unrelated singles passed');
 
 const audioModule=await build({entryPoints:['src/services/assistant/filmAudio.ts'],bundle:true,write:false,format:'esm'});
@@ -102,3 +102,27 @@ for(const reply of ['0','play:Another song','9','1 or 2','']){
 assert.equal(await filmAudio('Kaalo',2010,lookup,async()=>'1',AbortSignal.abort()),null);
 assert.equal(await filmAudio('Kaalo',2010,async()=>initial,async()=>'1'),null);
 console.log('YouTube clip evidence, secondary title lookup, invalid model picks and cancellation passed');
+const filmModule=await build({entryPoints:['src/services/assistant/artist.ts'],bundle:true,write:false,format:'esm'});
+const {filmPlayback}=await import('data:text/javascript;base64,'+Buffer.from(filmModule.outputFiles[0].contents).toString('base64'));
+for(const phrase of ['कालो जो 2010 में मूवी आई थी उसके गाने चलाओ','कालो जो 2010 में आई थी फिल्म उसके गाने चलाओ','Kalon mein movie jo 2010 mein aayi thi uske gane chalao','play songs from the 2010 movie Kaalo','कालो मूवी जो २०१० में आई थी उसके गाने चलाओ']){
+  assert.deepEqual(filmPlayback(phrase),{name:'kaalo',year:2010});
+}
+for(const phrase of ['Do not play songs from the 2010 movie Kaalo','Which songs are from the 2010 movie Kaalo?','play songs from the 2010 movie Kaalo and skip it'])assert.equal(filmPlayback(phrase),undefined);
+const confirmed={...clip,title:'CHAL RAHI HAI JINDGI RAFTAR SE || Hindi',videoDescription:'Kaalo movie'};
+assert.equal((await filmAudio('kaalo',2010,async q=>q.includes('Jindgi')?[confirmed]:[],async()=>''))?.id,'clip');
+console.log('Movie ASR variants and verified title discovery passed');
+
+assert.deepEqual(filmPlayback('कालो मूवी के गाने चला दो।'),{name:'kaalo',year:2010});
+assert.deepEqual(filmPlayback('Play songs from the movie Kaalo'),{name:'kaalo',year:2010});
+assert.equal(filmPlayback('play Kaalo by Mithepa'),undefined);
+assert.equal(filmPlayback('Play songs from the movie Kaalo 2024')?.year,2024);
+
+// A cached pool must apply the current exclusions again, then widen on exhaustion.
+globalThis.catalog={art_42:rows};
+const first=await resolve(req,'high',undefined,undefined,()=>true);
+globalThis.catalog={};
+globalThis.hits=[{id:'5',title:'Song C',artist:'Kishore Kumar'}];
+const next=await resolve(req,'high',undefined,undefined,t=>t.id!==first.results[0].id);
+assert.equal(next.results[0].id,'4');
+const wider=await resolve(req,'high',undefined,undefined,t=>t.id==='5');
+assert.equal(wider.results[0].id,'5');

@@ -346,13 +346,18 @@ export default function EqualizerModal({ onClose }: EqualizerModalProps) {
   const [spatialAudio, setSpatialAudioState] = useState(engine.spatialAudio);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Sync with engine on mount
+  // The assistant can tune the equalizer while this panel is open.
   useEffect(() => {
+    const sync = () => {
     setEnabled(engine.getEqEnabled());
     setActivePreset((engine.getEqPreset() as EqPreset) || 'flat');
     setGains(engine.getEqGains());
     setBassBoostState(engine.bassBoost);
     setSpatialAudioState(engine.spatialAudio);
+    };
+    sync();
+    window.addEventListener('veena-tone-change',sync);
+    return ()=>window.removeEventListener('veena-tone-change',sync);
   }, []);
 
   // Draw frequency response curve (HiDPI DPR-scaled)

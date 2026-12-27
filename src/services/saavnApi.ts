@@ -494,6 +494,12 @@ export function normalizeSaavnSong(item: any, quality: AudioQuality = 'high'): S
 
   if (!streamUrl) return null;
 
+  const roleNames=(role:RegExp,raw:unknown)=>{
+    const people=Array.isArray(mi.artistMap?.artists)?mi.artistMap.artists:[];
+    const names:string[]=people.filter((a:any)=>role.test(a?.role||'')).map((a:any)=>decodeHtml(a.name||'').trim()).filter(Boolean);
+    if(!names.length&&typeof raw==='string')names.push(...decodeHtml(raw).split(/[,;]/).map(s=>s.trim()).filter(Boolean));
+    return names.length?[...new Set(names)]:undefined;
+  };
   const artistRefs = Array.isArray(mi.artistMap?.primary_artists) && mi.artistMap.primary_artists.length > 0
     ? mi.artistMap.primary_artists
         .map((a: any) => ({
@@ -529,6 +535,8 @@ export function normalizeSaavnSong(item: any, quality: AudioQuality = 'high'): S
     albumId: mi.album_id || item.albumid || undefined,
     artistId: artistRefs?.[0]?.id || undefined,
     artists: artistRefs,
+    vocalists:roleNames(/^(?:playback[ _-]?)?(?:singer|vocalist)$/i,mi.singers),
+    composers:roleNames(/^(?:music|composer|music director)$/i,mi.music),
   };
 }
 

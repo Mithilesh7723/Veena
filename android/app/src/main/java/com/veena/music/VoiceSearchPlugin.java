@@ -23,6 +23,7 @@ public class VoiceSearchPlugin extends Plugin {
     private PluginCall pending;
     private int session;
     private SearchInput input;
+    private CommandCapture command;
 
     // Android 13+ recognizers can receive a PCM stream instead of opening their own microphone.
     private static final class SearchInput implements java.io.Closeable {
@@ -81,6 +82,34 @@ public class VoiceSearchPlugin extends Plugin {
         if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             call.reject("Allow microphone access to search by voice.");
+            return;
+        }
+        String origin=getContext().getString(R.string.veena_flare_worker);
+        if(call.getBoolean("assistant",false)&&call.getBoolean("cloudSpeech",false)&&
+                !call.getBoolean("fallback",false)&&origin.startsWith("https://")){
+            session=call.getInt("session",0);
+            pending=call;
+            android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
+            command=new CommandCapture(origin,FlarePlugin.installation(getContext()),call.getInt("waitMs",0),call.getBoolean("interrupt",false),new CommandCapture.Listener(){
+                public void event(String phase,double level){
+                    main.post(()->{
+                        if(pending!=call)return;
+                        JSObject event=new JSObject();
+                        event.put("session",session);event.put("phase",phase);event.put("level",level);
+                        if(phase.equals("level"))HandsFreePlugin.soundLevel((float)level);
+                        notifyListeners("speech",event);
+                    });
+                }
+                public void done(String text){
+                    main.post(()->{
+                        if(pending!=call)return;
+                        command=null;pending=null;
+                        if(text==null||text.isEmpty()){call.reject("Try again","RETRY_SERVICE");return;}
+                        JSObject out=new JSObject();out.put("text",text);call.resolve(out);
+                    });
+                }
+            });
+            new Thread(command,"VeenaCommand").start();
             return;
         }
         if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
@@ -332,6 +361,7 @@ public class VoiceSearchPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         getActivity().runOnUiThread(() -> {
+            if(command!=null&&session==call.getInt("session",0))command.finish();
             if (recognizer != null && session == call.getInt("session", 0)) {
                 if(input!=null)input.finish();
                 recognizer.stopListening();
@@ -363,6 +393,7 @@ public class VoiceSearchPlugin extends Plugin {
     }
 
     private void clearRecognizer() {
+        if(command!=null){command.cancel();command=null;}
         if(input!=null){input.close();input=null;}
         pending = null;
         if (recognizer != null) {

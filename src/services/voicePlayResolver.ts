@@ -19,6 +19,7 @@ export interface VoicePlayRequest {
   query: string;
   focus?: string;
   filmYear?: number;
+  albumFirst?: boolean;
   artist?: string;
   album?: string;
   title?: string;
@@ -61,9 +62,10 @@ export function normalizeVoiceSearchPayload(raw: any): VoicePlayRequest | null {
   };
 }
 
+const pools=new Map<string,{expires:number;hits:SearchResult[]}>();
 export async function resolveVoiceSearchResults(
   request: VoicePlayRequest,
-  quality: AudioQuality,signal?:AbortSignal,exclude?:Track,
+  quality: AudioQuality,signal?:AbortSignal,exclude?:Track,accept?:(t:SearchResult)=>boolean,
 ): Promise<VoiceSearchResolution | null> {
   const focus = (request.focus || '').toLowerCase();
   const cleaned = cleanVoiceQuery(request.query);
@@ -94,8 +96,8 @@ export async function resolveVoiceSearchResults(
     const matches=(v:string)=>isWork(v)||(' '+key(v)+' ').includes(' '+name+' ');
     const musical=(v:string)=>!/\b(?:trailer|teaser|dialogues?|recap|review|interview|reaction|explained|full episode|web series download)\b/i.test(v);
     const lookup=year?source+' '+year:source;
-    const albums=[...await saavnSearchAlbums(lookup,year?25:10,signal).catch(()=>[])];
-    if(year&&!signal?.aborted)albums.push(...await saavnSearchAlbums(source,25,signal).catch(()=>[]));
+    const albums=(await Promise.all((year?[lookup,source]:[lookup]).map(q=>
+      saavnSearchAlbums(q,year?25:10,signal).catch(()=>[])))).flat();
     if(signal?.aborted)return null;
     const candidates=albums.filter(a=>(!year||a.year===year && (isWork(a.title)||/\b(?:soundtrack|film|movie|from|ost)\b/i.test(a.title)))&&matches(a.title)&&musical(a.title)&&
       (isWork(a.title)||/\b(?:soundtrack|series|season|ost|film|score|original)\b/i.test(a.title)));
@@ -110,6 +112,7 @@ export async function resolveVoiceSearchResults(
         (!t.album||key(t.album)===key(albumMatch.title)||isWork(t.album))));
       if(tracks?.length)return {results:tracks,resolvedQuery:albumMatch.title};
     }
+    if(request.albumFirst)return null;
     if(year){
       // A matching song title, artist or upload date alone is not a film credit.
       const verified=(t:SearchResult)=>{
@@ -142,18 +145,32 @@ export async function resolveVoiceSearchResults(
   }
 
   if (focus==='artistmix' && artist) {
-    const different=(t:SearchResult)=>!exclude||(!sameRecording(exclude,t)&&
-      artistName(songName(t.title,t.artist))!==artistName(songName(exclude.title,exclude.artist)));
+    const key=JSON.stringify([quality,artistName(artist)]);
+    const different=(t:SearchResult)=>(!accept||accept(t))&&(!exclude||(!sameRecording(exclude,t)&&
+      artistName(songName(t.title,t.artist))!==artistName(songName(exclude.title,exclude.artist))));
+    const cached=accept&&pools.get(key);
+    if(cached&&cached.expires>Date.now()&&!signal?.aborted){
+      const results=cached.hits.filter(different);
+      if(results.length)return {results,resolvedQuery:artist};
+    }
+    const selectPool=(hits:SearchResult[])=>{
+      if(accept&&hits.length&&!signal?.aborted){
+        pools.delete(key);
+        if(pools.size>=8)pools.delete(pools.keys().next().value!);
+        pools.set(key,{expires:Date.now()+120000,hits});
+      }
+      return hits.filter(different);
+    };
     const candidates=await saavnSearchArtists(artist,6,signal).catch(()=>[]);
     const exact=candidates.find(item=>artistName(item.title)===artistName(artist));
     if(signal?.aborted)return null;
     if(exact){
       const details=await loadCatalogArtistDetails(exact,quality).catch(()=>null);
-      const results=artistTracks(details?.tracks??[],exact.title,exact.id).filter(different);
+      const results=selectPool(artistTracks(details?.tracks??[],exact.title,exact.id));
       if(results.length)return {results,resolvedQuery:exact.title};
     }
     const hits=await searchAll(artist,quality,signal).catch(()=>[]);
-    const results=artistTracks(hits,artist,exact?.id).filter(different);
+    const results=selectPool(artistTracks(hits,artist,exact?.id));
     return results.length?{results,resolvedQuery:artist}:null;
   }
 

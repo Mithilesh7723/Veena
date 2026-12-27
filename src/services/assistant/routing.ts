@@ -1,3 +1,4 @@
+import {soundAction} from './sound';
 import {assistantPlan,type AssistantAction} from '../assistantCommand';
 import {normalize} from './local';
 
@@ -5,10 +6,10 @@ import {normalize} from './local';
 export function directControl(text:string, alternatives:string[]=[]){
   const q=normalize(text);
   if(/[?？"“”]/.test(text)||/^(?:play|continue|go back|more|again|skip it|दूसरा|dusra|doosra)$/.test(q))return;
-  if(!/^(?:pause|पॉज़|पॉज|stop|resume|next|skip|previous|volume|set volume|turn (?:the )?volume|mute|unmute|open|show|switch to|go to|seek|rewind|forward|go back|jump|agla|pichla|rok do|gaana rok|गाना रोक|रोक दो|अगला|पिछला|आवाज़|आवाज|वॉल्यूम|डॉक मोड|ओपन|dock mode|\d+|दस|बीस|तीस|पाँच|पांच)(?: |$)/u.test(q))return;
+  if(!soundAction(q)&&!/^(?:pause|पॉज़|पॉज|stop|resume|next|skip|previous|volume|set volume|turn (?:the )?volume|mute|unmute|open|show|switch to|go to|seek|rewind|forward|go back|jump|agla|pichla|rok do|gaana rok|गाना रोक|रोक दो|अगला|पिछला|आवाज़|आवाज|वॉल्यूम|डॉक मोड|ओपन|dock mode|\d+|दस|बीस|तीस|पाँच|पांच)(?: |$)/u.test(q))return;
   const plan=assistantPlan(text);
   const action=plan[0];
-  if(plan.length!==1||!['pause','resume','next','previous','volume','mute','open','seek'].includes(action.type))return;
+  if(plan.length!==1||!['pause','resume','next','previous','volume','tone','mute','open','seek'].includes(action.type))return;
   for(const alt of alternatives.slice(0,5)){
     if(/\b(?:never|not|dont|don't|nahi|mat|instead|then|and|aur)\b|मत |नहीं| और /i.test(alt))return;
     const other=assistantPlan(alt);

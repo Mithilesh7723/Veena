@@ -90,7 +90,7 @@ await assert.rejects(cloudVoice('hello',()=> 'test',async url=>{denied.push(new 
 assert.deepEqual(denied,['api.elevenlabs.io','api.sarvam.ai']);
 console.log('Language-specific voice order, fallback, cooldown, recovery and double failure passed');
 try {
-  const turns=['older','last','latest'].map(question=>({question,answer:'Answer'}));
+  const turns=['older',...Array(8).fill('middle'),'last','latest'].map(question=>({question,answer:'Answer'}));
   let request;
   globalThis.fetch=async(_,opts)=>{
     request=JSON.parse(opts.body).contents[0].parts;
@@ -104,7 +104,7 @@ try {
   assert(request[0].text.includes('latest'));
   assert(request[1].text.includes('pause my music'));
 }finally{globalThis.fetch=originalFetch}
-console.log('Two-turn history, recognition alternatives and silent controls passed');
+console.log('Ten-turn history, recognition alternatives and silent controls passed');
 try {
   globalThis.fetch=async()=>Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({
     related:true,intent:'execute',reply:'He was a singer. Playing {song}.',actions:['artist:Kishore Kumar']

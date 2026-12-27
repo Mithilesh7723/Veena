@@ -116,6 +116,15 @@ public class FlarePlugin extends Plugin {
         return encrypted=new JSONObject(new String(read(new FileInputStream(target),4096),UTF_8));
     }
     // Personal credentials are entered only in a native secure window, never in the WebView.
+    static synchronized String installation(android.content.Context context){
+        android.content.SharedPreferences prefs=context.getSharedPreferences("veena_usage",0);
+        String id=prefs.getString("installation",null);
+        if(id==null){
+            id=java.util.UUID.randomUUID().toString().replace("-","");
+            prefs.edit().putString("installation",id).apply();
+        }
+        return id;
+    }
     private String sharedOrigin(){return getContext().getString(R.string.veena_flare_worker);}
     private JSONObject saved() throws Exception {
         try{return credentials();}catch(FileNotFoundException absent){return new JSONObject();}
@@ -219,6 +228,9 @@ public class FlarePlugin extends Plugin {
                 JSONObject models=config;
                 String endpoint,header;
                 switch(name) {
+                    case "usage":
+                    case "gpt":
+                    case "voice": endpoint="";header="";break;
                     case "gemini":
                         endpoint="https://generativelanguage.googleapis.com/v1beta/models/"+models.optString("gemini","gemini-3.1-flash-lite")+":generateContent";
                         header="x-goog-api-key"; break;
@@ -230,11 +242,11 @@ public class FlarePlugin extends Plugin {
                         header="xi-api-key"; break;
                     default: throw new IOException();
                 }
-                boolean ai=name.equals("gemini");
+                boolean ai=name.equals("gemini")||name.equals("gpt");
                 String body=call.getString("body","");
-                if(body.length()>32000 || (!ai && new JSONObject(body).getString("text").length()>350)) throw new IOException();
+                if(body.length()>32000 || (!ai && !name.equals("usage") && new JSONObject(body).getString("text").length()>350)) throw new IOException();
                 if(!personal){
-                    endpoint=sharedOrigin()+"/v1/"+name;
+                    endpoint=sharedOrigin()+"/v1/"+(ai?"gemini":name);
                     body=call.getString("sharedBody","");
                     if(body.isEmpty()||body.getBytes(UTF_8).length>12288)throw new IOException();
                 }else if(!ai&&models.has(name))body=new JSONObject(body).put(name.equals("sarvam")?"model":"model_id",models.getString(name)).toString();
@@ -243,20 +255,21 @@ public class FlarePlugin extends Plugin {
                 if(job.cancelled)throw new IOException();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(3500);
-                conn.setReadTimeout((ai?10000:5500)+(personal?0:3000));
+                conn.setReadTimeout(name.equals("voice")?15500:(ai?10000:5500)+(personal?0:3000));
                 conn.setRequestMethod("POST");
                 conn.setRequestProperty("Content-Type","application/json");
                 if(personal)conn.setRequestProperty(header,decrypt(keys,name));
+                else conn.setRequestProperty("X-Veena-Install",installation(getContext()));
                 if(job.cancelled)throw new IOException();
                 conn.setDoOutput(true);
                 try(OutputStream out=conn.getOutputStream()){out.write(body.getBytes(UTF_8));}
                 int code=conn.getResponseCode();
-                android.util.Log.i("VeenaFlare",name+" HTTP "+code);
+                android.util.Log.i("VeenaFlare",name+" HTTP "+code+" "+conn.getHeaderField("X-Flare-Provider"));
                 JSObject result=new JSObject();
                 result.put("status",code);
                 if(code==200) {
                     byte[] bytes=read(conn.getInputStream(),ai?65536:2500000);
-                    result.put("data",name.equals("elevenlabs")?Base64.encodeToString(bytes,Base64.NO_WRAP):new String(bytes,UTF_8));
+                    result.put("data",(name.equals("voice")||name.equals("elevenlabs"))?Base64.encodeToString(bytes,Base64.NO_WRAP):new String(bytes,UTF_8));
                 }
                 call.resolve(result);
             } catch(Exception e){

@@ -161,6 +161,7 @@ export class AudioEngine {
   public onTrackChange?: (track: Track, origin: 'local' | 'remote') => void;
   public onTrackMetaUpdate?: (track: Track) => void;
   public onQueueChange?: (queue: Track[], queueIndex: number) => void;
+  public onRecordingStarted?: (track: Track) => void;
   public onPlayStateChange?: (playing: boolean, origin: 'local' | 'remote') => void;
   public onProgressUpdate?: (progress: number, currentTime: number, duration: number) => void;
   public onTrackEnd?: () => boolean | void;
@@ -295,6 +296,7 @@ export class AudioEngine {
       if (el !== this.audioEl) return;
       this.clearStreamLoadWatchdog();
       this.onBuffering?.(false);
+      if(this._currentTrack)this.onRecordingStarted?.(this._currentTrack);
       this.emitPlayState(true);
       this.syncMediaSessionState(true);
       if (!this._rampRaf && !this._rampTimer && !this._fadeInPending && this._activeFadeFrac < 0.05) {
@@ -777,6 +779,7 @@ export class AudioEngine {
     this.updateMediaSession(nextTrack);
     this.onTrackChange?.({ ...nextTrack }, 'local');
     this.onQueueChange?.([...this.queue], this.queueIndex);
+    this.onRecordingStarted?.(nextTrack);
     this.emitPlayState(true, 'local');
     this.syncMediaSessionState(true);
     this.onBuffering?.(false);

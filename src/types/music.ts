@@ -101,6 +101,8 @@ export interface Track {
   artist: string;
   artistId?: string;
   artists?: ArtistRef[];
+  vocalists?: string[];
+  composers?: string[];
   album: string;
   duration: number; // seconds
   artworkUrl: string;

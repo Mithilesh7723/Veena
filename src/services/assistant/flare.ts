@@ -1,5 +1,6 @@
+import {cachedReply,rememberReply,clearReplyCache} from './replyCache';
 import {validPick} from './collection';
-import {voiceOrder,voiceBody} from './voicePolicy.mjs';
+
 import {registerPlugin} from '@capacitor/core';
 import type {AssistantAction} from '../assistantCommand';
 
@@ -8,7 +9,7 @@ const transport=['pause','resume','next','previous','minimize','hideLyrics','ref
 import {parseMix} from './mix';
 export function validateReply(data:unknown){
   const obj=data as Record<string,unknown>;
-  if(!obj || typeof obj!=='object'||Object.keys(obj).some(k=>!['reply','actions','id','related'].includes(k))||
+  if(!obj || typeof obj!=='object'||Object.keys(obj).some(k=>!['reply','actions','id','related','followUp'].includes(k))||
      (obj.related!==undefined&&typeof obj.related!=='boolean')||typeof obj.id!=='string'||!/^[a-f0-9]{32}$/.test(obj.id)||typeof obj.reply!=='string'||obj.reply.length>350||
      !Array.isArray(obj.actions)||obj.actions.length>3||(!obj.actions.length&&!obj.reply.trim()))throw Error('Invalid answer');
   const actions:AssistantAction[]=[];
@@ -38,10 +39,11 @@ export function validateReply(data:unknown){
     else if(/^repeat:(one|all|none)$/.test(name))actions.push({type:'repeat',mode:name.slice(7) as 'one'|'all'|'none'});
     else if(/^(mute|like):(on|off)$/.test(name))actions.push({type:name.startsWith('like:')?'like':'mute',enabled:name.endsWith(':on')});
     else if(/^(karaoke|auto queue|shuffle|spatial audio):(on|off)$/.test(name))actions.push({type:'toggle',feature:name.split(':')[0],enabled:name.endsWith(':on')});
-    else if(/^play:[\p{L}\p{N}\p{M} .'’&(),-]{1,110}$/u.test(name)&&name.slice(5).trim())actions.push({type:'search',term:name.slice(5).trim()});
+    else if(/^play:[\p{L}\p{N}\p{M} .'’&(),:–—-]{1,110}$/u.test(name)&&name.slice(5).trim()&&!/^(?:https?|file|javascript|data):/i.test(name.slice(5).trim()))
+      actions.push({type:'search',term:name.slice(5).trim()});
     else throw Error('Unsupported action');
   }
-  return {actions,related:obj.related===true,id:obj.id,reply:obj.reply.trim()};
+  return {...(typeof obj.followUp==='string'&&['choice','done','answer'].includes(obj.followUp)?{followUp:obj.followUp}:{}),actions,related:obj.related===true,id:obj.id,reply:obj.reply.trim()};
 }
 import {reason} from './reasoning.mjs';
 const native=registerPlugin<{
@@ -50,7 +52,7 @@ const native=registerPlugin<{
   cancel(options:{id:string}):Promise<void>;
   request(options:{id:string;provider:string;body:string;sharedBody:string}):Promise<{status:number;data:string}>;
 }>('Flare');
-export async function configureFlare(){await native.configure();cooldown.clear();}
+export async function configureFlare(){await native.configure();cooldown.clear();clearReplyCache();}
 export const checkFlare=()=>native.status();
 let requestNumber=0;
 async function post(provider:string,body:unknown,shared:unknown,signal?:AbortSignal){
@@ -60,6 +62,13 @@ async function post(provider:string,body:unknown,shared:unknown,signal?:AbortSig
   signal?.addEventListener('abort',cancel,{once:true});
   try{return await native.request({id,provider,body:JSON.stringify(body),sharedBody:JSON.stringify(shared)});}
   finally{signal?.removeEventListener('abort',cancel);}
+}
+export async function assistantUsage(signal:AbortSignal){
+  const res=await post('usage',{},{},signal);
+  if(res.status!==200)throw Error('Usage unavailable');
+  const data=JSON.parse(res.data);
+  if(!Number.isSafeInteger(data.remaining)||data.remaining<0)throw Error('Invalid usage');
+  return data.remaining as number;
 }
 export function flareFailure(error:unknown){
   const status=(error as {status?:number})?.status;
@@ -76,12 +85,13 @@ export function flareFailure(error:unknown){
 
 export async function askFlare(input:{text:string;context:string},signal?:AbortSignal){
   const started=Date.now();
+  const shared={...input,turn:crypto.randomUUID().replaceAll('-','')};
   for(let attempt=0;;attempt++){
     if(signal?.aborted)throw Error('Cancelled');
     let status=0;
     try{
       const answer=await reason(input,async body=>{
-        const res=await post('gemini',body,input,signal);
+        const res=await post(globalThis.localStorage?.getItem('flare.cloudSpeech')==='1'?'gpt':'gemini',body,shared,signal);
         status=res.status;
         if(status!==200)throw Error('Unavailable');
         const data=JSON.parse(res.data);
@@ -104,7 +114,7 @@ export async function askFlare(input:{text:string;context:string},signal?:AbortS
       // Allow the first Android read timeout (up to 13s) to reach the retry.
       // Retry generation only, never a playback action or a quota rejection.
       if(attempt || Date.now()-started>18000 || ![0,200,408,500,502,503,504].includes(status))
-        throw Object.assign(Error('Assistant unavailable'),{status:status===200?422:status});
+        throw Object.assign(Error('Assistant unavailable'),{status:status===200?422:status,malformed:status===200});
       await new Promise<void>((resolve,reject)=>{
         const cancel=()=>{clearTimeout(timer); reject(Error('Cancelled'))};
         const timer=setTimeout(()=>{signal?.removeEventListener('abort',cancel); resolve()},350);
@@ -116,26 +126,22 @@ export async function askFlare(input:{text:string;context:string},signal?:AbortS
 
 const cooldown=new Map<string,number>();
 async function speech(ctx:AudioContext,provider:string,original:string,signal?:AbortSignal){
-  const indian=provider==='sarvam';
-  const res=await post(provider,voiceBody(provider,original),{text:original},signal);
+  const res=await post(provider,{text:original},{text:original},signal);
   if(res.status!==200)throw Object.assign(Error('Voice unavailable'),{status:res.status});
-  const audio=indian?JSON.parse(res.data).audios?.[0]:res.data;
+  const audio=res.data;
   if(!audio || ctx.state!=='running')throw Error('No voice');
   return ctx.decodeAudioData(Uint8Array.from(atob(audio),c=>c.charCodeAt(0)).buffer);
 }
 
 export async function playReply(ctx:AudioContext,text:string,volume:number,onMeter:(meter:AnalyserNode)=>void,signal?:AbortSignal){
-  const order=voiceOrder(text);
-  // Prefer a personal voice even if the language default uses the shared account.
-  try{
-    const keys=await native.status();
-    order.sort((a,b)=>Number(!!keys[b])-Number(!!keys[a]));
-  }catch{/* Older installations retain the language-based order. */}
+  // The shared Worker handles provider selection. Never retry through paid speech.
+  const order=globalThis.localStorage?.getItem('flare.cloudSpeech')==='1'?['voice']:[];
   for(const provider of order){
     if(signal?.aborted||ctx.state!=='running')return;
-    if((cooldown.get(provider)??0)>Date.now())continue;
+    const cached=cachedReply(text);
+    if(!cached&&(cooldown.get(provider)??0)>Date.now())continue;
     let buffer:AudioBuffer;
-    try {buffer=await speech(ctx,provider,text,signal);}
+    try {buffer=cached??await rememberReply(text,()=>speech(ctx,provider,text,signal),signal);}
     catch(error){
       if(signal?.aborted||ctx.state!=='running')return;
       const status=(error as {status?:number}).status??0;

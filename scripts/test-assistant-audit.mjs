@@ -93,3 +93,14 @@ try {
   assert.equal(attempts,2);
 } finally {Date.now=realNow}
 console.log('Slow Android read timeout recovered on the second attempt');
+for(const action of ['Play: "Soundtrack Kaalo (2010)"','play： Soundtrack Kaalo (2010)']){
+  globalThis.phone.request=async()=>response({intent:'execute',actions:action,reply:'Playing {song}'});
+  assert.deepEqual((await askFlare(input)).actions,[{type:'search',term:'Soundtrack Kaalo (2010)'}]);
+}
+globalThis.phone.request=async()=>response({intent:'answer',actions:'next',reply:'A sitar is a string instrument.'});
+assert.deepEqual((await askFlare(input)).actions,[]);
+globalThis.phone.request=async()=>({status:200,data:JSON.stringify({candidates:[{finishReason:'SAFETY'}]})});
+await assert.rejects(askFlare(input),e=>e.status===422&&!e.malformed);
+globalThis.phone.request=async()=>({status:200,data:'{'});
+await assert.rejects(askFlare(input),e=>e.status===422&&e.malformed);
+console.log('Quoted film titles, plain answers, malformed and blocked replies passed');

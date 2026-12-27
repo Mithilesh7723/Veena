@@ -141,11 +141,16 @@ final class HaloPanel extends LinearLayout {
         }
     }
 
+    @Override public boolean dispatchTouchEvent(MotionEvent event){
+        if(event.getActionMasked()==MotionEvent.ACTION_OUTSIDE){cancel.run();return true;}
+        return super.dispatchTouchEvent(event);
+    }
+
     void showPanel(){
         int width=Math.min(dp(444),getResources().getDisplayMetrics().widthPixels-dp(20));
         WindowManager.LayoutParams p=new WindowManager.LayoutParams(width,-2,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH|WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT);
         p.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;
         p.y=dp(12);
@@ -163,7 +168,7 @@ final class HaloPanel extends LinearLayout {
             (message.equals("One moment…")||message.equals("Finishing up…"));
         boolean live=(listening||interim)&&!text.isEmpty();
         String line=live?text:message;
-        String heading=live?(listening?"Listening":"Thinking…"):
+        String heading=listening&&!live?"Veena":live?(listening?"Listening":"Thinking…"):
             (!text.isEmpty()&&!text.equals(line)&&!line.equals("Done")?text:"Veena");
         status.setText(heading);
         answer.setTextSize(live||line.length()<34?19:16);

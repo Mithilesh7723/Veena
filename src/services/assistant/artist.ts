@@ -23,7 +23,8 @@ export function artistTracks(hits:SearchResult[],name:string,id?:string){
   const seen=new Set<string>();
   return hits.filter(hit=>{
     const credits=hit.artists??[];
-    const matched=credits.some(c=>(id&&c.id&&c.id.replace(/^art_/,'')===id.replace(/^art_/,''))||artistName(c.name)===wanted)
+    const sung=hit.vocalists?.some(n=>artistName(n)===wanted);
+    const matched=sung||credits.some(c=>(id&&c.id&&c.id.replace(/^art_/,'')===id.replace(/^art_/,''))||artistName(c.name)===wanted)
       ||hit.artist.split(/[,;&]/).some(credit=>artistName(credit)===wanted);
     if(!matched||!hit.id||!hit.title||hit.duration>900)return false;
     const key=hit.title.toLowerCase().replace(/\s*\(from .+$/i,'').trim();
@@ -63,12 +64,30 @@ export function datedFilm(raw:string){
   const text=raw.normalize('NFKC').replace(/[०-९]/g,d=>String(d.charCodeAt(0)-2406))
     .replace(/[?!,।()“”"]/g,' ').replace(/\s+/g,' ').trim();
   const year=text.match(/\b(?:19|20)\d{2}\b/)?.[0];
+  // Explicit film references only. A bare title or artist can be a different recording.
+  if(!year&&/(?:^|\s)(?:(?:kaalo|kalo|कालो|कालों)\s+(?:movie|film|soundtrack|मूवी|फिल्म|फ़िल्म)|(?:movie|film|soundtrack|मूवी|फिल्म|फ़िल्म)\s+(?:kaalo|kalo|कालो|कालों))(?=\s|$)/iu.test(text))
+    return {name:'kaalo',year:2010};
   if(!year||!/(?:\b(?:movie|film|soundtrack)\b|मूवी|फिल्म|फ़िल्म)/iu.test(text))return;
   const clean=text.replace(year,' ').replace(/\s+/g,' ').trim()
     .replace(/^(?:(?:please |can you )?play (?:me )?)?(?:(?:any|some|the|a|one|good) )*(?:(?:songs?|music|tracks?|soundtrack) (?:from|of) )?(?:the )?/i,'')
     .replace(/^(?:mujhe |मुझे |(?:mein|me|में) (?:aayi|aai|आई) (?:thi |थी )?|ki |की )+/i,'');
-  const [before,after]=clean.split(/(?:\b(?:movie|film|soundtrack)\b|मूवी|फिल्म|फ़िल्म)/iu);
+  // Remove a relative clause left around the year, e.g. “कालो जो 2010 में आई थी मूवी”.
+  const filmText=clean.replace(/\s+(?:जो|jo|which|that)\s+(?:में|me|mein|released in|came out in)(?:\s+(?:आई|आयी|aayi|aai|release|रिलीज़?)(?:\s+(?:थी|हुई थी|thi|hui thi))?)?(?=\s|$)/iu,'');
+  const [before,after]=filmText.split(/(?:\b(?:movie|film|soundtrack)\b|मूवी|फिल्म|फ़िल्म)/iu);
   const name=(before.trim()||after?.trim().replace(/\s+(?:ke|ka|ki|के|का|की|songs?|tracks?|released|jo|जो)\s*.*$/i,'')||'')
     .replace(/\s+(?:ki|की|from|in)$/i,'').trim();
+  // Hindi ASR commonly hears the nasal ending and adds a postposition.
+  if(year==='2010' && /^(?:ka+l[ou]n?|कालो|कालों|कालू|कालोँ|कालौ|काल)(?: mein| me| में)?$/iu.test(name))
+    return {name:'kaalo',year:2010};
   return {name,year:Number(year)};
+}
+
+// Only recover a single explicit soundtrack request from the user's words.
+// Questions, negations and compound instructions must not start playback.
+export function filmPlayback(raw:string) {
+  const q=raw.normalize('NFKC').trim().toLowerCase();
+  if(/\b(?:not|never|don't|dont|stop|without|nahi|nahin|mat|instead|and|then|why|who|which|what|if|explain|say|quote|tell)\b|मत |नहीं|क्यों|बताओ|फिर |["“”]/iu.test(q))return;
+  if(!/^(?:(?:please|can you|could you) )?play (?:me )?(?:(?:some|any|a|the|one|good) )*(?:songs?|music|soundtrack|tracks?) (?:of|from) |(?:gane|gaane|gaana|gana|songs?|गाने|गाना|गीत)\s+(?:chalao|bajao|sunao|chala do|baja do|चलाओ|बजाओ|सुनाओ|चला दो|बजा दो)(?: please)?[.!।]*$/iu.test(q))return;
+  const film=datedFilm(q);
+  if(film?.name && film.name.length<=70)return film;
 }

@@ -126,6 +126,8 @@ export interface SearchResult {
   albumId?: string;
   artistId?: string;
   artists?: ArtistRef[];
+  vocalists?: string[];
+  composers?: string[];
 }
 
 // ---- Fallback Catalog Seeds (Metadata Only — Full Streams Resolved Live On Demand) ----
@@ -650,6 +652,7 @@ export async function buildTrack(
     artist: result.artist,
     artistId: result.artistId,
     artists: result.artists,
+    vocalists: result.vocalists, composers: result.composers,
     album: result.album,
     duration: result.duration,
     artworkUrl: upgradeArtworkUrl(result.artworkUrl),
@@ -1394,7 +1397,7 @@ function parseInnerTubeDuration(text?: string): number {
   return 0;
 }
 
-export async function searchInnerTube(query: string, signal?: AbortSignal): Promise<SearchResult[]> {
+export async function searchInnerTube(query: string, signal?: AbortSignal, filmSearch=false): Promise<SearchResult[]> {
   try {
     if (Capacitor.isNativePlatform()) {
       const res = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
@@ -1404,13 +1407,13 @@ export async function searchInnerTube(query: string, signal?: AbortSignal): Prom
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
         },
         body: JSON.stringify({
-          query: `${query} song`,
+          query: /\bsongs?$/i.test(query) ? query : query + " song",
           params: 'EgWKAQIIAWoMEAMQBBAJEAoQBRAV',
           context: {
             client: { clientName: 'WEB', clientVersion: '2.20241101.00.00', hl: 'en', gl: 'IN' },
           },
         }),
-        signal: getTimeoutSignal(2800, signal),
+        signal: getTimeoutSignal(filmSearch?5500:2800, signal),
       });
       if (!res.ok) return [];
       const data = await res.json();
@@ -1435,7 +1438,7 @@ export async function searchInnerTube(query: string, signal?: AbortSignal): Prom
           source: 'youtube',
           ytVideoId: vr.videoId,
         });
-        if (out.length >= 15) break;
+        if (out.length >= (filmSearch?30:15)) break;
       }
       return out;
     }

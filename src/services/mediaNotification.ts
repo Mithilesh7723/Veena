@@ -46,7 +46,7 @@ interface MediaNotificationPluginType {
   setKeepScreenOn(options: { enable: boolean }): Promise<{ enabled: boolean }>;
   setScreenBrightness(options: { level: number }): Promise<{ level: number }>;
   getMediaVolume(): Promise<{ level: number }>;
-  setMediaVolume(options: { level: number }): Promise<{ level: number }>;
+  setMediaVolume(options: { level: number; voice?: boolean; lower?: boolean }): Promise<{ level: number }>;
   getChargingStatus(): Promise<{ charging: boolean }>;
   openWifiSettings(): Promise<void>;
   openHotspotSettings(): Promise<void>;

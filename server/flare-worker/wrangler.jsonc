@@ -6,13 +6,24 @@
   "preview_urls": false,
   "observability": { "enabled": false },
   "ratelimits": [
-    { "name": "BURST", "namespace_id": "7649321", "simple": { "limit": 12, "period": 60 } }
+    { "name": "BURST", "namespace_id": "7649321", "simple": { "limit": 30, "period": 60 } }
   ],
   "durable_objects": { "bindings": [{ "name": "QUOTA", "class_name": "Quota" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Quota"] }],
   "vars": {
     "ENABLED": "true",
-    "IP_DAILY_REQUESTS": "60",
+    "IP_DAILY_REQUESTS": "300",
+    "DEVICE_DAILY_REQUESTS": "150",
+    "MONTHLY_INR": "500",
+    "GPT_ENABLED": "true",
+    "LEGACY_VOICES": "false",
+    "VOICE_MODE": "free",
+    "SARVAM_FREE_ONLY": "true",
+    "ELEVENLABS_FREE_ONLY": "true",
+    "STT_DAILY": "1800", "STT_MONTHLY": "54000",
+    "VOICE_DAILY": "3000", "VOICE_MONTHLY": "30000",
+    "OPENAI_DAILY": "300",
+    "OPENAI_MONTHLY": "4500",
     "GEMINI_DAILY": "100",
     "SARVAM_DAILY": "2000",
     "SARVAM_MONTHLY": "10000",

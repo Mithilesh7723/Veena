@@ -1,4 +1,8 @@
-import {datedFilm,otherBySinger,referencesSinger} from '@/services/assistant/artist';
+import {clearReplyCache} from '../services/assistant/replyCache';
+import AssistantUsage from "./AssistantUsage";
+import {musicSession,continuing,oneMore,singerRequest,compactContext} from '../services/assistant/musicSession';
+import {replyWindow,dismissConversation} from '@/services/assistant/conversation';
+import {filmPlayback,datedFilm,otherBySinger,referencesSinger} from '@/services/assistant/artist';
 import {songName} from '@/services/assistant/songName';
 import AssistantConsent, {type ConsentRequest} from './AssistantConsent';
 import {catalogIntent,asksAnother,constrainPick,isResume,localPick,requestedSource,type Choice,type PickMusic} from '@/services/assistant/collection';
@@ -30,7 +34,7 @@ const wake = registerPlugin<Plugin & {
   status(): Promise<{percent:number;canOpen:boolean;inApp:boolean;background:boolean;state:string; enabled:boolean; granted:boolean}>;
 }>('HandsFree');
 const mic = registerPlugin<Plugin & {
-  start(options:{session:number; locale:string; fallback:boolean; hints?:string[]; assistant:boolean}): Promise<{text:string; alternatives?:string[]}>;
+  start(options:{session:number; locale:string; fallback:boolean; hints?:string[]; assistant:boolean; cloudSpeech?:boolean;waitMs?:number;interrupt?:boolean}): Promise<{text:string; alternatives?:string[]}>;
   stop(options:{session:number}): Promise<void>;
   cancel(options:{session:number}): Promise<void>;
 }>('VoiceSearch');
@@ -119,6 +123,10 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
   const filmOffer=useRef<{until:number;revision:number;track?:string;play:()=>boolean}>();
   const pendingTurn=useRef<AbortController|null>(null);
   const capturing=useRef(0);
+  const continuation=useRef(false);
+  const chimed=useRef<number>();
+  const speechStop=useRef<AbortController|null>(null);
+  const conversationStart=useRef(0);
   const [transcript,setTranscript]=useState('');
   const [reply,setReply] = useState('');
   const memory = useRef<{until:number;turns:{question:string;answer:string}[]}>({until:0,turns:[]});
@@ -162,6 +170,8 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
   }
 
   function finish() {
+    speechStop.current?.abort();speechStop.current=null;
+    continuation.current=false;
     pendingTurn.current?.abort();pendingTurn.current=null;
     capturing.current=0;
     if(voice.current){
@@ -232,13 +242,14 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
       try {await checkFlare();}
       catch {
         try{await configureFlare();}
-        catch{setHint('Ask Veena needs a personal Gemini key. You can still use basic voice controls.');return;}
+        catch{setHint('Ask Veena couldn’t connect. Try again later or use basic voice controls.');return;}
       }
     }
+    localStorage.setItem('flare.cloudSpeech',enabled?'1':'0');
     localStorage.setItem('flare.enabled',enabled?'1':'0');
     if(!enabled){
-      memory.current={until:0,turns:[]};library.current={until:0,played:[]};
-      setSpoken(false);
+      musicSession.clear();memory.current={until:0,turns:[]};library.current={until:0,played:[]};
+      clearReplyCache();setSpoken(false);
       localStorage.removeItem('flare.voice.sarvam-elevenlabs');
     }
     setCloud(enabled);
@@ -256,14 +267,14 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
     setCaption('One moment…');
     setReply('');
     setTranscript(preview?'':text);
-    engine.setVoiceListening(false);
+    if(!preview)engine.setVoiceListening(true);
     timer.current=window.setTimeout(()=>{if(current())finish()},55000);
     try{
       const offer=filmOffer.current;
       filmOffer.current=undefined;
       if(!preview&&offer&&offer.until>Date.now()&&offer.revision===engine.selectionRevision&&offer.track===track?.id){
-        const response=text.trim().toLowerCase().replace(/[.!?।]+$/,'');
-        if(/^(?:yes(?: please)?|play (?:it|the clip)|sure|haan|han|हाँ|हां|जी)(?:[, ]+play it| चलाओ| चला दो| chalao)?$/.test(response)){
+        const response=text.trim().toLowerCase().replace(/[,।.!?]+/g,' ').replace(/\s+/g,' ').trim();
+        if(/^(?:yes(?: please)?|yeah|yep|play (?:it|the clip)|sure|haan|han|हाँ|हां|जी|चलाओ|चला दो|सुनाओ)(?:[, ]+play it|,? सुनाओ|,? चलाओ| चला दो| chalao)?$/.test(response)){
           const ok=offer.play(); finish(); setCaption(ok?'Playing':'That clip is no longer available.');
           timer.current=window.setTimeout(close,1500);return;
         }
@@ -272,33 +283,51 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
       const catalog=catalogIntent(text)||(asksAnother(text)&&(!library.current.pick||library.current.until<=Date.now())?'different':undefined);
       if(catalog){
         library.current={until:0,played:[]};
-        memory.current={until:0,turns:[]};
-        lastAction.current=undefined;
+        // Leaving a saved collection does not erase the musical conversation.
       }
       const recent=library.current.until>Date.now()?library.current:undefined;
-      const player={catalog,soundtrackAction:'play:Soundtrack <work title> for songs from a show, movie or album; artist:<name> for a performer',lastAction:lastAction.current&&lastAction.current.until>Date.now()?lastAction.current.type:undefined,state:!track?'empty':engine.isPlaying?'playing':'paused',position:Math.floor(engine.currentTime),
+      const player={musicReferences:true,catalog,soundtrackAction:'play:Soundtrack <work title> for songs from a show, movie or album; artist:<name> for a performer',lastAction:lastAction.current&&lastAction.current.until>Date.now()?lastAction.current.type:undefined,state:!track?'empty':engine.isPlaying?'playing':'paused',position:Math.floor(engine.currentTime),
         screen:screenName,upNext:Math.max(0,engine.queue.length-engine.queueIndex-1),shuffle:engine.shuffle,
         repeat:engine.repeat,autoQueue,karaoke:engine.karaokeEnabled,
         source:engine.queue[engine.queueIndex]?.assistantSource||engine.queue[engine.queueIndex]?.queueOrigin,hasTrack:!!track};
-      const singerFollow=otherBySinger(text);
-      const metadata=(referencesSinger(text)||personal&&wantsTaste(text)||/(?:this (?:track|song|singer|artist)|like this|similar to|ऐसा ही|इस जैसा|who (?:sings|sang)|what.s playing|is gaane|ye gaana|इस गाने|ये गाना)/i.test(text)) && track
-        ? JSON.stringify({song:songName(track.title,track.artist),artist:track.artist,album:track.album,genre:track.genre,language:track.language}).slice(0,220):'';
+      const sameArtist=singerRequest(text);
+      const more=continuing(text)&&!recent?.pick&&catalog!=='outside';
+      const activeArtist=musicSession.active(track);
+      const singerFollow=sameArtist||!!(more&&activeArtist);
+      const relevant=referencesSinger(text)||more||personal&&wantsTaste(text)||/(?:this (?:track|song|movie|album)|same (?:movie|album|film)|like this|similar to|ऐसा ही|इस जैसा|who (?:sings|sang)|what.s playing|is gaane|ye gaana|इस गाने|ये गाना|इसी फिल्म|उस फिल्म|another|one more|ek aur|एक और)/i.test(text);
+      const metadata=track&&(relevant||more||singerFollow||!!(activeArtist&&wantsTaste(text)))?musicSession.snapshot(track):undefined;
+      if(metadata&&!personal)metadata.avoid=[];
       const turns=memory.current.until>Date.now()?memory.current.turns:[];
       const preferences=!preview && wantsTaste(text,turns.at(-1)?.answer) && localStorage.getItem('flare.taste')==='1'
         ? await listeningSummary().catch(()=>undefined):undefined;
       if(!current())return;
       const heard=[...new Set(alternatives)].filter(t=>t && t!==text).slice(0,4).map(t=>t.slice(0,180));
-      let result;
+      const requestedFilm=filmPlayback(text);
+      let result:Awaited<ReturnType<typeof askFlare>>;
       try{
-        result=await askFlare({text,context:preview?'':JSON.stringify({heard,turns,metadata,preferences,player,
+        // Repeat a confirmed artist selection without paying for a second interpretation.
+        // Fresh choices, questions, corrections and ambiguous credits still go to GPT.
+        const repeatArtist=more&&track&&activeArtist&&musicSession.singers(track).length===1&&
+          lastAction.current?.type==='namedArtist'&&lastAction.current.until>Date.now()&&
+          !/[?？]/.test(turns.at(-1)?.answer||'')&&!alternatives.some(a=>/never|don.t|not |मत|नहीं/i.test(a));
+        result=repeatArtist?{actions:[{type:'namedArtist',name:activeArtist!}],related:true,id:'local',reply:''}:
+          await askFlare({text,context:preview?'':compactContext({heard,turns,metadata,preferences,player,
           lastCollection:recent?.pick?.source,playlistOptions:recent?.options?.map((_,i)=>String(i+1))})},turn.signal);
       }catch(error){
         if(!current())return;
         if(preview)throw Error();
-        if((error as {status?:number}).status===422){finish();setHint(flareFailure(error));return;}
-        if(stale(recognizedPlan(text,alternatives))){close();return;}
-        await offline(text,alternatives,manual,flareFailure(error));
-        return;
+        if(singerFollow&&track&&musicSession.singers(track).length===1&&
+          ((error as {malformed?:boolean}).malformed||(error as {status?:number}).status!==422)){
+          result={actions:[{type:'namedArtist',name:musicSession.singers(track)[0]}],related:true,id:'local',reply:''};
+        }else if(requestedFilm && ((error as {malformed?:boolean}).malformed ||
+            (error as {status?:number}).status!==422)){
+          result={actions:[{type:'search',term:'Soundtrack '+requestedFilm.name}],related:false,id:'local',reply:''};
+        }else{
+          if((error as {status?:number}).status===422){finish();setHint(flareFailure(error));return;}
+          if(stale(recognizedPlan(text,alternatives))){close();return;}
+          await offline(text,alternatives,manual,flareFailure(error));
+          return;
+        }
       }
       if(!current())return;
 
@@ -309,14 +338,21 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
         result.actions=[{type:'suggest'}];result.reply='';
       }
       const singerActions=['search','namedArtist','suggest','next','previous'];
-      if(singerFollow&&track&&result.actions.some(a=>singerActions.includes(a.type))){
-        const artist=result.actions.find(a=>a.type==='namedArtist');
-        const credits=track.artist.split(/[,;&]/).map(v=>v.trim()).filter(Boolean);
-        const name=credits.find(v=>v.toLowerCase()===artist?.name.toLowerCase())||credits[0];
-        if(name)result.actions=result.actions.map(a=>singerActions.includes(a.type)?{type:'namedArtist',name}:a);
+      if(singerFollow&&track&&engine.currentTrack?.id!==track.id){finish();setHint('The song changed. Please try again.');return;}
+      if(singerFollow&&track&&(!result.actions.length||result.actions.every(a=>singerActions.includes(a.type)))){
+        const credits=musicSession.singers(track);
+        const name=credits.length===1?credits[0]:undefined;
+        if(name){
+          result.actions=[{type:'namedArtist',name}];
+          result.reply='';
+        }else if(!credits.length||credits.length>1){
+          result.actions=[];
+          result.reply=credits.length?'Which singer do you mean — '+credits.slice(0,3).join(' or ')+'?':'Who should I look up? This recording has no confirmed singer.';
+          result.followUp='choice';
+        }
       }
       const film=datedFilm(text);
-      if(film&&result.actions.some(a=>['search','namedArtist','mood','suggest','collection','next','liked','recent'].includes(a.type))){
+      if(film&&(requestedFilm||result.actions.some(a=>['search','namedArtist','mood','suggest','collection','next','liked','recent'].includes(a.type)))){
         if(!film.name){finish();setHint('Which movie did you mean?');return;}
         result.actions=[{type:'search',term:'Soundtrack '+film.name}];
         result.reply=/[अ-ह]|chalao|bajao|gane/i.test(text)?'चलिए, {song} सुनते हैं।':'Let’s play {song}.';
@@ -373,15 +409,20 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
       if(prepared?.confirmSeconds){
         const seconds=prepared.confirmSeconds;
         const duration=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
-        const title=prepared.title.replace(/\s+song$/i,'');
+        const title=prepared.title.replace(/\s+song$/i,'').replace(/\b[A-Z]{3,}\b/g,w=>w[0]+w.slice(1).toLowerCase());
+        const spokenTitle=/^chal rahi hai [jz]ind[a]?gi raft[a]+r se$/i.test(title)?'चल रही है ज़िंदगी रफ़्तार से':title;
         filmOffer.current={until:Date.now()+60000,revision:revisionAtStart,track:track?.id,play:prepared.play};
         result.reply=/[अ-ह]|chalao|bajao|gane/i.test(text)
-          ? 'YouTube पर '+title+' मिला है ('+duration+')। क्या इसे चलाऊँ?'
-          : 'I found a possible '+duration+' '+(seconds<120?'clip':'recording')+' of '+title+' on YouTube. Play it?';
+          ? 'मुझे YouTube पर “'+spokenTitle+'” की एक क्लिप मिली है। सुनें?'
+          : 'I found a '+duration+' '+(seconds<120?'clip':'recording')+' of “'+title+'” on YouTube. Shall we listen?';
         result.actions=[];prepared=null;
       }
+      if(selection&&result.actions.length&&!prepared&&film){
+        result.actions=[];result.followUp="choice";
+        result.reply=/[अ-ह]|chalao|bajao/i.test(text)?"इस फ़िल्म का गाना नहीं मिला। कोई नाम या लाइन याद है?":"I couldn’t match that soundtrack. Do you remember a title or a line?";
+      }
       if(selection&&result.actions.length){
-        if(!prepared){finish();setHint(film?`I couldn’t verify a song from ${film.name} (${film.year}). Do you know a song title?`:singerFollow?'I couldn’t find another song by this artist.':'I couldn’t find a matching recording. Try another song or artist.');return;}
+        if(!prepared){finish();setHint(singerFollow?'I couldn’t find another song by this artist.':'I couldn’t find a matching recording. Try another song or artist.');return;}
         const template=result.reply.split('{song}').length===2 && result.reply.length<115
           ?result.reply:/[अ-ह]|chalao|bajao|gaane/i.test(text)?'चलिए, {song} सुनते हैं।':'Let’s play {song}.';
         result.reply=template.replaceAll('{song}',()=>prepared.title.trim()).slice(0,350);
@@ -390,19 +431,26 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
       const defer=Boolean(prepared)||changesMusic(rest);
       const commit=()=>{
         if(prepared&&!prepared.play())return false;
-        if(prepared&&!pick&&selection)lastAction.current={type:selection.type,until:Date.now()+90000};
+        if(!selection&&!rest.length)lastAction.current=undefined;
+        if(prepared&&!pick&&selection)lastAction.current={type:selection.type,until:Date.now()+300000};
         return !rest.length||execute(rest);
       };
       if(!defer && !commit()){
         finish();setHint('I couldn’t do that here.');return;
       }
-      if(!preview)memory.current={until:Date.now()+90000,turns:[...(result.related?turns:[]),{question:text.slice(0,220),answer:library.current.options?'Choose a playlist by name or number':result.reply.slice(0,240)}].slice(-2)};
+      if(!preview)memory.current={until:Date.now()+300000,turns:[...(result.related?turns:[]),{question:text.slice(0,220),answer:library.current.options?'Choose a playlist by name or number':result.reply.slice(0,240)}].slice(-10)};
       if(!result.reply){
         if(defer&&!commit()){finish();setHint('I couldn’t do that here.');return;}
         finish();void cue('done');setCaption(text);timer.current=window.setTimeout(close,1800);return;
       }
       setReply(result.reply);
       setCaption('');
+      const conversational=!preview&&localStorage.getItem('flare.cloudSpeech')==='1'&&Date.now()-conversationStart.current<90000;
+      const waitMs=conversational?replyWindow(result.followUp,result.reply,!!result.actions.length,!!filmOffer.current,!!library.current.options):0;
+      const speech=new AbortController();
+      let interruption:Promise<string>|undefined;
+      let interrupted=false;
+      turn.signal.addEventListener('abort',()=>speech.abort(),{once:true});
       const outcome=await afterIntroduction(async()=>{
           if(!wantsVoice)return;
           if(engine.muted)throw Error();
@@ -415,11 +463,41 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
             analyser.current=meter;
             engine.setVoiceListening(true);
             setPhase('speaking');
+            if(conversational){
+              speechStop.current=speech;
+              capturing.current=id;
+              interruption=mic.start({session:id,assistant:true,cloudSpeech:true,interrupt:true,
+                locale:navigator.language,fallback:false}).then(r=>r.text).catch(()=>'');
+            }
             clearTimeout(timer.current);
             timer.current=window.setTimeout(finish,40000);
-          },turn.signal);
-      },()=>current() && (!defer || !stale(result.actions)),()=>!defer || commit());
-      if(!current())return;
+          },speech.signal);
+          if(interruption&&current()){
+            if(!speech.signal.aborted)await mic.stop({session:id}).catch(()=>{});
+            const next=await interruption;
+            if(!current())return;
+            capturing.current=0;speechStop.current=null;
+            if(speech.signal.aborted){
+              interrupted=true;
+              if(!next||next.trim()===result.reply.trim()||dismissConversation(next)){close();return;}
+              filmOffer.current=undefined;
+              void listen(manual,4000,next);
+            }
+          }
+      },()=>!interrupted && current() && (!defer || !stale(result.actions)),()=>!defer || commit());
+      if(interrupted||!current())return;
+      if(waitMs&&(outcome==='done'||outcome==='text-only')){
+        analyser.current=null;level.current=0;
+        clearTimeout(timer.current);
+        const audible=wantsVoice&&outcome==='done';
+        if(audible){
+          setTranscript('');setReply('');setCaption('Getting ready…');setPhase('starting');
+        }
+        // Leave a silent answer readable before opening the next microphone window.
+        const delay=audible?160:Math.min(12000,Math.max(3000,result.reply.length*60));
+        timer.current=window.setTimeout(()=>{if(current())void listen(manual,waitMs);},delay);
+        return;
+      }
       finish();
       if(outcome==='cancelled')return;
       if(outcome==='unavailable'){setHint('I couldn’t do that here.');return;}
@@ -438,6 +516,24 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
   async function offline(text:string,alternatives:string[]=[],manual:boolean,failure?:string){
     const recent=library.current.until>Date.now()?library.current:undefined;
     const catalog=catalogIntent(text)||(asksAnother(text)&&!recent?.pick?'different':undefined);
+    const localPlan=recognizedPlan(text,alternatives);
+    const artist=localPlan.length===1&&localPlan[0].type==='namedArtist'?localPlan[0].name:undefined;
+    const track=engine.currentTrack;
+    const same=singerRequest(text)||(!recent?.pick&&continuing(text)&&musicSession.active(track));
+    const credits=track&&same?musicSession.singers(track):[];
+    const name=same?credits.length===1?credits[0]:undefined:artist;
+    if((name||same)&&!requestedSource(text)&&!alternatives.some(a=>/never|don.t|not |मत|नहीं/i.test(a))){
+      if(!name){finish();setHint('Which singer did you mean?');return;}
+      const id=session.current,rev=engine.selectionRevision;
+      const ready=await prepare.current({type:'namedArtist',name},pendingTurn.current?.signal,catalog,text).catch(()=>null);
+      if(session.current!==id)return;
+      if(engine.selectionRevision!==rev||engine.currentTrack?.id!==track?.id){close();return;}
+      finish();
+      if(!ready?.play()){setHint('I couldn’t find another song by this artist.');return;}
+      library.current={until:0,played:[]};
+      lastAction.current={type:'namedArtist',until:Date.now()+300000};
+      setCaption(ready.title);timer.current=window.setTimeout(close,2000);return;
+    }
     if(catalog&&(catalog==='different'||/^(?:please )?(?:play|put on|start|shuffle|something)|chalao|bajao|चलाओ|बजाओ/i.test(text))){
       library.current={until:0,played:[]};memory.current={until:0,turns:[]};
       const id=session.current,rev=engine.selectionRevision;
@@ -473,7 +569,7 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
       finish();setHint('Which saved songs should I play?');return;
     }
     library.current={until:0,played:[]};
-    const plan=recognizedPlan(text,alternatives);
+    const plan=localPlan;
     const handled=plan.length>0&&execute(plan);
     finish();
     void cue(handled?'done':'miss');
@@ -492,12 +588,16 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
     }).catch(()=>{if(session.current===id)finish()});
   }
 
-  async function listen(manual:boolean) {
-    if (session.current || searching) {
+  async function listen(manual:boolean,waitMs=0,interruption='') {
+    if(waitMs&&(!session.current||searching)){close();return;}
+    if ((!waitMs&&session.current) || searching) {
       if (!manual) void wake.resumeWake();
       return;
     }
     clearTimeout(timer.current);
+    continuation.current=!!waitMs;
+    if(!waitMs)conversationStart.current=Date.now();
+    if(waitMs){pendingTurn.current?.abort();pendingTurn.current=null;}
     setReply('');
     setTranscript('');
     stoppedByTap.current = false;
@@ -509,15 +609,16 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
     setPhase('starting');
     setCaption('Getting ready…');
     try {
-      if (manual) await wake.reserve({owner:'manual', hold:true});
+      if (manual&&!waitMs) await wake.reserve({owner:'manual', hold:true});
       if (session.current !== id) return;
       engine.setVoiceListening(true);
       // The ready callback plays the chime once Android is actually listening.
-      timer.current = window.setTimeout(close, 18000);
+      timer.current = window.setTimeout(close, 24000+waitMs);
       capturing.current=id;
       if (session.current !== id) return;
-      const capture=(fallback:boolean)=>mic.start({session:id,locale:navigator.language.startsWith('hi')?'hi-IN':'en-IN',fallback,assistant:true, hints:localStorage.getItem('flare.taste')==='1'?[engine.currentTrack?.title,...(engine.currentTrack?.artist||'').split(',')].filter((t):t is string=>!!t):[]});
-      const {text:rawText,alternatives}=await capture(false).catch(async err=>{
+      const capture=(fallback:boolean)=>mic.start({session:id,waitMs,locale:navigator.language.startsWith('hi')?'hi-IN':'en-IN',fallback,assistant:true, cloudSpeech:localStorage.getItem('flare.enabled')==='1'&&localStorage.getItem('flare.cloudSpeech')==='1', hints:localStorage.getItem('flare.taste')==='1'?[engine.currentTrack?.title,...(engine.currentTrack?.artist||'').split(',')].filter((t):t is string=>!!t):[]});
+      const {text:rawText,alternatives}=interruption?{text:interruption,alternatives:[]}:await capture(false).catch(async err=>{
+        if(waitMs)throw err;
         if(session.current!==id || stoppedByTap.current || !['RETRY_SERVICE','NO_MATCH'].includes(err?.code))throw err;
         setTranscript('');
         setCaption('Listening again…');
@@ -528,16 +629,41 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
       });
       if (session.current !== id) return;
       capturing.current=0;
-      const text=dockTranscript(rawText,alternatives);
+      const heard=dockTranscript(rawText,alternatives);
+      const text=datedFilm(heard)?.name==='kaalo'
+        ? heard.replace(/\bka+l[ou]n?\b|कालू|कालो|कालों/iu,'Kaalo') : heard;
+      if(dismissConversation(text)){musicSession.clear();memory.current={until:0,turns:[]};finish();close();return;}
+      setReply('');
       setTranscript(text);
+      // A bare repeat of an established music request needs no second model decision.
+      // Never hijack an outstanding question, clip confirmation or saved collection.
+      const prior=memory.current.until>Date.now()?memory.current.turns.at(-1):undefined;
+      const shortFollow=oneMore(text)&&atWake&&engine.currentTrack?.id===atWake.id&&
+        engine.selectionRevision===atRevision&&!filmOffer.current&&!atWake.assistantSource&&
+        !(library.current.until>Date.now()&&(library.current.pick||library.current.options))&&
+        (!prior||!!lastAction.current&&!/[?？]/.test(prior.answer))&&
+        !alternatives?.some(a=>/never|don.t|not |मत|नहीं/i.test(a));
+      const nextSinger=shortFollow&&atWake?musicSession.continuation(atWake,engine.queue.slice(engine.queueIndex+1)):undefined;
+      if(nextSinger&&atWake){
+        setPhase('processing');setCaption('Finding another song…');
+        const request=pendingTurn.current=new AbortController();
+        const next=await prepare.current({type:'namedArtist',name:nextSinger},request.signal,undefined,'play another song by this singer').catch(()=>null);
+        if(session.current!==id||request.signal.aborted)return;
+        if(engine.selectionRevision!==atRevision||engine.currentTrack?.id!==atWake.id){close();return;}
+        const started=next?.play();
+        finish();
+        if(!started){setHint('I couldn’t find another song by this singer.');return;}
+        lastAction.current={type:'namedArtist',until:Date.now()+300000};
+        setCaption(next!.title);timer.current=window.setTimeout(close,1800);return;
+      }
       const direct=directControl(text,alternatives);
-      if(isResume(text)&&atWake&&!engine.isPlaying&&!(memory.current.until>Date.now()&&/[?？]/.test(memory.current.turns.at(-1)?.answer||''))&&!alternatives?.some(a=>/never|don.t|not |मत|नहीं/i.test(a))){
+      if(!filmOffer.current&&isResume(text)&&atWake&&!engine.isPlaying&&!(memory.current.until>Date.now()&&/[?？]/.test(memory.current.turns.at(-1)?.answer||''))&&!alternatives?.some(a=>/never|don.t|not |मत|नहीं/i.test(a))){
         if(engine.selectionRevision!==atRevision){close();return;}
         void offline(text,[],manual);return;
       }
       const changed=engine.currentTrack?.id!==atWake?.id;
       const manualChange=engine.selectionRevision!==atRevision;
-      if(direct){
+      if(direct&&!filmOffer.current){
         if(staleActions([direct],changed,manualChange)){close();return;}
         offline(text,[],manual);return;
       }
@@ -549,6 +675,7 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
     } catch {
       if (session.current !== id) return;
       finish();
+      if(waitMs){close();return;}
       if (stoppedByTap.current) { void cue('off'); return; }
       void cue('miss');
       setHint('I didn’t catch that. Tap to try again.');
@@ -594,7 +721,19 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
     let alive = true;
     const speech = mic.addListener('speech', e => {
       if (!session.current || session.current !== e.session || capturing.current!==e.session) return;
-      if(e.phase==='ready')void cue('wake');
+      if(e.phase==='interrupt'){
+        speechStop.current?.abort();analyser.current=null;
+        setPhase('listening');setReply('');setTranscript('');setCaption('Listening…');
+      }
+      if(e.phase==='ready'&&chimed.current!==e.session){
+        chimed.current=e.session;
+        setReply('');setPhase('listening');setCaption('Listening…');
+        void cue(continuation.current?'ready':'wake');
+        if(continuation.current&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+          dialog.current?.querySelector('.assistant-orb-hit')?.parentElement?.animate(
+            [{scale:'.94',opacity:.75},{scale:'1.055',opacity:1,offset:.55},{scale:'1'}],{duration:560,easing:'ease-in-out'});
+        }
+      }
       if (e.phase === 'level') level.current = e.level;
       if (e.phase === 'listening') { setPhase('listening'); setCaption('Listening…'); }
       if (e.transcript?.trim()) setTranscript(e.transcript.trim());
@@ -677,12 +816,15 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
   const setup = page === 'setup';
   const settings = page === 'settings';
   const listening = phase === 'starting' || phase === 'listening';
-  const action = phase==='speaking' ? 'Stop speaking' : listening ? 'Tap to stop' : phase === 'processing' ? 'Cancel' : 'Tap to speak';
+  const action = phase==='speaking' ? 'Tap to interrupt' : listening ? 'Tap to stop' : phase === 'processing' ? 'Cancel' : 'Tap to speak';
 
   function toggleSpeech() {
     if (pending) return;
     const id = session.current;
     if (!id) { void start(false); return; }
+    if(phase==='speaking'&&speechStop.current){
+      finish();void listen(true);return;
+    }
     if (phase === 'listening') {
       stoppedByTap.current = true;
       // End capture and give Android a chance to return the final words.
@@ -699,7 +841,8 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
   panelTap.current=()=>{if(session.current)toggleSpeech();else void listen(true);};
   return createPortal(
     <dialog ref={dialog} className="veena-recognition-overlay assistant-dialog" aria-label="Veena Assistant"
-      onCancel={e => { e.preventDefault(); back(); }}>
+      onCancel={e => { e.preventDefault(); back(); }}
+      onClick={e=>{if(e.target===e.currentTarget&&page==='assistant')close();}}>
       <header className="veena-recognition-header">
         {settings && !fromProfile.current ? (
           <button type="button" className="assistant-nav" aria-label="Back to assistant" onClick={back}><ChevronLeft size={22}/></button>
@@ -754,12 +897,14 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
           </button>
           <p>Ask a question, find music for your mood or ask Veena to narrow down a suggestion.</p>
           {cloud && <>
+            <AssistantUsage/>
             <button type="button" className="assistant-wake" role="switch" aria-checked={personal} onClick={()=>{
               localStorage.setItem('flare.taste',personal?'0':'1');setPersonal(!personal);
-              memory.current={until:0,turns:[]};library.current={until:0,played:[]};
+              musicSession.clear();memory.current={until:0,turns:[]};library.current={until:0,played:[]};
             }}><span>Use my music taste</span><span className="assistant-switch" aria-hidden="true"><span/></span></button>
             <p>Get suggestions based on the artists, genres and languages you listen to most.</p>
             <button type="button" className="assistant-wake" role="switch" aria-checked={spoken} onClick={()=>{
+              if(spoken)clearReplyCache();
               localStorage.setItem('flare.voice.sarvam-elevenlabs',spoken?'0':'1');setSpoken(!spoken);
             }}><span>Veena Voice</span><span className="assistant-switch" aria-hidden="true"><span/></span></button>
             <p>Hear Veena’s answers and the name of the next song before it plays. Turn this off to read replies instead.</p>
@@ -774,10 +919,10 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
           </ul>
           <h2><ShieldCheck size={17}/> Microphone &amp; privacy</h2>
           <p>Voice wake listens for “Hello Veena” and “Hey Veena” on your phone. Veena doesn’t save or share this background audio.</p>
-          <p>After the chime, your speech may be processed online. Music searches share your search terms.</p>
+          <p>After activation, Veena listens for interruptions and briefly for replies. Speak again while the orb is listening, or say “बस” to close. Online recognition sends spoken commands to OpenAI. Sarvam or ElevenLabs turns reply text into AI-generated speech. Music searches share your search terms.</p>
           <details>
             <summary>What does Veena share?</summary>
-            <p>Ask Veena shares your request online, including possible ways your words were heard, song titles and artist names. For follow-ups, it can include your last two exchanges for up to 90 seconds. Requests may be reviewed, so leave out private details.</p>
+            <p>Ask Veena shares your request online, including possible ways your words were heard, song titles and artist names. For follow-ups, it can include up to ten related exchanges for five minutes. Requests may be reviewed, so leave out private details.</p>
             <p>Ask Veena uses playback status and the current screen. Saved songs are selected on this phone. Use my music taste shares a summary of your favourite artists, genres and languages. Your full listening history stays on your phone.</p>
             <p>Veena Voice shares the text it reads aloud, including song titles.</p>
           </details>
@@ -817,13 +962,16 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
           {reply ? <div className="max-h-[26dvh] overflow-y-auto px-3 text-lg leading-relaxed text-white/90">
               {transcript && <div className="mb-2 text-sm leading-snug text-white/65 break-words">I heard “{transcript}”</div>}
               {reply}
+              {listening&&<div className="mt-2 text-sm text-white/70">Listening…</div>}
             </div> : <>
             {transcript && phase!=='idle' ? <>
               <h2 className="max-h-[20dvh] overflow-y-auto" ref={node=>{if(node)node.scrollTop=node.scrollHeight}}>{transcript}</h2>
               <p>{phase==='processing'?'Thinking…':caption}</p>
             </> : <>
             <h2>{caption || (state==='loading' ? 'Getting “Hello Veena” ready…' : 'What shall we play?')}</h2>
-            {!hint && <p>“Play Tum Hi Ho”  ·  “अगला गाना”</p>}
+            {!hint && (continuation.current&&listening
+              ? phase==='listening'&&<p>Ask a follow-up or say “That’s all”</p>
+              : <p>“Play Tum Hi Ho”  ·  “अगला गाना”</p>)}
             </>}
           </>}
         </div>

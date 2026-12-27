@@ -30,12 +30,12 @@ export default function AssistantConsent({ request, accept, cancel }: {
           background ? 'Listen in the background?' : 'Turn on Veena Wake?'}</h2>
         <div id="consent-detail">
           {cloud ? <>
-            <p>Veena can send your words, playback details and up to two recent exchanges to Gemini, Google’s online AI model.</p>
-            <p>Requests may be reviewed. Keep private details out of your questions.</p>
+            <p>After you tap or say the wake phrase, OpenAI receives your spoken request. OpenAI or Gemini may use playback details and up to ten recent exchanges to answer.</p>
+            <p>Veena Voice uses AI-generated speech. Requests may be reviewed. Avoid private details.</p>
           </> : <>
             <p>Veena uses your microphone {background ? 'while you use other apps or your screen is off' : 'while the app is open'}. This uses extra battery.</p>
             <p>“Hey Veena” and “Hello Veena” are detected on your phone. Veena never saves or sends that background audio.</p>
-            <p>After the chime, speech recognition and search may go online. Gemini only receives requests when Ask Veena is on.</p>
+            <p>After the chime, speech recognition and search may go online. AI answers are available only when Ask Veena is on.</p>
           </>}
         </div>
         <div className="consent-actions">

@@ -15,3 +15,4 @@ for expected in 200 200 429; do
   echo "Expected $expected, got $actual"
   test "$actual" = "$expected"
 done
+curl -fsS -H 'Content-Type: application/json' -H 'X-Veena-Install: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' -d '{}' http://127.0.0.1:18732/v1/usage |node -e 'const data=JSON.parse(require("fs").readFileSync(0)); console.log(data);require("assert").deepStrictEqual(data,{remaining:150})'
