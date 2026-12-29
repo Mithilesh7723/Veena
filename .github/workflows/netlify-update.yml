@@ -1,0 +1,53 @@
+name: Deploy Veena site and signed Android update to Netlify
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing published stable tag, e.g. v1.2.3'
+        type: string
+        required: true
+  workflow_call:
+    secrets:
+      VEENA_NETLIFY_TOKEN:
+        required: true
+    inputs:
+      tag:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  mirror:
+    if: vars.VEENA_NETLIFY_ENABLED == 'true' && (github.event_name != 'release' || !github.event.release.prerelease)
+    concurrency:
+      group: veena-netlify-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            server/updates
+            landing
+      - name: Download the already published APK, with no rebuild
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -eu
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release" --pattern "Veena-$TAG-release.apk*" --pattern 'public-notes.txt'
+          echo "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)" >> "$GITHUB_PATH"
+      - name: Verify signed release and deploy the complete Netlify site
+        env:
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          NETLIFY_AUTH_TOKEN: ${{ secrets.VEENA_NETLIFY_TOKEN }}
+        run: |
+          test -n "$NETLIFY_AUTH_TOKEN"
+          python3 server/updates/publish.py "$TAG" "$RUNNER_TEMP/release" --production

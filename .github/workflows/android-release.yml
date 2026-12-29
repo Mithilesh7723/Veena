@@ -10,8 +10,10 @@ on:
 
 jobs:
   build-android:
-    # These tags are published with the signed APK tested on Android.
-    if: github.event_name != 'push' || !contains(fromJSON('["refs/tags/v1.1.16","refs/tags/v1.1.17","refs/tags/v1.1.18","refs/tags/v1.1.19","refs/tags/v1.1.20","refs/tags/v1.1.21","refs/tags/v1.1.22","refs/tags/v1.1.23","refs/tags/v1.1.24","refs/tags/v1.1.25","refs/tags/v1.1.26","refs/tags/v1.1.27","refs/tags/v1.1.28","refs/tags/v1.1.29","refs/tags/v1.1.30","refs/tags/v1.1.31","refs/tags/v1.1.32","refs/tags/v1.2.0","refs/tags/v1.2.1","refs/tags/v1.2.2","refs/tags/v1.2.3"]'), github.ref)
+    # These tags use the separately verified signed release APK.
+    if: github.event_name != 'push' || !contains(fromJSON('["refs/tags/v1.1.16","refs/tags/v1.1.17","refs/tags/v1.1.18","refs/tags/v1.1.19","refs/tags/v1.1.20","refs/tags/v1.1.21","refs/tags/v1.1.22","refs/tags/v1.1.23","refs/tags/v1.1.24","refs/tags/v1.1.25","refs/tags/v1.1.26","refs/tags/v1.1.27","refs/tags/v1.1.28","refs/tags/v1.1.29","refs/tags/v1.1.30","refs/tags/v1.1.31","refs/tags/v1.1.32","refs/tags/v1.2.0","refs/tags/v1.2.1","refs/tags/v1.2.2","refs/tags/v1.2.3","refs/tags/v1.2.4"]'), github.ref)
+    outputs:
+      published: ${{ steps.release.outputs.id }}
     runs-on: ubuntu-latest
     env:
       HAS_RELEASE_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
@@ -28,11 +30,11 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Install dependencies & sync Capacitor
         run: |
@@ -76,6 +78,7 @@ jobs:
             Veena-*-release.apk.sha256
 
       - name: Publish GitHub Release on Tag
+        id: release
         if: ${{ startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_KEYSTORE == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
@@ -83,3 +86,15 @@ jobs:
             Veena-${{ github.ref_name }}-release.apk
             Veena-${{ github.ref_name }}-release.apk.sha256
           generate_release_notes: true
+
+  # Releases created with GITHUB_TOKEN don't fire another release workflow.
+  mirror-signed-release:
+    needs: build-android
+    if: success() && needs.build-android.outputs.published != '' && startsWith(github.ref, 'refs/tags/v') && vars.VEENA_NETLIFY_ENABLED == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/netlify-update.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      VEENA_NETLIFY_TOKEN: ${{ secrets.VEENA_NETLIFY_TOKEN }}

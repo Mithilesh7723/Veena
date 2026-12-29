@@ -1,6 +1,6 @@
 // =========================================================
 // VEENA — In-App Release & Update Manager
-// Checks Mithilesh7723/Veena GitHub Releases cleanly with semver comparison,
+// Checks Veena’s Netlify manifest, with public GitHub Releases as a migration fallback,
 // structured consumer changelog parsing, and verified Android APK installation.
 // =========================================================
 
@@ -15,7 +15,7 @@ export const RELEASE_SIGNING_FINGERPRINT_SHA256 =
   '1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe';
 
 export const APP_VERSION_RAW =
-  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.3').replace(/^v/i, '');
+  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.4').replace(/^v/i, '');
 export const APP_VERSION = `v${APP_VERSION_RAW}`;
 export const APP_BUILD =
   typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 'Build 2026.12.09';
@@ -224,7 +224,38 @@ export async function checkForAppUpdate(options: {
     };
   };
 
-  // 1. Primary lookup: list published releases & always select highest semver (handles multi-version jumps like v1.0.1 -> v1.1.0 cleanly)
+  // Pin the download to the exact APK checked here, even across a new release.
+  for (const origin of ['https://veena.horizonflare.in', 'https://veena-horizonflare.netlify.app']) {
+    const cloudTimeout = withTimeout(3500);
+    try {
+      const response = await fetch(origin + '/api/version', {
+        signal: cloudTimeout.signal, cache: 'no-store', redirect: 'error', credentials: 'omit',
+      });
+      if (response.ok) {
+        const m = await response.json();
+        if (typeof m.version === 'string' && /^\d+\.\d+\.\d+$/.test(m.version)
+            && typeof m.sha256 === 'string' && /^[a-f0-9]{64}$/.test(m.sha256)
+            && Number.isSafeInteger(m.size) && m.size > 0) {
+          const name = `Veena-v${m.version}-release.apk`;
+          const info = buildInfoFromRelease({
+            tag_name: 'v' + m.version, html_url: origin + '/#download',
+            body: typeof m.notes === 'string' ? m.notes : '', published_at: m.publishedAt,
+            assets: [{ name, size: m.size, digest: m.sha256, browser_download_url: origin + '/downloads/' + name }],
+          });
+          if (info) {
+            saveCachedUpdate(info);
+            return info;
+          }
+        }
+      }
+    } catch {
+      // Offline, invalid JSON or custom domain not yet configured.
+    } finally {
+      cloudTimeout.cleanup();
+    }
+  }
+
+  // Legacy lookup: list published releases & always select highest semver (handles multi-version jumps like v1.0.1 -> v1.1.0 cleanly)
   const listTimeout = withTimeout(5000);
   try {
     const res = await fetch(RELEASES_LIST_API_URL, {
@@ -235,7 +266,7 @@ export async function checkForAppUpdate(options: {
       const releases = await res.json();
       if (Array.isArray(releases)) {
         const validReleases = releases
-          .filter((r) => r && !r.draft && !r.prerelease && parseSemver(String(r.tag_name || '').replace(/^v/i, '')))
+          .filter((r) => r && !r.draft && !r.prerelease && r.assets?.some((asset: any) => asset.name?.endsWith('.apk')) && parseSemver(String(r.tag_name || '').replace(/^v/i, '')))
           .sort((a, b) =>
             compareSemver(
               String(b.tag_name || '').replace(/^v/i, ''),

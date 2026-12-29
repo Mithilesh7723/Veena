@@ -46,7 +46,7 @@ export default function UpdateModal({ updateInfo, onLater }: UpdateModalProps) {
         {
           heading: "What's New",
           items: [
-            updateInfo.notes || 'Audio fidelity enhancements, smoother playback reliability, and refinements across VEENA.',
+            updateInfo.notes || 'A new version of Veena is ready to install.',
           ],
         },
       ];
