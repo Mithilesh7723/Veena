@@ -333,7 +333,7 @@ export default function ProfileModal({
 
   useEffect(() => {
     let active = true;
-    checkForAppUpdate({ force: true })
+    checkForAppUpdate()
       .then((info) => {
         if (!active) return;
         setUpdateInfo(info);

@@ -11,7 +11,7 @@ on:
 jobs:
   build-android:
     # These tags use the separately verified signed release APK.
-    if: github.event_name != 'push' || !contains(fromJSON('["refs/tags/v1.1.16","refs/tags/v1.1.17","refs/tags/v1.1.18","refs/tags/v1.1.19","refs/tags/v1.1.20","refs/tags/v1.1.21","refs/tags/v1.1.22","refs/tags/v1.1.23","refs/tags/v1.1.24","refs/tags/v1.1.25","refs/tags/v1.1.26","refs/tags/v1.1.27","refs/tags/v1.1.28","refs/tags/v1.1.29","refs/tags/v1.1.30","refs/tags/v1.1.31","refs/tags/v1.1.32","refs/tags/v1.2.0","refs/tags/v1.2.1","refs/tags/v1.2.2","refs/tags/v1.2.3","refs/tags/v1.2.4"]'), github.ref)
+    if: github.event_name != 'push' || !contains(fromJSON('["refs/tags/v1.1.16","refs/tags/v1.1.17","refs/tags/v1.1.18","refs/tags/v1.1.19","refs/tags/v1.1.20","refs/tags/v1.1.21","refs/tags/v1.1.22","refs/tags/v1.1.23","refs/tags/v1.1.24","refs/tags/v1.1.25","refs/tags/v1.1.26","refs/tags/v1.1.27","refs/tags/v1.1.28","refs/tags/v1.1.29","refs/tags/v1.1.30","refs/tags/v1.1.31","refs/tags/v1.1.32","refs/tags/v1.2.0","refs/tags/v1.2.1","refs/tags/v1.2.2","refs/tags/v1.2.3","refs/tags/v1.2.4","refs/tags/v1.2.5"]'), github.ref)
     outputs:
       published: ${{ steps.release.outputs.id }}
     runs-on: ubuntu-latest
@@ -98,3 +98,4 @@ jobs:
       tag: ${{ github.ref_name }}
     secrets:
       VEENA_NETLIFY_TOKEN: ${{ secrets.VEENA_NETLIFY_TOKEN }}
+      VEENA_RELEASES_DEPLOY_KEY: ${{ secrets.VEENA_RELEASES_DEPLOY_KEY }}

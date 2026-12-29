@@ -1,4 +1,4 @@
-"""Build a verified, self-contained Netlify release from the production APK."""
+"""Build a verified, Netlify manifest and download redirects from the production APK."""
 import argparse, getpass, hashlib, json, os, re, shutil, subprocess, tempfile, time
 import urllib.request, urllib.error
 from pathlib import Path
@@ -56,15 +56,7 @@ def package(folder, tag, target):
     for name in ('index.html','privacy.html','site.css','site.js'):
         shutil.copyfile(source/name,target/name)
     shutil.copytree(source/'assets',target/'assets')
-    (target/'downloads').mkdir()
-    for file in files:
-        shutil.copyfile(file,target/'downloads'/file.name)
-    (target/'version.json').write_text(json.dumps(data))
-    path = '/downloads/'+files[0].name
-    (target/'_redirects').write_text(f'''/api/version /version.json 200
-/download/checksum {path}.sha256 302
-/download {path} 302
-''')
+    write_routes(target, data, [])
     (target/'_headers').write_text('''/*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
@@ -74,11 +66,24 @@ def package(folder, tag, target):
   Cache-Control: no-store
 /version.json
   Cache-Control: no-store
-/downloads/*.apk
-  Content-Type: application/vnd.android.package-archive
-  Content-Disposition: attachment
 ''')
     return data
+
+def write_routes(target, data, previous):
+    # Keep old prompts pinned to their original bytes, including both bridge APKs.
+    versions = sorted(set(['1.2.3', '1.2.4', data['version'], *previous]), key=version)
+    data['downloads'] = versions
+    base = 'https://github.com/Mithilesh7723/Veena-Releases/releases/download'
+    routes = ['/api/version /version.json 200']
+    for number in versions:
+        file = f'Veena-v{number}-release.apk'
+        url = f'{base}/v{number}/{file}'
+        if number == data['version']:
+            routes.extend([f'/download/checksum {url}.sha256 302', f'/download {url} 302'])
+        for suffix in ('', '.sha256'):
+            routes.append(f'/downloads/{file}{suffix} {url}{suffix} 302')
+    (target/'_redirects').write_text('\n'.join(routes)+'\n')
+    (target/'version.json').write_text(json.dumps(data))
 
 def check_upgrade(old,new):
     if version(new['version']) == version(old['version']):
@@ -106,14 +111,7 @@ def deploy(path,data,production,token):
         base=previous['deploy_ssl_url']
         old=json.loads(request(base+'/api/version'))
         check_upgrade(old,data)
-        # Keep one preceding APK available to people who already opened the prompt.
-        if old['version']!=data['version']:
-            name='Veena-v'+old['version']+'-release.apk'
-            prior=path/'downloads'/name
-            prior.write_bytes(request(base+'/downloads/'+name))
-            if digest(prior)!=old['sha256']:
-                raise ValueError('Previous APK did not match published checksum')
-            prior.with_suffix('.apk.sha256').write_text(old['sha256']+'  '+name+'\n')
+        write_routes(path, data, [old['version'], *old.get('downloads', [])])
     files={}
     for file in path.rglob('*'):
         if file.is_file():

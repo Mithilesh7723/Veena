@@ -26,3 +26,20 @@ class ReleaseTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+    def test_redirects(self):
+        from publish import write_routes
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)
+            write_routes(target,{'version':'1.2.6'},['1.2.5'])
+            rules=(target/'_redirects').read_text().splitlines()
+            base='https://github.com/Mithilesh7723/Veena-Releases/releases/download'
+            self.assertIn(f'/download {base}/v1.2.6/Veena-v1.2.6-release.apk 302',rules)
+            for tag in ('v1.2.3','v1.2.4','v1.2.5','v1.2.6'):
+                for suffix in ('','.sha256'):
+                    file=f'Veena-{tag}-release.apk{suffix}'
+                    self.assertIn(f'/downloads/{file} {base}/{tag}/{file} 302',rules)
+            with self.assertRaises(ValueError):
+                write_routes(target,{'version':'1.2.6'},['../bad'])

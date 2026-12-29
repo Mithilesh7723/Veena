@@ -88,9 +88,6 @@ async function refreshRelease(){
   if(!res.ok)return
   const m=await res.json()
   if(!/^\d+\.\d+\.\d+$/.test(m.version)||!Number.isSafeInteger(m.size)||m.size<=0||!(/^[a-f0-9]{64}$/.test(m.sha256)))return
-  const file='/downloads/Veena-v'+m.version+'-release.apk'
-  for(const link of document.querySelectorAll('.apk'))link.href=file
-  $('.questions a[download]').href=file+'.sha256'
   $('#version').textContent='v'+m.version+' · Android 6.0+ · '+(m.size/1e6).toFixed(1)+' MB'
  }catch{/* Stable Netlify routes still work when the metadata request fails. */}
 }

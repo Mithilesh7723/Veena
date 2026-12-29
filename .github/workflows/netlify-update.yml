@@ -10,6 +10,8 @@ on:
         required: true
   workflow_call:
     secrets:
+      VEENA_RELEASES_DEPLOY_KEY:
+        required: true
       VEENA_NETLIFY_TOKEN:
         required: true
     inputs:
@@ -44,6 +46,15 @@ jobs:
           test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
           gh release download "$TAG" --dir "$RUNNER_TEMP/release" --pattern "Veena-$TAG-release.apk*" --pattern 'public-notes.txt'
           echo "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)" >> "$GITHUB_PATH"
+      - name: Verify production signature and version
+        env:
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: python3 server/updates/publish.py "$TAG" "$RUNNER_TEMP/release" --output "$RUNNER_TEMP/preview"
+      - name: Publish and compare the public download before switching Netlify
+        env:
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          VEENA_RELEASES_DEPLOY_KEY: ${{ secrets.VEENA_RELEASES_DEPLOY_KEY }}
+        run: bash server/updates/mirror.sh "$TAG" "$RUNNER_TEMP/release"
       - name: Verify signed release and deploy the complete Netlify site
         env:
           TAG: ${{ inputs.tag || github.event.release.tag_name }}

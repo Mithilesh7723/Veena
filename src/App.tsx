@@ -37,7 +37,7 @@ import { isAndroidTv } from '@/services/tvNavigation';
 import type { BrowseTabId } from '@/components/BrowseView';
 import AvatarIcon, { getUserAvatar } from '@/components/ui/AvatarIcon';
 import { VEENA_DEFAULT_ARTWORK } from '@/services/saavnApi';
-import { checkForAppUpdate, type AppUpdateInfo } from '@/services/appUpdate';
+import { checkForAppUpdate, nextUpdateDelay, type AppUpdateInfo } from '@/services/appUpdate';
 
 const BrowseView = lazy(() => import('@/components/BrowseView'));
 const SearchExplore = lazy(() => import('@/components/SearchExplore'));
@@ -255,22 +255,31 @@ export default function App() {
   // Automatic background release check — prompts cleanly with UpdateModal once per session when newer version exists
   useEffect(() => {
     let cancelled = false;
-    const tid = window.setTimeout(() => {
-      checkForAppUpdate({ force: true })
-        .then((info) => {
-          if (cancelled || info.status !== 'update_available') return;
-          setAvailableUpdate(info);
-          try {
-            const deferred = sessionStorage.getItem('veena_update_deferred_ver');
-            if (deferred === info.latestVersion) return;
-          } catch {}
-          setShowUpdateModal(true);
-        })
-        .catch(() => {});
-    }, 2200);
+    let tid: number;
+    let prompted = '';
+    const check = async () => {
+      window.clearTimeout(tid);
+      if (document.hidden || cancelled) return;
+      try {
+        const info = await checkForAppUpdate();
+        if (cancelled || document.hidden || info.status !== 'update_available' || prompted === info.latestVersion) return;
+        setAvailableUpdate(info);
+        prompted = info.latestVersion;
+        try {
+          if (sessionStorage.getItem('veena_update_deferred_ver') === prompted) return;
+        } catch {}
+        setShowUpdateModal(true);
+      } finally {
+        window.clearTimeout(tid);
+        if (!cancelled && !document.hidden) tid = window.setTimeout(check, nextUpdateDelay() || 21600000);
+      }
+    };
+    tid = window.setTimeout(check, 2200);
+    document.addEventListener('visibilitychange', check);
     return () => {
       cancelled = true;
-      clearTimeout(tid);
+      window.clearTimeout(tid);
+      document.removeEventListener('visibilitychange', check);
     };
   }, []);
 

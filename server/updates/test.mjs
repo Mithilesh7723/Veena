@@ -41,3 +41,29 @@ test('Netlify site works before custom DNS is ready',async t=>{
  const update=await app.checkForAppUpdate({force:true})
  assert.equal(update.downloadUrl,'https://veena-horizonflare.netlify.app/downloads/'+apk)
 })
+
+test('automatic checks share a six-hour window across screens and restarts, manual checks bypass it',async t=>{
+ let now=Date.now()+86400000
+ t.mock.method(Date,'now',()=>now)
+ const storage=new Map()
+ globalThis.localStorage={setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)}
+ const stub=t.mock.method(globalThis,'fetch',async()=>Response.json(manifest))
+ await Promise.all([app.checkForAppUpdate(),app.checkForAppUpdate()])
+ assert.equal(stub.mock.callCount(),1)
+ const restart=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64')+'#restart')
+ now+=21600000-1
+ assert.equal(restart.nextUpdateDelay(),1)
+ assert.equal((await restart.checkForAppUpdate()).status,'update_available')
+ assert.equal(stub.mock.callCount(),1)
+ now++
+ await restart.checkForAppUpdate()
+ assert.equal(stub.mock.callCount(),2)
+ await restart.checkForAppUpdate({force:true})
+ assert.equal(stub.mock.callCount(),3)
+ stub.mock.mockImplementation(async()=>{throw Error('offline')})
+ assert.equal((await restart.checkForAppUpdate({force:true})).status,'unavailable')
+ const calls=stub.mock.callCount()
+ assert.equal((await restart.checkForAppUpdate()).status,'unavailable')
+ assert.equal(stub.mock.callCount(),calls)
+ delete globalThis.localStorage
+})

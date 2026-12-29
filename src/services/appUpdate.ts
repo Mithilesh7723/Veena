@@ -7,7 +7,7 @@
 import { Capacitor } from '@capacitor/core';
 import { NativeMediaNotification } from '@/services/mediaNotification';
 
-export const GITHUB_REPO_SLUG = 'Mithilesh7723/Veena';
+export const GITHUB_REPO_SLUG = 'Mithilesh7723/Veena-Releases';
 export const RELEASES_LIST_API_URL = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases?per_page=15`;
 export const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases/latest`;
 export const RELEASES_LATEST_URL = `https://github.com/${GITHUB_REPO_SLUG}/releases/latest`;
@@ -15,13 +15,13 @@ export const RELEASE_SIGNING_FINGERPRINT_SHA256 =
   '1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe';
 
 export const APP_VERSION_RAW =
-  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.4').replace(/^v/i, '');
+  (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.5').replace(/^v/i, '');
 export const APP_VERSION = `v${APP_VERSION_RAW}`;
 export const APP_BUILD =
   typeof __APP_BUILD__ !== 'undefined' ? __APP_BUILD__ : 'Build 2026.12.09';
 
 const UPDATE_CACHE_KEY = 'veena_update_cache_v2';
-const DEFAULT_PASSIVE_TTL_MS = 60 * 1000; // 1 minute so version jumps surface promptly
+const DEFAULT_PASSIVE_TTL_MS = 6 * 60 * 60 * 1000;
 
 export interface ReleaseNoteSection {
   heading: string;
@@ -158,16 +158,16 @@ function pickApkAsset(assets: any[] | undefined, tagName: string): {
 
 function loadCachedUpdate(maxAgeMs: number): AppUpdateInfo | null {
   try {
-    const raw = localStorage.getItem(UPDATE_CACHE_KEY);
+    const raw = memoryCache ? JSON.stringify(memoryCache) : localStorage.getItem(UPDATE_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AppUpdateInfo;
-    if (!parsed || !parsed.checkedAt || Date.now() - parsed.checkedAt > maxAgeMs) return null;
+    if (!parsed || !parsed.checkedAt || parsed.checkedAt > Date.now() || Date.now() - parsed.checkedAt >= maxAgeMs) return null;
     const cmp = compareSemver(parsed.latestVersion, APP_VERSION_RAW);
     return {
       ...parsed,
       currentVersion: APP_VERSION_RAW,
       releaseSections: Array.isArray(parsed.releaseSections) ? parsed.releaseSections : [],
-      status: cmp > 0 ? 'update_available' : 'up_to_date',
+      status: parsed.status === 'unavailable' ? 'unavailable' : cmp > 0 ? 'update_available' : 'up_to_date',
     };
   } catch {
     return null;
@@ -175,7 +175,7 @@ function loadCachedUpdate(maxAgeMs: number): AppUpdateInfo | null {
 }
 
 function saveCachedUpdate(info: AppUpdateInfo): void {
-  if (info.status === 'unavailable') return;
+  memoryCache = info;
   try {
     localStorage.setItem(UPDATE_CACHE_KEY, JSON.stringify(info));
   } catch {}
@@ -188,17 +188,29 @@ function withTimeout(ms: number): { signal?: AbortSignal; cleanup: () => void } 
   return { signal: ac.signal, cleanup: () => clearTimeout(id) };
 }
 
-export async function checkForAppUpdate(options: {
-  force?: boolean;
-  passiveTtlMs?: number;
-} = {}): Promise<AppUpdateInfo> {
-  const { force = false, passiveTtlMs = DEFAULT_PASSIVE_TTL_MS } = options;
+let memoryCache: AppUpdateInfo | undefined;
+let inFlight: Promise<AppUpdateInfo> | undefined;
 
+export function nextUpdateDelay(): number {
+  const info = loadCachedUpdate(DEFAULT_PASSIVE_TTL_MS);
+  return info ? Math.max(0, info.checkedAt + DEFAULT_PASSIVE_TTL_MS - Date.now()) : 0;
+}
+
+export async function checkForAppUpdate({ force = false } = {}): Promise<AppUpdateInfo> {
+  if (inFlight) return inFlight;
   if (!force) {
-    const cached = loadCachedUpdate(passiveTtlMs);
+    const cached = loadCachedUpdate(DEFAULT_PASSIVE_TTL_MS);
     if (cached) return cached;
   }
+  inFlight = fetchUpdate().then(info => {
+    // Include failed attempts so an offline phone doesn't retry on every screen.
+    saveCachedUpdate(info);
+    return info;
+  }).finally(() => { inFlight = undefined; });
+  return inFlight;
+}
 
+async function fetchUpdate(): Promise<AppUpdateInfo> {
   const now = Date.now();
 
   const buildInfoFromRelease = (data: any): AppUpdateInfo | null => {
@@ -243,7 +255,6 @@ export async function checkForAppUpdate(options: {
             assets: [{ name, size: m.size, digest: m.sha256, browser_download_url: origin + '/downloads/' + name }],
           });
           if (info) {
-            saveCachedUpdate(info);
             return info;
           }
         }
@@ -276,7 +287,6 @@ export async function checkForAppUpdate(options: {
         const topRelease = validReleases[0];
         const info = topRelease ? buildInfoFromRelease(topRelease) : null;
         if (info) {
-          saveCachedUpdate(info);
           return info;
         }
       }
@@ -298,7 +308,6 @@ export async function checkForAppUpdate(options: {
       const data = await res.json();
       const info = buildInfoFromRelease(data);
       if (info) {
-        saveCachedUpdate(info);
         return info;
       }
     }
@@ -308,7 +317,7 @@ export async function checkForAppUpdate(options: {
     apiTimeout.cleanup();
   }
 
-  // 2. Fallback lookup: follow https://github.com/Mithilesh7723/Veena/releases/latest redirect URL
+  // 2. Fallback lookup: follow https://github.com/Mithilesh7723/Veena-Releases/releases/latest redirect URL
   const webTimeout = withTimeout(5000);
   try {
     const res = await fetch(RELEASES_LATEST_URL, {
@@ -333,7 +342,6 @@ export async function checkForAppUpdate(options: {
           releaseSections: [],
           checkedAt: now,
         };
-        saveCachedUpdate(info);
         return info;
       }
     }
