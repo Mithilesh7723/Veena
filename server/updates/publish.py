@@ -14,6 +14,13 @@ def digest(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
 
+def verify_signer(report):
+    # Build Tools 36 prints "Signer #1", 37 prints "V3.0 Signer:".
+    digests = [line.split('certificate SHA-256 digest:', 1)[1].strip().lower()
+               for line in report.splitlines() if 'certificate SHA-256 digest:' in line]
+    if digests != [SIGNER]:
+        raise ValueError('Wrong or ambiguous production signer')
+
 def prepare(folder, tag):
     if not tag.startswith('v'):
         raise ValueError('Expected a v-prefixed tag')
@@ -25,8 +32,7 @@ def prepare(folder, tag):
     if checksum.read_text().split() != [sha,apk.name]:
         raise ValueError('Checksum or filename mismatch')
     cert = subprocess.check_output(['apksigner','verify','--print-certs',apk], text=True)
-    if re.findall(r'^Signer #\d+ certificate SHA-256 digest: (\w+)',cert,re.M) != [SIGNER]:
-        raise ValueError('Wrong production signer')
+    verify_signer(cert)
     info = subprocess.check_output(['aapt','dump','badging',apk],text=True).splitlines()[0]
     match = re.match(r"package: name='com\.veena\.music' versionCode='(\d+)' versionName='([^']+)'",info)
     if not match or match[2] != name:

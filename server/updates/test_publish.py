@@ -1,9 +1,17 @@
 import unittest
-from publish import check_upgrade, version
+from publish import check_upgrade, version, verify_signer, SIGNER
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.old=dict(version='1.2.3',versionCode=41,sha256='a'*64,size=100)
+    def test_signer_formats(self):
+        for label in ('Signer #1', 'V3.0 Signer:'):
+            report = f'{label} certificate SHA-256 digest: {SIGNER}'
+            verify_signer(report)
+            for invalid in ('', report.replace(SIGNER,'0'*64), report+'\n'+report):
+                with self.assertRaises(ValueError):
+                    verify_signer(invalid)
+
     def test_site_only_and_upgrade(self):
         check_upgrade(self.old,self.old)
         check_upgrade(self.old,dict(version='1.2.4',versionCode=42))
