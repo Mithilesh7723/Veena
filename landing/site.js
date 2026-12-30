@@ -7,19 +7,39 @@ function setMenu(open){
 toggle.onclick=()=>setMenu(!menu.classList.contains('open'))
 document.addEventListener('click',e=>{if(!toggle.contains(e.target))setMenu(false)})
 document.addEventListener('keydown',e=>{if(e.key==='Escape')setMenu(false)})
-$('.film').onclick=()=>{dialog.showModal();video.play().catch(()=>{})}
+$('.film').onclick=()=>{
+ if(!video.poster)video.poster=video.dataset.poster
+ dialog.showModal()
+ video.play().catch(()=>{})
+}
 dialog.onclick=e=>{if(e.target===dialog||e.target.closest('button'))dialog.close()}
 dialog.onclose=()=>video.pause()
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 const choices=document.querySelectorAll('.choices button')
 const records=$('.preview video')
 const preview=$('.preview img')
+// Native lazy loading can fetch both screens on the first mobile viewport.
+function loadScreen(img){
+ if(!img.dataset.src)return
+ img.src=img.dataset.src
+ delete img.dataset.src
+}
+const screens=document.querySelectorAll('img[data-src]')
+if('IntersectionObserver' in window){
+ const observer=new IntersectionObserver(entries=>{
+  for(const entry of entries)if(entry.isIntersecting){
+   loadScreen(entry.target)
+   observer.unobserve(entry.target)
+  }
+ },{rootMargin:'260px 0px'})
+ screens.forEach(img=>observer.observe(img))
+}else screens.forEach(loadScreen)
 let turn=0
 for(const button of choices)button.onclick=async()=>{
  if(button.getAttribute("aria-pressed")==="true"){turn++;return}
  const id=++turn
  const img=new Image()
- img.src='assets/'+button.dataset.img+'.webp'
+ img.src=button.dataset.file
  await img.decode()
  if(id!==turn)return
  for(const other of choices)other.setAttribute('aria-pressed',button===other)
@@ -37,6 +57,7 @@ for(const button of choices)button.onclick=async()=>{
   ghost.animate([{opacity:1,transform:'none'},{opacity:0,transform:'scale(.965)'}],{...motion,duration:300,fill:'forwards'}).onfinish=()=>ghost.remove()
  }
  stage.dataset.screen=button.dataset.img
+ delete preview.dataset.src
  preview.src=img.src
  preview.alt=button.dataset.alt
  records.pause()
@@ -56,6 +77,8 @@ $('.next').onclick=()=>$('.prompt').textContent=phrases[++index%phrases.length]
 const canvas=$('canvas'),ctx=canvas.getContext('2d')
 function strings(){
  const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(devicePixelRatio,2),mobile=w<=760
+ if(!w||!h||canvas.dataset.size===w+'x'+h+'@'+dpr)return
+ canvas.dataset.size=w+'x'+h+'@'+dpr
  canvas.width=w*dpr;canvas.height=h*dpr;
  const grad=ctx.createLinearGradient(0,0,w,0)
  for(const [stop,color] of [[0,'#ba7748'],[.14,'#ffbc76'],[.34,'#8b491f'],[.56,'#ffd69c'],[.75,'#d57933'],[.93,'#ffd092'],[1,'#bb652c']])grad.addColorStop(stop,color)
@@ -81,7 +104,7 @@ function strings(){
 }
 new ResizeObserver(strings).observe(canvas)
 
-// Keep the checksum, size and both buttons on the same release.
+// Production HTML already includes the verified release. Refresh restored tabs.
 async function refreshRelease(){
  try{
   const res=await fetch('/api/version',{cache:'no-store'})
@@ -91,4 +114,4 @@ async function refreshRelease(){
   $('#version').textContent='v'+m.version+' · Android 6.0+ · '+(m.size/1e6).toFixed(1)+' MB'
  }catch{/* Stable Netlify routes still work when the metadata request fails. */}
 }
-window.addEventListener('pageshow',refreshRelease)
+window.addEventListener('pageshow',event=>{if(event.persisted||!$('#version').dataset.release)refreshRelease()})

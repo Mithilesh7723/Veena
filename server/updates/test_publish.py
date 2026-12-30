@@ -24,8 +24,6 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_upgrade(self.old,self.old|change)
 
-if __name__=='__main__':
-    unittest.main()
 
     def test_redirects(self):
         from publish import write_routes
@@ -43,3 +41,32 @@ if __name__=='__main__':
                     self.assertIn(f'/downloads/{file} {base}/{tag}/{file} 302',rules)
             with self.assertRaises(ValueError):
                 write_routes(target,{'version':'1.2.6'},['../bad'])
+
+    def test_landing_package(self):
+        from publish import build_site, write_routes, ROOT, digest
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)
+            source=ROOT/'landing'
+            data=self.old.copy()
+            build_site(source,target,data)
+            write_routes(target,data,[])
+            html=(target/'index.html').read_text()
+            self.assertIn('<style>',html)
+            self.assertIn('data-release="1.2.3"',html)
+            self.assertNotIn('href="site.css"',html)
+            self.assertNotIn('src="site.js"',html)
+            self.assertNotIn(' poster="',html)
+            self.assertIn('data-poster="static/',html)
+            self.assertIn('data-src="static/',html)
+            self.assertIn('immutable',(target/'_headers').read_text())
+            for name in ('veena.mp4','records.mp4','hero.webp','italic.woff2'):
+                hash_id=digest(source/'assets'/name)
+                url=f'static/{hash_id[:16]}/{name}'
+                self.assertIn(url,html)
+                self.assertEqual(digest(target/url),hash_id)
+                self.assertIn(f'/assets/{name} /{url} 302',(target/'_redirects').read_text())
+
+if __name__=='__main__':
+    unittest.main()

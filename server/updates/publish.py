@@ -49,24 +49,47 @@ ROOT = Path(__file__).resolve().parents[2]
 SITE = '047fcd03-e9cb-43ec-bd91-26b7f0c51811'
 API = 'https://api.netlify.com/api/v1'
 
-def package(folder, tag, target):
-    data, files = prepare(folder,tag)
-    target.mkdir(parents=True,exist_ok=False)
-    source = ROOT/'landing'
-    for name in ('index.html','privacy.html','site.css','site.js'):
-        shutil.copyfile(source/name,target/name)
-    shutil.copytree(source/'assets',target/'assets')
-    write_routes(target, data, [])
-    (target/'_headers').write_text('''/*
+def build_site(source, target, data):
+    # Serve the exact original media under content-addressed paths. Old links
+    # remain usable, and only changed assets need a fresh download.
+    paths = {}
+    for asset in sorted((source/'assets').iterdir()):
+        if not asset.is_file():
+            continue
+        url = f'static/{digest(asset)[:16]}/{asset.name}'
+        (target/url).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(asset, target/url)
+        paths['assets/'+asset.name] = url
+
+    css = (source/'site.css').read_text()
+    js = (source/'site.js').read_text()
+    for name in ('index.html','privacy.html'):
+        html = (source/name).read_text()
+        html = html.replace('<link rel="stylesheet" href="site.css">', f'<style>{css}</style>')
+        html = html.replace('<script src="site.js"></script>', f'<script>{js}</script>')
+        label = f"v{data['version']} · Android 6.0+ · {data['size']/1e6:.1f} MB"
+        html = html.replace('<div id="version">Android 6.0+ · Signed APK</div>',
+                            f'<div id="version" data-release="{data["version"]}">{label}</div>')
+        for original, url in paths.items():
+            html = html.replace(original, url)
+        (target/name).write_text(html)
+    (target/'_headers').write_text("""/*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Access-Control-Allow-Origin: *
-  Cache-Control: public, max-age=0, must-revalidate
+/static/*
+  Cache-Control: public, max-age=31536000, immutable
 /api/version
   Cache-Control: no-store
 /version.json
   Cache-Control: no-store
-''')
+""")
+
+def package(folder, tag, target):
+    data, _ = prepare(folder,tag)
+    target.mkdir(parents=True,exist_ok=False)
+    build_site(ROOT/'landing', target, data)
+    write_routes(target, data, [])
     return data
 
 def write_routes(target, data, previous):
@@ -75,6 +98,8 @@ def write_routes(target, data, previous):
     data['downloads'] = versions
     base = 'https://github.com/Mithilesh7723/Veena-Releases/releases/download'
     routes = ['/api/version /version.json 200']
+    for file in sorted((target/'static').glob('*/*')):
+        routes.append(f'/assets/{file.name} /{file.relative_to(target).as_posix()} 302')
     for number in versions:
         file = f'Veena-v{number}-release.apk'
         url = f'{base}/v{number}/{file}'

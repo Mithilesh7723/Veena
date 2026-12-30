@@ -8,7 +8,7 @@ a:hover,button:hover,summary:hover{color:var(--gold)}
 .wrap{width:min(85%,1300px);margin:auto}
 header,nav,.actions,.cta,.small,.film,.scroll,footer,.eyebrow,.bars{display:flex;align-items:center}
 header{height:98px;justify-content:space-between;position:relative;z-index:3}
-.logo{width:128px;display:block}
+.logo{aspect-ratio:1024/349;width:128px;display:block}
 nav{gap:42px;font-size:15px;color:#e6e1dc}
 .small,.cta{border-radius:50px;gap:11px;justify-content:center;font-weight:600;transition:transform .3s,box-shadow .3s}
 .small{font-size:14px;border:1px solid #f4d7ac55;padding:13px 21px;background:#ffffff06}
@@ -35,7 +35,7 @@ p{font-size:clamp(17px,1.36vw,21px);line-height:1.55;color:#c0bbb6;max-width:26e
 .scroll span{font-size:21px;font-weight:400}
 .stage,.preview,.voice{display:grid;place-items:center}
 .device{position:relative;border-radius:15% / 7%;padding:3px;background:linear-gradient(120deg,#64554a,#ffeacb 9%,#756558 21%,#252222 40%,#a4978b 70%,#403930 85%,#f9dfba);box-shadow:1px 2px 0 #c7b093,4px 4px 0 #39312b,7px 6px 0 #171411,16px 34px 56px #000b}
-.device img{width:100%;border:5px solid #090909;border-radius:inherit;display:block}
+.device img{height:auto;width:100%;border:5px solid #090909;border-radius:inherit;display:block}
 .stage .device{width:clamp(254px,min(25vw,32vh),380px);transform:perspective(1400px) rotateY(-12deg) rotateZ(9deg);animation:arrive 1.15s cubic-bezier(.2,.7,.25,1)}
 @keyframes arrive{from{opacity:0;translate:0 38px}}
 .block{padding:120px 0}
