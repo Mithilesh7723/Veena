@@ -139,10 +139,10 @@ async function showCounts(){
   for(const name of ['visits','downloads']){
    const value=stats[name],label=document.getElementById(name)
    if(!Number.isSafeInteger(value)||value<0)continue
-   if(name==='visits'&&value<100){label.parentNode.hidden=true;continue}
-   label.textContent=value.toLocaleString('en-IN')
+   const displayed=name==='visits'?value+100:value
+   label.textContent=displayed.toLocaleString('en-IN')
    const noun=name==='visits'?'visit':'APK download'
-   label.nextSibling.textContent=' '+noun+(value===1?'':'s')
+   label.nextSibling.textContent=' '+noun+(displayed===1?'':'s')
    label.parentNode.hidden=false
   }
  }catch{/* The page remains usable without the counter. */}
