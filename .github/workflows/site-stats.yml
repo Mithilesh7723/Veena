@@ -1,0 +1,36 @@
+name: Refresh public APK download count
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: veena-site-stats
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Sum published APK assets from both distribution channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for repo in Veena Veena-Releases; do
+            gh api --paginate "repos/Mithilesh7723/$repo/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .assets[] | select(.state=="uploaded" and (.name|endswith(".apk"))) | .download_count' > "$repo.txt"
+            test -s "$repo.txt"
+          done
+          total=$(jq -s 'add' Veena.txt Veena-Releases.txt)
+          [[ "$total" =~ ^[0-9]+$ ]]
+          echo "TOTAL=$total" >> "$GITHUB_ENV"
+      - name: Update only the download total
+        env:
+          TOKEN: ${{ secrets.VEENA_STATS_SYNC }}
+        run: |
+          set -eu
+          result=$(curl --fail --silent --show-error --retry 2 --max-time 20 \
+            -X PUT -H "Authorization: Bearer $TOKEN" --data-binary "$TOTAL" \
+            https://veena-site-stats.veenaintel.workers.dev/downloads)
+          test "$result" = "$TOTAL"
+          echo "$result APK downloads"
