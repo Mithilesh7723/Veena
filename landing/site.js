@@ -115,3 +115,43 @@ async function refreshRelease(){
  }catch{/* Stable Netlify routes still work when the metadata request fails. */}
 }
 window.addEventListener('pageshow',event=>{if(event.persisted||!$('#version').dataset.release)refreshRelease()})
+
+// Count visible production visits only. Tests, previews and private sessions
+// without storage can still read the totals without creating a new visit.
+async function showCounts(){
+ const endpoint='https://veena-site-stats.veenaintel.workers.dev/stats'
+ let id
+ if(location.origin==='https://veena.horizonflare.in'&&!navigator.webdriver){
+  try{
+   const key='veena-site-session',now=Date.now()
+   const last=JSON.parse(localStorage.getItem(key)||'null')
+   const token=last?.id&&now>=last.at&&now-last.at<1800000?last.id:crypto.randomUUID()
+   localStorage.setItem(key,JSON.stringify({id:token,at:now}))
+   id=token
+  }catch{}
+ }
+ try{
+  const options={credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'}
+  let response=await fetch(endpoint,id?{...options,method:'POST',body:id}:options)
+  if(!response.ok&&id)response=await fetch(endpoint,options)
+  if(!response.ok)return
+  const stats=await response.json()
+  for(const name of ['visits','downloads']){
+   const value=stats[name],label=document.getElementById(name)
+   if(!Number.isSafeInteger(value)||value<0)continue
+   label.textContent=value.toLocaleString('en-IN')
+   const noun=name==='visits'?'visit':'APK download'
+   label.nextSibling.textContent=' '+noun+(value===1?'':'s')
+   label.parentNode.hidden=false
+  }
+ }catch{/* The page remains usable without the counter. */}
+}
+function countWhenVisible(){
+ if(document.visibilityState!=='visible')return
+ document.removeEventListener('visibilitychange',countWhenVisible)
+ showCounts()
+}
+window.addEventListener('pageshow',()=>{
+ document.addEventListener('visibilitychange',countWhenVisible)
+ countWhenVisible()
+})
