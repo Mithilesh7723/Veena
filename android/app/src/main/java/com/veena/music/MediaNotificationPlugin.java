@@ -1554,7 +1554,10 @@ public class MediaNotificationPlugin extends Plugin {
                 int index = min + (int) Math.round(normalized * (max - min));
                 int current = manager.getStreamVolume(stream);
                 if (call.getBoolean("voice", false)) {
-                    index = call.getBoolean("lower", false) ? Math.max(min, current - 1)
+                    Integer amount = call.getInt("amount");
+                    if (amount != null && amount >= -100 && amount <= 100) {
+                        index = VoiceLevel.percent(min, max, current, amount, call.getBoolean("relative", false));
+                    } else index = call.getBoolean("lower", false) ? Math.max(min, current - 1)
                             : VoiceLevel.target(min, max, current, index);
                 }
                 if (index != current) manager.setStreamVolume(stream, index, 0);

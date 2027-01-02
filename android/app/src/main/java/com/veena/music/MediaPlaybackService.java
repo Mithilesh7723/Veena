@@ -111,6 +111,9 @@ public class MediaPlaybackService extends Service {
         deck.command(data);
         if("pause".equals(op))dropIdleFocus();
     }
+    void refreshDecks(NativeDeckPlugin owner){
+        for(NativeDeck deck:decks.values())if(deck.bridge==owner && deck.active)deck.run();
+    }
     void releaseDecks(NativeDeckPlugin owner){
         java.util.Iterator<NativeDeck> it=decks.values().iterator();
         while(it.hasNext()){

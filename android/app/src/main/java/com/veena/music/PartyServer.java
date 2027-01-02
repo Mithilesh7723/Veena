@@ -2543,44 +2543,42 @@ public class PartyServer {
                 int connMs = warmOnly ? 2500 : 2800;
                 int readMs = warmOnly ? 3800 : 4800;
 
-                // Race IOS, ANDROID, and IOS_PRODUCER in parallel (1 RTT) so capped clients never stall or require an extra round-trip
-                Future<List<JSONObject>> iosFuture = !iosCapped
-                    ? INNERTUBE_CLIENT_POOL.submit(() -> fetchInnerTubeCandidates(vid, iosCfg, qKey, cachedVisitor, connMs, readMs))
-                    : null;
-                Future<List<JSONObject>> androidFuture = !androidCapped
-                    ? INNERTUBE_CLIENT_POOL.submit(() -> fetchInnerTubeCandidates(vid, androidCfg, qKey, cachedVisitor, connMs, readMs))
-                    : null;
-                Future<List<JSONObject>> producerFuture = INNERTUBE_CLIENT_POOL.submit(() -> fetchInnerTubeCandidates(vid, producerCfg, qKey, cachedVisitor, connMs, readMs));
-
-                List<String[]> orderedClients = new ArrayList<>();
-                List<List<JSONObject>> orderedCandidates = new ArrayList<>();
-                if (iosFuture != null) {
-                    try {
-                        List<JSONObject> c = iosFuture.get();
-                        if (!c.isEmpty()) { orderedClients.add(iosCfg); orderedCandidates.add(c); }
-                    } catch (Exception ignored) {}
+                // Consume completed metadata immediately. A slow sibling must not hold up
+                // the first usable result. Keep later completions available for recovery.
+                java.util.concurrent.ExecutorCompletionService<android.util.Pair<String[],List<JSONObject>>> ready =
+                    new java.util.concurrent.ExecutorCompletionService<>(INNERTUBE_CLIENT_POOL);
+                int pending = 0;
+                for (String[] client : new String[][] {iosCfg, androidCfg, producerCfg}) {
+                    if ((client == iosCfg && iosCapped) || (client == androidCfg && androidCapped)) continue;
+                    ready.submit(() -> android.util.Pair.create(client,
+                        fetchInnerTubeCandidates(vid, client, qKey, cachedVisitor, connMs, readMs)));
+                    pending++;
                 }
-                if (androidFuture != null) {
-                    try {
-                        List<JSONObject> c = androidFuture.get();
-                        if (!c.isEmpty()) { orderedClients.add(androidCfg); orderedCandidates.add(c); }
-                    } catch (Exception ignored) {}
-                }
-                try {
-                    List<JSONObject> c = producerFuture.get();
-                    if (!c.isEmpty()) { orderedClients.add(producerCfg); orderedCandidates.add(c); }
-                } catch (Exception ignored) {}
-
-                if (orderedClients.isEmpty()) {
-                    List<JSONObject> vrC = fetchInnerTubeCandidates(vid, vrCfg, qKey, cachedVisitor, connMs, readMs);
-                    if (!vrC.isEmpty()) { orderedClients.add(vrCfg); orderedCandidates.add(vrC); }
-                }
-
-                for (int ci = 0; ci < orderedClients.size(); ci++) {
-                    String[] cfg = orderedClients.get(ci);
+                boolean hadCandidates = false;
+                while (pending > 0 || !hadCandidates) {
+                    String[] cfg;
+                    List<JSONObject> candidates;
+                    if (pending > 0) {
+                        pending--;
+                        try {
+                            android.util.Pair<String[],List<JSONObject>> result = ready.take().get();
+                            cfg = result.first;
+                            candidates = result.second;
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        } catch (java.util.concurrent.ExecutionException failed) {
+                            continue;
+                        }
+                    } else {
+                        cfg = vrCfg;
+                        candidates = fetchInnerTubeCandidates(vid, vrCfg, qKey, cachedVisitor, connMs, readMs);
+                        if (candidates.isEmpty()) break;
+                    }
+                    if (candidates.isEmpty()) continue;
+                    hadCandidates = true;
                     String cName = cfg[0];
                     String ua = cfg[3];
-                    List<JSONObject> candidates = orderedCandidates.get(ci);
                     boolean clientAdaptiveKnownCapped = System.currentTimeMillis() < CAPPED_CLIENTS_UNTIL.getOrDefault(cName, 0L);
 
                     if (!playMode && !warmOnly) {

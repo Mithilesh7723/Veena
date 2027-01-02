@@ -17,3 +17,15 @@ for(const [phrase,expected] of [
 assert.deepEqual(tune([4,8,2,0,1,2],parse('more bass')),[4,8,2,0,1,2]);
 assert.deepEqual(tune([4,8,2,0,1,2],parse('reset bass')),[0,0,2,0,1,2]);
 console.log('Voice controls passed');
+for(const [phrase,value] of Object.entries({
+ 'make it 25 percent':'25','make it twenty five percent':'25','25% more':'+25',
+ 'increase the volume by 25 percent':'+25','volume 25% kam karo':'-25',
+ 'आवाज़ २५ प्रतिशत बढ़ा दो':'+25','reduce volume to 25%':'25','volume 25 percent less':'-25',
+ 'volume 0%':'0','volume 100%':'100'
+}))assert.deepEqual(parse(phrase),{type:'volume',value},phrase);
+for(const phrase of ['25','२५','25%','25 percent','twenty five','पच्चीस']){
+  assert.deepEqual(parse(phrase),{type:'volume',value:'25'},phrase);
+}
+assert.deepEqual(parse('25 more'),{type:'volume',value:'+25'});
+for(const phrase of ['skip 25 seconds','play 25','125','25 minutes','25 songs'])
+  assert.notEqual(parse(phrase)?.type,'volume',phrase);

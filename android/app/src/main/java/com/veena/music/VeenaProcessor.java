@@ -30,6 +30,7 @@ final class VeenaProcessor extends BaseAudioProcessor {
         return f;
     }
     @Override protected void onFlush(){
+        measured=0;
         dsp=inputAudioFormat.sampleRate>0?new VeenaDsp(inputAudioFormat.sampleRate):null;
     }
     @Override public void queueInput(ByteBuffer input){
@@ -38,7 +39,7 @@ final class VeenaProcessor extends BaseAudioProcessor {
         output.flip();
         int stride=inputAudioFormat.channelCount*2;
         long time=android.os.SystemClock.elapsedRealtime();
-        if(time-measured>=80 && output.remaining()>=128*stride){
+        if(time-measured>=(settings.karaoke?30:80) && output.remaining()>=128*stride){
             for(int i=0;i<128;i++)samples[i]=output.getShort(i*stride);
             measured=time;
         }

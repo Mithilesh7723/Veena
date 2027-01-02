@@ -221,7 +221,9 @@ public class FlarePlugin extends Plugin {
             try {
                 if(job.cancelled)throw new IOException();
                 String name=call.getString("provider","");
-                JSONObject keys=saved();
+                // Shared speech and reasoning never use personal credentials.
+                JSONObject keys=("gpt".equals(name)||"voice".equals(name)||"usage".equals(name))
+                    ? new JSONObject() : saved();
                 boolean personal=keys.has(name);
                 if(personal)loadConfigOnce();
                 else if(sharedOrigin().isEmpty())throw new IOException();

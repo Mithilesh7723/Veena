@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin, type Plugin } from '@capacitor/core';
 
 export type NativeItem = { key:string; trackId:string; title:string; artist:string; album:string; url:string; index:number };
 type Effects = { karaoke:boolean; width:number; gains:number[] };
-type State = { id:string; seq:number; state:number; position:number; duration:number; playing:boolean; error:boolean; item?:NativeItem; control?:string; bins?:number[]; wave?:number[] };
+type State = { sentAt?:number; id:string; seq:number; state:number; position:number; duration:number; playing:boolean; error:boolean; item?:NativeItem; control?:string; bins?:number[]; wave?:number[] };
 const bridge=registerPlugin<Plugin & { command(args:Record<string,unknown>):Promise<void> }>('NativeDeck');
 const decks=new Map<string,NativeDeck>();
 let serial=0;
@@ -60,6 +60,10 @@ export class NativeDeck extends EventTarget {
   constructor(private settings:()=>Effects,private fallback:(deck:NativeDeck)=>void){
     super();
     listeners??=Promise.all([
+      bridge.addListener('spectrum',(s:State)=>{
+        const deck=decks.get(s.id);
+        if(deck && s.bins)deck.bins.set(s.bins);
+      }),
       bridge.addListener('state',(s:State)=>decks.get(s.id)?.update(s)),
       bridge.addListener('lost',()=>{for(const deck of [...decks.values()])deck.fail();}),
     ]);
@@ -117,6 +121,7 @@ export class NativeDeck extends EventTarget {
     this.lastEffects=key;
     this.send('effects',settings);
   }
+  karaokeFade(phase:'enter'|'exit'|'cancel'){this.send('karaokeFade',{phase});}
   nominal(value:number){this.send('nominal',{value});}
   play():Promise<void>{
     if(!this.deckId)return Promise.reject(new DOMException('Source replaced','AbortError'));
@@ -165,6 +170,9 @@ export class NativeDeck extends EventTarget {
   }
   private update(s:State){
     if(s.seq<this.seq)return;
+    // Drop only delayed progress ticks. A queued transport event still matters.
+    if(s.sentAt && Date.now()-s.sentAt>750 && s.state===3 && s.playing &&
+        this.moving && !this.seeking && !this.pending && !s.control && !s.item && !s.error)return;
     if(s.bins)this.bins.set(s.bins);
     if(s.wave)this.wave.set(s.wave);
     if(s.item && s.item.key!==this.item?.key){

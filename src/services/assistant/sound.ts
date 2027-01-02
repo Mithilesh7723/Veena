@@ -18,6 +18,21 @@ export function soundAction(text:string):Tone | {type:'volume',value:string} | u
     .replace(/(?:थोड़ा |थोड़ी |thoda |thodi |थोड़ा )/g,'')
     .replace(/^(?:add |give me )?(more|less) /,'$1 ')
     .replace(/^(increase|decrease|raise|lower|reduce|boost|more|less|reset|up|down) (?:the |my )?(volume|bass|treble|mids)$/,'$2 $1');
+  const amount=q.replace(/twenty[- ]five|पच्चीस|pachis|pachchees|pachchis/g,'25')
+    .replace(/\s*(?:percent|per cent|प्रतिशत|परसेंट|%)/g,'%')
+    .replace(/^(?:make it|set it|कर दो) /,'volume ')
+    .replace(/^(?:turn )?(up|down) (?:the )?volume /,'volume $1 ')
+    .replace(/^(increase|raise|decrease|reduce|lower|boost) (?:the |my )?volume /,'volume $1 ')
+    .replace(/^(\d+%) (?:the )?volume /,'volume $1 ');
+  const bare=amount.match(/^(100|\d{1,2})%?$/);
+  if(bare)return {type:'volume',value:bare[1]};
+  const target=amount.match(/^volume (?:to |at |(?:increase|raise|reduce|lower|decrease|up|down) to )?(100|\d{1,2})%?(?: pe| par| पर)?$/);
+  if(target)return {type:'volume',value:target[1]};
+  const relative=amount.match(/^(?:volume )?(?:(increase|raise|boost|up|decrease|reduce|lower|down) (?:by )?)?(100|\d{1,2})(%?)(?: (more|less|louder|quieter|up|down|badhao|badha|kam|कम|बढ़ा|बढ़ाओ|घटाओ|ज्यादा))?$/);
+  if(relative && (!!relative[1] !== !!relative[4]) && (relative[3] || relative[4] || amount.startsWith('volume '))){
+    const down=/^(decrease|reduce|lower|down|less|quieter|kam|कम|घटाओ)$/.test(relative[1] || relative[4]);
+    return {type:'volume',value:(down?'-':'+')+relative[2]};
+  }
   const m=q.match(/^(volume|bass|treble|mids) (up|increase|raise|boost|more|badha(?:o)?|badhaao|बढ़ा(?:ओ)?|बढा(?:ओ)?|तेज|down|decrease|lower|reduce|less|kam|कम|घटाओ|reset)$/);
   if(!m)return;
   const direction=m[2]==='reset'?'reset':/^(down|decrease|lower|reduce|less|kam|कम|घटाओ)$/.test(m[2])?'down':'up';

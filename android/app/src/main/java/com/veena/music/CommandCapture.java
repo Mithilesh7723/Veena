@@ -36,6 +36,7 @@ final class CommandCapture implements Runnable {
             ByteArrayOutputStream pcm=new ByteArrayOutputStream();
             byte[] block=new byte[1280];
             int last=0,run=0,first=-1;
+            boolean pausedMidSentence=false;
             double floor=40;
             // Keep the wait out of the uploaded audio. Speech has its own 12s bound.
             while(!stopped&&!cancelled){
@@ -55,13 +56,15 @@ final class CommandCapture implements Runnable {
                 if(ms<(waitMs==5600?320:400))continue;
                 double threshold=Math.max(65,Math.min(350,floor*1.9));
                 if(rms>threshold){
+                    if(first>=0 && ms-last>=400)pausedMidSentence=true;
                     run++;last=ms;
                     if(first<0&&run>=3)first=Math.max(0,pcm.size()-9600);
                 }else{
                     run=0;floor=.9*floor+.1*rms;
                 }
                 // Keep a pause within a sentence, but don't upload the entire quiet tail.
-                if(first>=0&&(ms-last>=1120||pcm.size()-first>=384000))break;
+                int silenceMs=pausedMidSentence || ms-first/32>4500 ? 1120 : 920;
+                if(first>=0&&(ms-last>=silenceMs||pcm.size()-first>=384000))break;
             }
             if(first<0||cancelled)return null;
             return java.util.Arrays.copyOfRange(pcm.toByteArray(),first,Math.min(first+384000,Math.min(pcm.size(),(last+280)*32)));

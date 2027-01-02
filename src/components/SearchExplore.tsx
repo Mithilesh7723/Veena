@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 import { orderMix } from '@/services/mixOrder';
 import {
   searchAll, relevance,
-  searchInnerTube,
+  searchInnerTube, recentVideoSearch,
   saavnSearchAlbums,
   saavnSearchPlaylists,
   saavnSearchArtists,
@@ -68,6 +68,9 @@ export default function SearchExplore({
   const [query, setQuery] = useState('');
   const [activeTab, setActiveTab] = useState<SearchTab>('all');
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [videoRetry, setVideoRetry] = useState(0);
+  const videoTab = activeTab === 'videos';
   const [videoResults, setVideoResults] = useState<SearchResult[]>([]);
   const [albums, setAlbums] = useState<SaavnCollectionItem[]>([]);
   const [playlists, setPlaylists] = useState<SaavnCollectionItem[]>([]);
@@ -233,6 +236,7 @@ export default function SearchExplore({
   // 1) Fire song search FIRST (210ms debounce, >=2 chars) so CapacitorHttp socket pool stays unclogged.
   // 2) Only after primary songs render (or when user clicks Albums/Playlists/Artists tabs), hydrate collections!
   useEffect(() => {
+    if (videoTab) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     const trimmed = query.trim();
     if (trimmed.length < 2) {
@@ -311,28 +315,51 @@ export default function SearchExplore({
       if (debounceRef.current) clearTimeout(debounceRef.current);
       if (secondaryTimer) clearTimeout(secondaryTimer);
     };
-  }, [query, quality, langVersion, recognizedSearch, voiceSearchRevision]);
+  }, [query, quality, langVersion, recognizedSearch, voiceSearchRevision, videoTab]);
 
-  // Lazy-fetch InnerTube videos with AbortController when YouTube Audio tab is active
+  // Only the selected tab owns the spinner and its provider request.
   useEffect(() => {
+    if (!videoTab) return;
     const trimmed = query.trim();
-    if (activeTab !== 'videos' || !trimmed) return;
-    const seq = searchSeqRef.current;
     const controller = new AbortController();
-    setIsSearching(true);
-    searchInnerTube(trimmed, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted && searchSeqRef.current === seq) {
-          setVideoResults(res);
-        }
-      })
-      .finally(() => {
+    setVideoFailed(false);
+    const cached = recentVideoSearch(trimmed);
+    if (cached) {
+      setVideoResults(cached);
+      setIsSearching(false);
+      return;
+    }
+    setVideoResults([]);
+    setIsSearching(Boolean(trimmed));
+    if (!trimmed) return;
+    const deadline = setTimeout(() => {
+      controller.abort();
+      setVideoFailed(true);
+      setIsSearching(false);
+    }, 5500);
+    const timer = setTimeout(async () => {
+      try {
+        const search = () => searchInnerTube(trimmed, controller.signal, false, true);
+        const hits = await search().catch(async error => {
+          if (controller.signal.aborted || !(error instanceof TypeError || error?.message === 'Temporary search failure')) throw error;
+          await new Promise(resolve => setTimeout(resolve, 200));
+          if (controller.signal.aborted) throw error;
+          return search();
+        });
+        if (!controller.signal.aborted) setVideoResults(hits);
+      } catch {
+        if (!controller.signal.aborted) setVideoFailed(true);
+      } finally {
+        clearTimeout(deadline);
         if (!controller.signal.aborted) setIsSearching(false);
-      });
+      }
+    }, 140);
     return () => {
+      clearTimeout(timer);
+      clearTimeout(deadline);
       controller.abort();
     };
-  }, [activeTab, query]);
+  }, [videoTab, query, videoRetry, voiceSearchRevision]);
 
   const topResult = results[0];
   const exactArtist = artists.find(artist => artistSearchKey(artist.title) === artistSearchKey(query));
@@ -412,7 +439,7 @@ export default function SearchExplore({
   };
 
   const displaySongs = activeTab === 'videos' ? videoResults : results;
-  const hasAnyResults =
+  const hasAnyResults = videoTab ? videoResults.length > 0 :
     displaySongs.length > 0 || albums.length > 0 || playlists.length > 0 || artists.length > 0;
 
   return (
@@ -937,9 +964,11 @@ export default function SearchExplore({
       {/* NO RESULTS STATE */}
       {query && !isSearching && !hasAnyResults && (
         <div className="text-center py-16 space-y-2">
-          <p className="text-lg font-semibold text-white">No Results Found</p>
+          <p className="text-lg font-semibold text-white">{videoTab && videoFailed ? 'Couldn’t reach YouTube Audio' : 'No Results Found'}</p>
           <p className="text-xs text-white/40 max-w-sm mx-auto">
-            Try switching to the YouTube Audio tab or adjusting your search keywords.
+            {videoTab ? videoFailed ?
+              <button className="rounded-full px-5 py-3 bg-white/10 text-white" onClick={() => setVideoRetry(n => n + 1)}>Try again</button>
+              : 'Try a different title or artist.' : 'Try switching to the YouTube Audio tab or adjusting your search keywords.'}
           </p>
         </div>
       )}

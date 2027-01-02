@@ -4,7 +4,7 @@
 // =========================================================
 
 import { radioIntent } from './radioRanking';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { ArtistRef, Track, AudioQuality } from '@/types/music';
 import { mediaNotificationService } from '@/services/mediaNotification';
 import {
@@ -1239,17 +1239,20 @@ export async function warmInnerTubeStream(videoId?: string, quality: AudioQualit
   const now = Date.now();
   const prevTs = warmedYtKeys.get(key) || 0;
   if (now - prevTs < 15 * 60_000) return;
-  warmedYtKeys.set(key, now);
   if (warmedYtKeys.size > 80) warmedYtKeys.clear();
+  warmedYtKeys.set(key, now);
   try {
     const localPort = await mediaNotificationService.getLocalMediaPort();
     if (localPort > 0) {
-      await fetch(
+      const response = await fetch(
         `http://127.0.0.1:${localPort}/innertube-stream?id=${encodeURIComponent(videoId)}&warm=1&quality=${encodeURIComponent(quality)}`,
         { signal: getTimeoutSignal(6000) }
-      ).catch(() => {});
+      );
+      if (response.ok) return;
     }
   } catch {}
+  // A timeout is not a warm cache hit. Permit the next explicit attempt.
+  if (warmedYtKeys.get(key) === now) warmedYtKeys.delete(key);
 }
 
 export function warmInnerTubeSearchResults(results: SearchResult[], quality: AudioQuality = 'high'): void {
@@ -1397,33 +1400,67 @@ function parseInnerTubeDuration(text?: string): number {
   return 0;
 }
 
-export async function searchInnerTube(query: string, signal?: AbortSignal, filmSearch=false): Promise<SearchResult[]> {
+// Metadata only. Never retain stream URLs, failures or empty searches.
+const videoSearchCache = new Map<string, { expires: number; items: SearchResult[] }>();
+export function recentVideoSearch(query: string) {
+  const key = query.trim().toLowerCase();
+  const entry = videoSearchCache.get(key);
+  if (!entry || entry.expires <= Date.now()) {
+    videoSearchCache.delete(key);
+    return undefined;
+  }
+  return entry.items.map(item => ({ ...item }));
+}
+
+const pendingVideos = new Map<string, Promise<any>>();
+function videoMetadata(query: string, film: boolean) {
+  const key = JSON.stringify([query.trim().toLowerCase(), film]);
+  const pending = pendingVideos.get(key);
+  if (pending) return pending;
+  const fields = 'itemSectionRenderer.contents.videoRenderer(videoId,title,ownerText,thumbnail,lengthText,detailedMetadataSnippets)';
+  const request = CapacitorHttp.post({
+    url: 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      'X-Goog-FieldMask': 'contents.twoColumnSearchResultsRenderer.primaryContents.sectionListRenderer.contents.' + fields,
+    },
+    data: {
+      query: /\bsongs?$/i.test(query) ? query : query + ' song',
+      params: 'EgWKAQIIAWoMEAMQBBAJEAoQBRAV',
+      context: { client: { clientName: 'WEB', clientVersion: '2.20241101.00.00', hl: 'en', gl: 'IN' } },
+    },
+    connectTimeout: 1800, readTimeout: film ? 4800 : 3000, responseType: 'json',
+  }).catch(() => { throw new TypeError('Search connection failed'); })
+    .finally(() => pendingVideos.delete(key));
+  pendingVideos.set(key, request);
+  return request;
+}
+
+export async function searchInnerTube(query: string, signal?: AbortSignal, filmSearch=false, interactive=false): Promise<SearchResult[]> {
   try {
+    if (signal?.aborted) return [];
     if (Capacitor.isNativePlatform()) {
-      const res = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        },
-        body: JSON.stringify({
-          query: /\bsongs?$/i.test(query) ? query : query + " song",
-          params: 'EgWKAQIIAWoMEAMQBBAJEAoQBRAV',
-          context: {
-            client: { clientName: 'WEB', clientVersion: '2.20241101.00.00', hl: 'en', gl: 'IN' },
-          },
-        }),
-        signal: getTimeoutSignal(filmSearch?5500:2800, signal),
-      });
-      if (!res.ok) return [];
-      const data = await res.json();
-      const contents =
-        data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents?.[0]
-          ?.itemSectionRenderer?.contents || [];
+      const cached = !filmSearch && recentVideoSearch(query);
+      if (cached) return cached;
+      const res = await videoMetadata(query, filmSearch);
+      if (signal?.aborted) return [];
+      if (res.status !== 200) {
+        if (interactive) throw new Error(res.status >= 500 ? 'Temporary search failure' : 'Search unavailable');
+        return [];
+      }
+      const data = res.data;
+      const root = data?.contents;
+      const sections = root?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents
+        ?? root?.sectionListRenderer?.contents;
+      if (interactive && !Array.isArray(sections)) throw new Error('Search unavailable');
+      const contents = (sections ?? []).flatMap((section:any) => section?.itemSectionRenderer?.contents ?? []);
+      const seen = new Set<string>();
       const out: SearchResult[] = [];
       for (const entry of contents) {
         const vr = entry?.videoRenderer;
-        if (!vr?.videoId) continue;
+        if (!vr?.videoId || seen.has(vr.videoId)) continue;
+        seen.add(vr.videoId);
         const thumbs = vr.thumbnail?.thumbnails || [];
         const rawArt = thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${vr.videoId}/sddefault.jpg`;
         out.push({
@@ -1439,6 +1476,12 @@ export async function searchInnerTube(query: string, signal?: AbortSignal, filmS
           ytVideoId: vr.videoId,
         });
         if (out.length >= (filmSearch?30:15)) break;
+      }
+      if (out.length && !filmSearch && !signal?.aborted) {
+        if (videoSearchCache.size >= 24) videoSearchCache.delete(videoSearchCache.keys().next().value!);
+        videoSearchCache.set(query.trim().toLowerCase(), {
+          expires: Date.now() + 120000, items: out.map(item => ({ ...item })),
+        });
       }
       return out;
     }
@@ -1470,7 +1513,8 @@ export async function searchInnerTube(query: string, signal?: AbortSignal, filmS
           ytVideoId: videoId,
         };
       });
-  } catch {
+  } catch (error) {
+    if (interactive) throw error;
     return [];
   }
 }

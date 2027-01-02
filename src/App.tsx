@@ -2704,21 +2704,24 @@ export default function App() {
         }
         case 'volume': {
           const lower=['down','kam','कम'].includes(cmd.value);
-          const absolute=/^\d+$/.test(cmd.value);
-          const target=absolute?Number(cmd.value)/100:lower?0:1;
+          const numeric=/^[+-]?(100|\d{1,2})$/.test(cmd.value);
+          const relative=/^[+-]/.test(cmd.value);
+          const amount=numeric?Number(cmd.value):undefined;
+          const target=numeric&&!relative?Number(cmd.value)/100:lower?0:1;
           if(androidVolume){
             if(changingVolume.current)return false;
             const stamp=latestVolumeAt.current=performance.now();
-            void NativeMediaNotification.setMediaVolume({level:target,voice:true,lower}).then(({level})=>{
+            void NativeMediaNotification.setMediaVolume({level:target,voice:true,lower,amount,relative}).then(({level})=>{
               if(latestVolumeAt.current!==stamp)return;
               controlVolume.current=level;
               updateState({volume:level});
-              if((absolute&&target>level+.04)||(!absolute&&!lower&&level>=.6))
+              if((numeric&&!relative&&target>level+.04)||(!numeric&&!lower&&level>=.6))
                 showPartyToast('Use the volume slider to go higher','info');
             }).catch(()=>showPartyToast('Use your phone’s volume buttons','info'));
           }else{
             const current=controlVolume.current;
-            changePlaybackVolume(lower?current-.04:Math.min(target,Math.max(current,Math.min(.6,current+.04))));
+            const requested=amount===undefined?current+(lower?-.04:.04):(relative?current:0)+amount/100;
+            changePlaybackVolume(Math.max(0,Math.min(requested,Math.max(.6,current))));
           }
           break;
         }

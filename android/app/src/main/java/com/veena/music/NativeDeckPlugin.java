@@ -44,6 +44,14 @@ public final class NativeDeckPlugin extends Plugin implements ServiceConnection 
     @Override public void onServiceDisconnected(ComponentName name){disconnect(false);}
     @Override public void onBindingDied(ComponentName name){disconnect(false);}
     @Override public void onNullBinding(ComponentName name){disconnect(false);}
+    private boolean visible=true;
+    boolean visible(){return visible && !destroyed;}
+    @Override protected void handleOnPause(){visible=false;}
+    @Override protected void handleOnResume(){
+        visible=true;
+        main.post(()->{if(visible() && service!=null)service.refreshDecks(this);});
+    }
+    void spectrum(JSObject data){if(visible())notifyListeners("spectrum",data);}
     void emit(JSObject state){if(!destroyed)notifyListeners("state",state);}
     private void disconnect(boolean closing){
         main.removeCallbacks(timeout);

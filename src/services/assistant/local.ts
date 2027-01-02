@@ -144,7 +144,7 @@ export function localAction(q: string) {
     const minutes = Number(timer[1]) * (/^(hour|घंटे)/.test(timer[2]) ? 60 : 1);
     if (minutes >= 1 && minutes <= 180) return { type: 'timer', minutes } as const;
   }
-  const sound=soundAction(n);
+  const sound=soundAction(q) ?? soundAction(n);
   if(sound)return sound;
   const volume = n.match(
     /^(?:(?:set|turn) (?:the )?)?(?:volume|awaz|awaaz|आवाज़|आवाज|वॉल्यूम) (?:to |thodi |thoda |थोड़ी |थोड़ा )?(\d{1,3}|up|down|kam|badha|कम|बढ़ा)(?: ?(?:percent|%|प्रतिशत))?(?: karo| kar do| do| करो| कर दो| दो)?$/,

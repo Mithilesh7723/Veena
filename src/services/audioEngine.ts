@@ -302,6 +302,7 @@ export class AudioEngine {
         this._shuffleHistory.push(this.queueIndex);
         if (this._shuffleHistory.length > 50) this._shuffleHistory.shift();
       }
+      this.cancelYoutubeDeadline();
       native.resetClock();
       this.queueIndex = idx;
       this._currentTrack = track;
@@ -385,6 +386,38 @@ export class AudioEngine {
     return urls;
   }
 
+  // One budget across decoder handoffs, repeated waiting events and network retries.
+  private youtubeDeadline?: number;
+  private cancelYoutubeDeadline() {
+    window.clearTimeout(this.youtubeDeadline);
+    this.youtubeDeadline = undefined;
+  }
+
+  private limitYoutubeWait(reqId: number) {
+    if (this.youtubeDeadline !== undefined || this._partySyncMode || this.isPartyGuest) return;
+    const track = this._currentTrack;
+    const timer = window.setTimeout(() => {
+      if (this.youtubeDeadline !== timer) return;
+      this.youtubeDeadline = undefined;
+      if (this._loadRequestId !== reqId || this._currentTrack?.id !== track?.id) return;
+      const el = this.audioEl;
+      if (!el || (!el.src && !this._resolvingFallbackReqId)) return;
+      // Invalidate pending resolutions before aborting the decoder. A late result
+      // must never start audio after the user sees the retry message.
+      ++this._loadRequestId;
+      this._resolvingFallbackReqId = 0;
+      this.clearStreamLoadWatchdog();
+      this._playInFlight = false;
+      this._fadeInPending = false;
+      this.clearAudioElement(el);
+      this.onBuffering?.(false);
+      this.emitPlayState(false);
+      this.syncMediaSessionState(false);
+      this.onError?.('YouTube Audio took too long. Tap Play to retry.');
+    }, 20000);
+    this.youtubeDeadline = timer;
+  }
+
   private clearStreamLoadWatchdog() {
     if (this._streamLoadWatchdog !== null) {
       clearTimeout(this._streamLoadWatchdog);
@@ -396,17 +429,18 @@ export class AudioEngine {
     this.clearStreamLoadWatchdog();
     if (!el || this._currentTrack?.source === 'local') return;
     const isProxy = !!el.src?.includes('/innertube-stream');
+    if (isProxy) this.limitYoutubeWait(reqId);
     const liveRadio = isLiveRadioTrack(this._currentTrack);
     const effectiveTimeout = liveRadio ? Math.max(timeoutMs, 12_000) : el.src?.includes('googlevideo.com')
       ? Math.min(timeoutMs, 5500)
       : isProxy
-        ? Math.max(timeoutMs, 15000)
+        ? Math.min(timeoutMs, 8500)
         : timeoutMs;
     this._streamLoadWatchdog = window.setTimeout(() => {
       this._streamLoadWatchdog = null;
       if (this._loadRequestId !== reqId || this.audioEl !== el) return;
       // Do not kill slow mobile streams while bytes are actively arriving in buffer
-      if (el.readyState < 2 && el.buffered.length > 0 && el.networkState === HTMLMediaElement.NETWORK_LOADING) {
+      if (!isProxy && el.readyState < 2 && el.buffered.length > 0 && el.networkState === HTMLMediaElement.NETWORK_LOADING) {
         this.armStreamLoadWatchdog(reqId, el, 6000);
         return;
       }
@@ -434,11 +468,12 @@ export class AudioEngine {
     });
     el.addEventListener('ended', () => {
       if (el !== this.audioEl) return;
+      this.cancelYoutubeDeadline();
       this.clearStreamLoadWatchdog();
       this.handleEnded();
     });
     el.addEventListener('waiting', () => {
-      if (el !== this.audioEl) return;
+      if (el !== this.audioEl || el.paused) return;
       this.onBuffering?.(true);
       this.armStreamLoadWatchdog(this._loadRequestId, el, 9000);
     });
@@ -449,6 +484,7 @@ export class AudioEngine {
     });
     el.addEventListener('playing', () => {
       if (el !== this.audioEl) return;
+      this.cancelYoutubeDeadline();
       this.syncNativeQueue();
       this.onAnalyserChange?.(this.getAnalyser());
       this.clearStreamLoadWatchdog();
@@ -462,9 +498,10 @@ export class AudioEngine {
     });
     el.addEventListener('pause', () => {
       if (el !== this.audioEl) return;
-      if (this._switchingTracks || this._playInFlight) return;
+      if (this._switchingTracks || this._playInFlight || el.error) return;
       if (!el.paused || !el.src || el.src === window.location.href) return;
       if (this._expectedStreamSrc && el.src !== this._expectedStreamSrc) return;
+      this.cancelYoutubeDeadline();
       this.clearStreamLoadWatchdog();
       this.onBuffering?.(false);
       this.emitPlayState(false);
@@ -1394,6 +1431,7 @@ export class AudioEngine {
   }
 
   async loadTrack(track: Track, autoplay = true, origin: 'local' | 'remote' = 'local', immediate = false, automatic = false) {
+    this.cancelYoutubeDeadline();
     if(!automatic)this._selectionRevision++;
     this.cancelWebAudioPreparation();
     this.cancelActiveCrossfade();
@@ -1415,6 +1453,7 @@ export class AudioEngine {
         (this.audioEl.src.includes('/karaoke-audio?') && new URL(this.audioEl.src).searchParams.get('src') === track.streamUrl));
 
     if (hasSameSrc && !(this._partySyncMode && this.audioEl instanceof NativeDeck)) {
+      if (autoplay && this.audioEl && this.audioEl.readyState < 2) this.armStreamLoadWatchdog(reqId, this.audioEl);
       if (autoplay && !this._isPlaying) {
         await this.play(origin, true, immediate);
       }
@@ -1481,6 +1520,17 @@ export class AudioEngine {
     const privateSrc = await this.privateRoute(track);
     if (this._loadRequestId !== reqId) return;
     if (privateSrc) streamUrl = privateSrc;
+    else if (track.ytVideoId && !this._partySyncMode && !this.isPartyGuest &&
+        /^http:\/\/127\.0\.0\.1:\d+\/innertube-stream\?/.test(streamUrl)) {
+      // Saved search/history entries can point to a previous process's loopback port.
+      const port = await mediaNotificationService.getLocalMediaPort(true).catch(() => 0);
+      if (this._loadRequestId !== reqId) return;
+      if (port) {
+        const route = new URL(streamUrl);
+        route.port = String(port);
+        streamUrl = track.streamUrl = route.href;
+      } else streamUrl = '';
+    }
 
     // Emit onTrackChange IMMEDIATELY only if streamUrl is already present so UI updates instantaneously
     // AND wait until network streamUrl resolves when missing so Party barriers never fire twice or without a URL.
@@ -1828,8 +1878,14 @@ export class AudioEngine {
   }
 
   public playKaraokeChime(closing: boolean) {
-    const context = this.ctx;
-    if (!context || this._muted || !this._volume) return;
+    if (this._muted || !this._volume) return;
+    const native = this.audioEl instanceof NativeDeck ? this.audioEl : null;
+    // Media3 has no Web Audio graph. Unlock the interaction channel on this tap.
+    if (native || !this.ctx) this.primeVinylScratch();
+    const context = native ? this.scratchContext : this.ctx ?? this.scratchContext;
+    if (!context || context.state === 'closed') return;
+    if (context.state !== 'running') void context.resume().catch(() => {});
+    native?.karaokeFade(closing ? 'exit' : 'enter');
     // Keep playback fades independent from the transition melody.
     const output = context.createGain();
     this.cueOutput = output;
@@ -1837,7 +1893,7 @@ export class AudioEngine {
     output.connect(context.destination);
     // Only the music passes through this gain. Pause, mute and user volume
     // continue to control the upstream master independently of the cue.
-    const fade = this.musicFade?.gain;
+    const fade = native ? undefined : this.musicFade?.gain;
     const now = context.currentTime;
     const release = closing ? .87 : 1.48;
     const end = closing ? 1.48 : 2.35;
@@ -1889,6 +1945,7 @@ export class AudioEngine {
     }));
     return () => {
       if (this.cueOutput !== output) return;
+      native?.karaokeFade('cancel');
       const stop = context.currentTime;
       if (fade) {
         const level = fade.value;
@@ -2102,6 +2159,7 @@ export class AudioEngine {
           return;
         }
         if (err?.name === 'NotAllowedError') {
+          this.cancelYoutubeDeadline();
           this.clearStreamLoadWatchdog();
           this.onBuffering?.(false);
           this.emitPlayState(false, origin);
@@ -2123,6 +2181,7 @@ export class AudioEngine {
   }
 
   pause(origin: 'local' | 'remote' = 'local', immediate = false) {
+    this.cancelYoutubeDeadline();
     this.cancelActiveCrossfade();
     this._resolvingFallbackReqId = 0;
     this.clearStreamLoadWatchdog();
@@ -2744,7 +2803,7 @@ export class AudioEngine {
           await new Promise(resolve => window.setTimeout(resolve, this._fallbackAttempts === 1 ? 1100 : 2800));
           if (this._resolvingFallbackReqId !== reqId || this._loadRequestId !== reqId) return null;
           const retry = new URL(curSrc);
-          const port = await mediaNotificationService.getLocalMediaPort().catch(() => 0);
+          const port = await mediaNotificationService.getLocalMediaPort(true).catch(() => 0);
           if (port && retry.hostname === '127.0.0.1') retry.port = String(port);
           retry.searchParams.set('nocache', '1');
           retry.searchParams.set('retry', String(Date.now()));
