@@ -25,7 +25,7 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "com.veena.music"
-        // Optional operator-controlled HTTPS endpoint. Unset for personal builds.
+        // Debug builds stay personal-only unless explicitly configured.
         def flareWorker = System.getenv("VEENA_FLARE_WORKER_URL") ?: ""
         if (flareWorker && !(flareWorker ==~ /https:\/\/[a-zA-Z0-9.-]+/)) {
             throw new GradleException("Use the HTTPS Worker origin without a trailing slash")
@@ -62,6 +62,9 @@ android {
     }
     buildTypes {
         release {
+            if (System.getenv("VEENA_FLARE_WORKER_URL") == null) {
+                resValue "string", "veena_flare_worker", "https://veena-flare.veenaintel.workers.dev"
+            }
             if (!(releaseKeystoreFile?.exists() && releaseStorePass && releaseKeyAlias && releaseKeyPass)) {
                 gradle.taskGraph.whenReady { graph ->
                     if (graph.allTasks.any { it.name.toLowerCase().contains("release") }) {

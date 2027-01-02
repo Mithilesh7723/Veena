@@ -32,7 +32,7 @@ export VEENA_FLARE_WORKER_URL=https://veena-flare.YOUR-SUBDOMAIN.workers.dev
 npm run build:apk
 ```
 
-Set the same environment variable for every subsequent build, including CI. Without it the app remains personal-key-only. The native bridge checks each provider independently. A present key goes directly to its provider. A missing key uses the Worker. A rejected personal key does not silently spend shared quota for that same provider. Voice may try the second provider, which can use its own shared allowance. An existing personal voice key is preferred over a shared one.
+Release builds default to the Veena Worker. Set VEENA_FLARE_WORKER_URL to override it or explicitly set it to an empty string for a personal-key-only build. Debug builds default to personal keys only. The native bridge checks each provider independently. A present key goes directly to its provider. A missing key uses the Worker. A rejected personal key does not silently spend shared quota for that same provider. Voice may try the second provider, which can use its own shared allowance. An existing personal voice key is preferred over a shared one.
 
 ## Verify and operate
 
