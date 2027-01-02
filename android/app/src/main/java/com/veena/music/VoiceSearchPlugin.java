@@ -90,7 +90,7 @@ public class VoiceSearchPlugin extends Plugin {
             session=call.getInt("session",0);
             pending=call;
             android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
-            command=new CommandCapture(origin,FlarePlugin.installation(getContext()),call.getInt("waitMs",0),call.getBoolean("interrupt",false),new CommandCapture.Listener(){
+            command=new CommandCapture(origin,FlarePlugin.installation(getContext()),call.getInt("waitMs",0),new CommandCapture.Listener(){
                 public void event(String phase,double level){
                     main.post(()->{
                         if(pending!=call)return;

@@ -264,7 +264,7 @@ public class FlarePlugin extends Plugin {
                 conn.setDoOutput(true);
                 try(OutputStream out=conn.getOutputStream()){out.write(body.getBytes(UTF_8));}
                 int code=conn.getResponseCode();
-                android.util.Log.i("VeenaFlare",name+" HTTP "+code+" "+conn.getHeaderField("X-Flare-Provider"));
+                android.util.Log.i("VeenaFlare",name+" HTTP "+code+" "+conn.getHeaderField("X-Flare-Provider")+" in "+(android.os.SystemClock.elapsedRealtime()-started)+"ms");
                 JSObject result=new JSObject();
                 result.put("status",code);
                 if(code==200) {

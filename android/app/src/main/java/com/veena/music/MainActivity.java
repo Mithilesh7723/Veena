@@ -85,7 +85,8 @@ public class MainActivity extends BridgeActivity {
             getBridge().getWebView().setLayerType(android.view.View.LAYER_TYPE_NONE, null);
             getBridge().getWebView().setBackgroundColor(android.graphics.Color.BLACK);
             getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
-            getBridge().getWebView().getSettings().setOffscreenPreRaster(true);
+            // Avoid retaining offscreen tiles when the player is in the background.
+            getBridge().getWebView().getSettings().setOffscreenPreRaster(false);
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 try {
                     getBridge().getWebView().setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, false);

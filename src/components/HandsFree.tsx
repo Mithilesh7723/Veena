@@ -34,7 +34,7 @@ const wake = registerPlugin<Plugin & {
   status(): Promise<{percent:number;canOpen:boolean;inApp:boolean;background:boolean;state:string; enabled:boolean; granted:boolean}>;
 }>('HandsFree');
 const mic = registerPlugin<Plugin & {
-  start(options:{session:number; locale:string; fallback:boolean; hints?:string[]; assistant:boolean; cloudSpeech?:boolean;waitMs?:number;interrupt?:boolean}): Promise<{text:string; alternatives?:string[]}>;
+  start(options:{session:number; locale:string; fallback:boolean; hints?:string[]; assistant:boolean; cloudSpeech?:boolean;waitMs?:number}): Promise<{text:string; alternatives?:string[]}>;
   stop(options:{session:number}): Promise<void>;
   cancel(options:{session:number}): Promise<void>;
 }>('VoiceSearch');
@@ -448,8 +448,6 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
       const conversational=!preview&&localStorage.getItem('flare.cloudSpeech')==='1'&&Date.now()-conversationStart.current<90000;
       const waitMs=conversational?replyWindow(result.followUp,result.reply,!!result.actions.length,!!filmOffer.current,!!library.current.options):0;
       const speech=new AbortController();
-      let interruption:Promise<string>|undefined;
-      let interrupted=false;
       turn.signal.addEventListener('abort',()=>speech.abort(),{once:true});
       const outcome=await afterIntroduction(async()=>{
           if(!wantsVoice)return;
@@ -463,29 +461,14 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
             analyser.current=meter;
             engine.setVoiceListening(true);
             setPhase('speaking');
-            if(conversational){
-              speechStop.current=speech;
-              capturing.current=id;
-              interruption=mic.start({session:id,assistant:true,cloudSpeech:true,interrupt:true,
-                locale:navigator.language,fallback:false}).then(r=>r.text).catch(()=>'');
-            }
+            // Hold wake detection until playback ends. Only an explicit tap can cut it short.
+            speechStop.current=speech;
             clearTimeout(timer.current);
             timer.current=window.setTimeout(finish,40000);
           },speech.signal);
-          if(interruption&&current()){
-            if(!speech.signal.aborted)await mic.stop({session:id}).catch(()=>{});
-            const next=await interruption;
-            if(!current())return;
-            capturing.current=0;speechStop.current=null;
-            if(speech.signal.aborted){
-              interrupted=true;
-              if(!next||next.trim()===result.reply.trim()||dismissConversation(next)){close();return;}
-              filmOffer.current=undefined;
-              void listen(manual,4000,next);
-            }
-          }
-      },()=>!interrupted && current() && (!defer || !stale(result.actions)),()=>!defer || commit());
-      if(interrupted||!current())return;
+          if(speechStop.current===speech)speechStop.current=null;
+      },()=>current() && !speech.signal.aborted && (!defer || !stale(result.actions)),()=>!defer || commit());
+      if(!current()||speech.signal.aborted)return;
       if(waitMs&&(outcome==='done'||outcome==='text-only')){
         analyser.current=null;level.current=0;
         clearTimeout(timer.current);
@@ -494,7 +477,7 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
           setTranscript('');setReply('');setCaption('Getting ready…');setPhase('starting');
         }
         // Leave a silent answer readable before opening the next microphone window.
-        const delay=audible?160:Math.min(12000,Math.max(3000,result.reply.length*60));
+        const delay=audible?Math.max(160,Math.min(1200,1000*(voice.current?.outputLatency||0)+80)):Math.min(12000,Math.max(3000,result.reply.length*60));
         timer.current=window.setTimeout(()=>{if(current())void listen(manual,waitMs);},delay);
         return;
       }
@@ -588,7 +571,7 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
     }).catch(()=>{if(session.current===id)finish()});
   }
 
-  async function listen(manual:boolean,waitMs=0,interruption='') {
+  async function listen(manual:boolean,waitMs=0) {
     if(waitMs&&(!session.current||searching)){close();return;}
     if ((!waitMs&&session.current) || searching) {
       if (!manual) void wake.resumeWake();
@@ -617,7 +600,7 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
       capturing.current=id;
       if (session.current !== id) return;
       const capture=(fallback:boolean)=>mic.start({session:id,waitMs,locale:navigator.language.startsWith('hi')?'hi-IN':'en-IN',fallback,assistant:true, cloudSpeech:localStorage.getItem('flare.enabled')==='1'&&localStorage.getItem('flare.cloudSpeech')==='1', hints:localStorage.getItem('flare.taste')==='1'?[engine.currentTrack?.title,...(engine.currentTrack?.artist||'').split(',')].filter((t):t is string=>!!t):[]});
-      const {text:rawText,alternatives}=interruption?{text:interruption,alternatives:[]}:await capture(false).catch(async err=>{
+      const {text:rawText,alternatives}=await capture(false).catch(async err=>{
         if(waitMs)throw err;
         if(session.current!==id || stoppedByTap.current || !['RETRY_SERVICE','NO_MATCH'].includes(err?.code))throw err;
         setTranscript('');
@@ -721,10 +704,6 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
     let alive = true;
     const speech = mic.addListener('speech', e => {
       if (!session.current || session.current !== e.session || capturing.current!==e.session) return;
-      if(e.phase==='interrupt'){
-        speechStop.current?.abort();analyser.current=null;
-        setPhase('listening');setReply('');setTranscript('');setCaption('Listening…');
-      }
       if(e.phase==='ready'&&chimed.current!==e.session){
         chimed.current=e.session;
         setReply('');setPhase('listening');setCaption('Listening…');
@@ -919,7 +898,7 @@ export default function HandsFree({onCommand, onPrepare,onCollection,screenName,
           </ul>
           <h2><ShieldCheck size={17}/> Microphone &amp; privacy</h2>
           <p>Voice wake listens for “Hello Veena” and “Hey Veena” on your phone. Veena doesn’t save or share this background audio.</p>
-          <p>After activation, Veena listens for interruptions and briefly for replies. Speak again while the orb is listening, or say “बस” to close. Online recognition sends spoken commands to OpenAI. Sarvam or ElevenLabs turns reply text into AI-generated speech. Music searches share your search terms.</p>
+          <p>Veena finishes speaking before listening again. Tap the orb to interrupt, or say “बस” when it’s listening to close. Online recognition sends spoken commands to OpenAI. Sarvam or ElevenLabs turns reply text into AI-generated speech. Music searches share your search terms.</p>
           <details>
             <summary>What does Veena share?</summary>
             <p>Ask Veena shares your request online, including possible ways your words were heard, song titles and artist names. For follow-ups, it can include up to ten related exchanges for five minutes. Requests may be reviewed, so leave out private details.</p>
