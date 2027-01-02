@@ -31,15 +31,45 @@ public class MediaPlaybackService extends Service {
     private final java.util.Map<String,NativeDeck> decks=new java.util.HashMap<>();
 
     // Share a single focus request across the two decks during a crossfade.
-    private boolean hasFocus;
+    private boolean hasFocus, transientPause;
+    static boolean seekNative(long pos){
+        MediaPlaybackService svc=sInstance;
+        if(svc!=null)for(NativeDeck d:svc.decks.values())if(d.active){d.seek(pos);return true;}
+        return false;
+    }
+    static boolean handleNative(String action){
+        MediaPlaybackService svc=sInstance;
+        if(svc==null)return false;
+        for(NativeDeck d:svc.decks.values())if(d.active){
+            if(d.ended())return false;
+            if("next".equals(action) && d.running())return d.skip();
+            if(!"pause".equals(action)&&!"play".equals(action))return false;
+            svc.transientPause=false;
+            if("play".equals(action)&&!svc.acquireFocus())return true;
+            d.transport(action);
+            if("pause".equals(action))svc.dropIdleFocus();
+            return true;
+        }
+        return false;
+    }
     private final AudioManager.OnAudioFocusChangeListener focusListener=change -> {
         if(!hasFocus)return;
+        if(change==AudioManager.AUDIOFOCUS_GAIN && transientPause){
+            transientPause=false;
+            for(NativeDeck d:decks.values()){d.duck(false);d.transport("play");}
+            return;
+        }
+        if(change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT){
+            for(NativeDeck d:decks.values())if(d.active && d.wantsPlayback()){
+                transientPause=true;d.transport("pause");
+            }
+            return;
+        }
         if(change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK || change==AudioManager.AUDIOFOCUS_GAIN){
             for(NativeDeck deck:decks.values())deck.duck(change!=AudioManager.AUDIOFOCUS_GAIN);
         } else if(change<0){
             for(NativeDeck deck:decks.values())deck.transport("pause");
-            dropIdleFocus();
-            MediaNotificationPlugin.dispatchMediaAction("pause");
+            transientPause=false;dropIdleFocus();
         }
     };
     @SuppressWarnings("deprecation")
@@ -53,8 +83,9 @@ public class MediaPlaybackService extends Service {
     }
     @SuppressWarnings("deprecation")
     void dropIdleFocus(){
-        if(!hasFocus)return;
         for(NativeDeck deck:decks.values())if(deck.wantsPlayback())return;
+        releaseWakeLock();
+        if(!hasFocus || transientPause)return;
         hasFocus=false;
         ((AudioManager)getSystemService(AUDIO_SERVICE)).abandonAudioFocus(focusListener);
         for(NativeDeck deck:decks.values())deck.duck(false);
@@ -69,10 +100,11 @@ public class MediaPlaybackService extends Service {
         }
         if(deck==null || deck.bridge!=owner)return;
         if("release".equals(op)){decks.remove(id);deck.release();dropIdleFocus();return;}
+        if("pause".equals(op)&&deck.active)transientPause=false;
         if("play".equals(op)){
+            transientPause=false;
             if(!acquireFocus()){
-                MediaNotificationPlugin.dispatchMediaAction("pause");
-                return;
+                deck.active=true;deck.transport("pause");return;
             }
             for(NativeDeck d:decks.values())d.active=false;
         }

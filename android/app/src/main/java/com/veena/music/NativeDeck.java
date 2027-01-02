@@ -20,6 +20,45 @@ final class NativeDeck implements Player.Listener, Runnable {
     private final ExoPlayer player;
     final NativeDeckPlugin bridge;
     private boolean released;
+    private float nominal;
+    private long published;
+    private boolean publishedPlaying;
+    private String control;
+    private String lastKey="";
+    private org.json.JSONObject item(){
+        MediaItem m=player.getCurrentMediaItem();
+        return m!=null && m.localConfiguration!=null && m.localConfiguration.tag instanceof org.json.JSONObject
+            ? (org.json.JSONObject)m.localConfiguration.tag:null;
+    }
+    private MediaItem media(org.json.JSONObject o){
+        String url=o.optString("url");
+        if(!url.startsWith("https://") && !url.startsWith("http://127.0.0.1:") && !url.startsWith("veena-offline:"))throw new IllegalArgumentException("Unsupported media URI");
+        if(url.startsWith("veena-offline:")){
+            try{url=android.net.Uri.fromFile(OfflineFilesPlugin.songFile(service,"song:"+android.net.Uri.decode(url.substring(14)))).toString();}
+            catch(Exception ex){throw new IllegalArgumentException(ex);}
+        }
+        return new MediaItem.Builder().setUri(url).setMediaId(o.optString("key")).setTag(o).build();
+    }
+    private void queue(JSObject data){
+        if(item()==null || !item().optString("key").equals(data.optString("key")))return;
+        JSONArray list=data.optJSONArray("items");
+        java.util.List<MediaItem> next=new java.util.ArrayList<>();
+        for(int i=0;list!=null && i<list.length();i++)next.add(media(list.optJSONObject(i)));
+        int start=player.getCurrentMediaItemIndex()+1;
+        player.replaceMediaItems(start,player.getMediaItemCount(),next);
+        // The engine owns history. Bound ExoPlayer memory during long sessions.
+        if(start>2)player.removeMediaItems(0,start-2);
+        player.setRepeatMode(data.optBoolean("repeat")?Player.REPEAT_MODE_ONE:Player.REPEAT_MODE_OFF);
+    }
+    boolean skip(){
+        if(!active||!player.hasNextMediaItem())return false;
+        player.seekToNextMediaItem();
+        return true;
+    }
+    void seek(long pos){if(active && player.isCurrentMediaItemSeekable())player.seekTo(pos);}
+    boolean ended(){return player.getPlaybackState()==Player.STATE_ENDED;}
+    boolean running(){return player.isPlaying();}
+
     private int seekSequence;
     private float level, duckFactor=1;
     private final MediaPlaybackService service;
@@ -56,7 +95,8 @@ final class NativeDeck implements Player.Listener, Runnable {
             case "load":
                 effects(data);
                 volume(data);
-                player.setMediaItem(MediaItem.fromUri(data.optString("url")));
+                nominal=level;
+                player.setMediaItem(media(data.optJSONObject("item")));
                 player.prepare();
                 break;
             case "play": active=true;player.play();break;
@@ -67,6 +107,8 @@ final class NativeDeck implements Player.Listener, Runnable {
                 state();
                 break;
             case "volume":volume(data);break;
+            case "queue":queue(data);break;
+            case "nominal":nominal=(float)data.optDouble("value",0);break;
             case "rate":player.setPlaybackSpeed((float)data.optDouble("value"));break;
             case "effects":effects(data);break;
             default:throw new IllegalArgumentException();
@@ -92,9 +134,12 @@ final class NativeDeck implements Player.Listener, Runnable {
         return player.getPlayWhenReady() && player.getPlaybackState()!=Player.STATE_ENDED && player.getPlayerError()==null;
     }
     void transport(String action){
-        if("pause".equals(action)){player.pause();return;}
+        if(!active)return;
+        if("pause".equals(action)){control="pause";player.pause();state();return;}
         if(!active || released || player.getPlaybackState()==Player.STATE_ENDED)return;
-        if("play".equals(action))player.play();
+        if("play".equals(action)){
+            control="play";level=nominal;player.setVolume(level*duckFactor);player.play();state();
+        }
     }
     @Override public void onEvents(Player ignored,Player.Events events){
         if(released)return;
@@ -115,9 +160,25 @@ final class NativeDeck implements Player.Listener, Runnable {
         e.put("playing",player.isPlaying());
         e.put("error",player.getPlayerError()!=null);
         if(player.getPlayerError()!=null)Log.w("VeenaDeck",player.getPlayerError().getErrorCodeName());
+        org.json.JSONObject now=item();
+        if(now!=null){
+            String key=now.optString("key");
+            boolean changed=!key.equals(lastKey);
+            if(changed || control!=null)e.put("item",now);
+            lastKey=key;
+            if(active && (changed || publishedPlaying!=player.isPlaying() || published==0 || android.os.SystemClock.elapsedRealtime()-published>=3000 || !player.isPlaying() || control!=null)){
+                published=android.os.SystemClock.elapsedRealtime();
+                boolean advancing=player.isPlaying();
+                publishedPlaying=advancing;
+                if(player.getPlaybackState()!=Player.STATE_BUFFERING || !player.getPlayWhenReady())
+                    MediaNotificationPlugin.nativeState(now,advancing,player.getCurrentPosition(),player.getDuration());
+            }
+        }
+        if(control!=null){e.put("control",control);control=null;}
+        if(player.isPlaying())processor.meter(e);
         bridge.emit(e);
         if(player.isPlaying())main.postDelayed(this,250);
-        else if(!wantsPlayback())service.dropIdleFocus();
+        else if(active && !wantsPlayback())service.dropIdleFocus();
     }
     void release(){
         released=true;

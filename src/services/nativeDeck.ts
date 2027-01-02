@@ -1,7 +1,8 @@
 import { Capacitor, registerPlugin, type Plugin } from '@capacitor/core';
 
+export type NativeItem = { key:string; trackId:string; title:string; artist:string; album:string; url:string; index:number };
 type Effects = { karaoke:boolean; width:number; gains:number[] };
-type State = { id:string; seq:number; state:number; position:number; duration:number; playing:boolean; error:boolean };
+type State = { id:string; seq:number; state:number; position:number; duration:number; playing:boolean; error:boolean; item?:NativeItem; control?:string; bins?:number[]; wave?:number[] };
 const bridge=registerPlugin<Plugin & { command(args:Record<string,unknown>):Promise<void> }>('NativeDeck');
 const decks=new Map<string,NativeDeck>();
 let serial=0;
@@ -10,7 +11,7 @@ let listeners:Promise<unknown>|undefined;
 export function canPlayNative(url:string) {
   return Capacitor.getPlatform()==='android' && Capacitor.isPluginAvailable('NativeDeck') &&
     localStorage.getItem('veena_disable_media3')!=='1' &&
-    /^(https:\/\/|http:\/\/127\.0\.0\.1:\d+\/)/i.test(url) && !/\.m3u8(?:$|\?)/i.test(url);
+    /^(veena-offline:|https:\/\/|http:\/\/127\.0\.0\.1:\d+\/)/i.test(url) && !/\.m3u8(?:$|\?)/i.test(url);
 }
 
 // Only the media operations used by AudioEngine. Never connect this to a Web Audio source node.
@@ -24,6 +25,28 @@ export class NativeDeck extends EventTarget {
   private seq=0;
   private moving=false;
   private timer?:number;
+  private playTimer?:number;
+  private lastEffects='';
+  private lastQueue='';
+  private item?:NativeItem;
+  private readonly bins=new Uint8Array(64);
+  private readonly wave=new Uint8Array(64).fill(128);
+  readonly meter={
+    frequencyBinCount:256, fftSize:512,
+    getByteFrequencyData:(out:Uint8Array)=>{for(let i=0;i<out.length;i++)out[i]=this.bins[i>>2]||0;},
+    getByteTimeDomainData:(out:Uint8Array)=>{for(let i=0;i<out.length;i++)out[i]=this.wave[i>>3]??128;},
+  } as unknown as AnalyserNode;
+  onTransition?:(item:NativeItem)=>void;
+  describe?:()=>NativeItem;
+  hasQueue=false;
+  queue(items:NativeItem[],repeat:boolean){
+    this.hasQueue=items.length>0 || repeat;
+    const args={key:this.item?.key,items,repeat};
+    const key=JSON.stringify(args);
+    if(this.lastQueue===key)return;
+    this.lastQueue=key;
+    this.send('queue',args);
+  }
   private pending?:{resolve:()=>void;reject:(error:Error)=>void};
   src='';
   duration=0;
@@ -66,6 +89,7 @@ export class NativeDeck extends EventTarget {
     this.abortPlay();
   }
   private abortPlay(){
+    clearTimeout(this.playTimer);
     this.pending?.reject(new DOMException('Playback cancelled','AbortError'));
     this.pending=undefined;
   }
@@ -79,10 +103,21 @@ export class NativeDeck extends EventTarget {
     if(!this.src)return;
     this.deckId='deck-'+(++serial);
     decks.set(this.deckId,this);
-    this.send('load',{url:this.src,value:this.silent?0:this.gain,...this.settings()});
+    this.item=this.describe?.();
+    this.lastQueue='';
+    this.hasQueue=false;
+    const effects=this.settings();
+    this.lastEffects=JSON.stringify(effects);
+    this.send('load',{url:this.src,item:this.item,value:this.silent?0:this.gain,...effects});
     this.timer=window.setTimeout(()=>this.fail(),12500);
   }
-  effects(){this.send('effects',this.settings());}
+  effects(){
+    const settings=this.settings(),key=JSON.stringify(settings);
+    if(this.lastEffects===key)return;
+    this.lastEffects=key;
+    this.send('effects',settings);
+  }
+  nominal(value:number){this.send('nominal',{value});}
   play():Promise<void>{
     if(!this.deckId)return Promise.reject(new DOMException('Source replaced','AbortError'));
     if(this.moving && !this.paused)return Promise.resolve();
@@ -90,6 +125,7 @@ export class NativeDeck extends EventTarget {
     this.abortPlay();
     return new Promise((resolve,reject)=>{
       this.pending={resolve,reject};
+      this.playTimer=window.setTimeout(()=>this.fail(),15000);
       this.send('play');
     });
   }
@@ -101,6 +137,10 @@ export class NativeDeck extends EventTarget {
     this.abortPlay();
     this.send('pause');
     this.dispatchEvent(new Event('pause'));
+  }
+  resetClock(){
+    this.position=this.duration=0;
+    this.stamp=performance.now();
   }
   get currentTime(){
     const elapsed=this.moving?Math.min(.5,(performance.now()-this.stamp)/1000)*this.rate:0;
@@ -124,8 +164,26 @@ export class NativeDeck extends EventTarget {
     if(!this.silent)this.send('volume',{value:this.gain});
   }
   private update(s:State){
-    if(s.error){this.fail();return;}
     if(s.seq<this.seq)return;
+    if(s.bins)this.bins.set(s.bins);
+    if(s.wave)this.wave.set(s.wave);
+    if(s.item && s.item.key!==this.item?.key){
+      this.item=s.item;
+      this.src=s.item.url;
+      this.onTransition?.(s.item);
+      this.duration=0;
+      this.readyState=0;
+      this.ended=false;
+    }
+    if(s.error){this.fail();return;}
+    if(s.control==='pause'){
+      this.paused=true;
+      this.abortPlay();
+      this.dispatchEvent(new Event('pause'));
+    }else if(s.control==='play'){
+      this.paused=false;
+      this.ended=false;
+    }
     const wasMoving=this.moving;
     this.position=s.position/1000;
     this.stamp=performance.now();
@@ -144,6 +202,7 @@ export class NativeDeck extends EventTarget {
       if(this.readyState<3){this.readyState=4;this.dispatchEvent(new Event('canplay'));}
       if(this.seeking){this.seeking=false;this.dispatchEvent(new Event('seeked'));}
       if(this.moving){
+        clearTimeout(this.playTimer);
         this.pending?.resolve();
         this.pending=undefined;
         if(!wasMoving)this.dispatchEvent(new Event('playing'));
@@ -153,6 +212,6 @@ export class NativeDeck extends EventTarget {
       this.ended=this.paused=true;
       this.abortPlay();
       this.dispatchEvent(new Event('ended'));
-    }else if(this.moving)this.dispatchEvent(new Event('timeupdate'));
+    }else if(this.moving || s.control)this.dispatchEvent(new Event('timeupdate'));
   }
 }

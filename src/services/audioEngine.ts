@@ -1,4 +1,7 @@
-import { NativeDeck, canPlayNative } from './nativeDeck';
+import { sleepTimerService } from './sleepTimer';
+import { files } from './offlineFiles';
+import { getOfflineAudioUrl } from './offlineStorage';
+import { type NativeItem, NativeDeck, canPlayNative } from './nativeDeck';
 import { keepForNewSong } from './queueContext';
 import { isLiveRadioTrack } from '@/types/music';
 // =========================================================
@@ -174,6 +177,12 @@ export class AudioEngine {
 
   constructor() {
     this.restoreState();
+    let previous = sleepTimerService.getOption();
+    sleepTimerService.subscribe((_, option) => {
+      if (previous === option) return;
+      previous = option;
+      this.syncNativeQueue();
+    });
   }
 
   private nativeSettings() {
@@ -192,12 +201,63 @@ export class AudioEngine {
   }
 
   private nativeEligible(url: string) {
-    return !this._partySyncMode && !this.isPartyGuest && !isLiveRadioTrack(this._currentTrack)
+    return !this._partySyncMode && !this.isPartyGuest
       && canPlayNative(url);
   }
 
-  private newDeck() {
-    return new NativeDeck(() => this.nativeSettings(), deck => {
+  private queueRevision = 0;
+
+  private itemInfo(track: Track, index: number, url: string): NativeItem {
+    return { key: index + ':' + track.id, index, url, trackId: track.id,
+      title: track.title, artist: track.artist, album: track.album || '' };
+  }
+
+  private async privateRoute(track: Track) {
+    const url = 'veena-offline:' + encodeURIComponent(track.id);
+    if (!this.nativeEligible(url) || isLiveRadioTrack(track)) return '';
+    try {
+      const stat = await files.file({ key: 'song:' + track.id, op: 'stat' });
+      return stat.size ? url : '';
+    } catch { return ''; }
+  }
+
+  private async syncNativeQueue() {
+    const revision = ++this.queueRevision;
+    const deck = this.audioEl;
+    if (!(deck instanceof NativeDeck) || !this._currentTrack) return;
+    deck.nominal(this.getEffectiveVolume());
+    const enabled = !this._partySyncMode && !this.isPartyGuest && !this._crossfadeSec &&
+      sleepTimerService.getOption() !== 'end_of_track' && !isLiveRadioTrack(this._currentTrack);
+    const repeat = enabled && this._repeat === 'one';
+    let index = enabled && !repeat ? this.peekNextTrackIndex() : null;
+    const items: NativeItem[] = [];
+    // Stop at the first unresolved item. The regular loader must get a chance to retry it.
+    while (index !== null && items.length < Math.min(10, this.queue.length)) {
+      const track: Track = this.queue[index];
+      if (!track || isLiveRadioTrack(track)) break;
+      let url = await this.privateRoute(track);
+      if (!url && track.streamUrl?.includes('saavncdn.com') && /_(96|160|320)\.mp4/.test(track.streamUrl)) {
+        const variant = await resolveTrackQualityVariant(track, this._quality).catch(() => null);
+        if (variant?.offlineBlob) break;
+        url = variant?.streamUrl || '';
+      }
+      if (!url && track.ytVideoId) {
+        const port = await mediaNotificationService.getLocalMediaPort().catch(() => 0);
+        if (port) url = 'http://127.0.0.1:' + port + '/innertube-stream?id=' +
+          encodeURIComponent(track.ytVideoId) + '&play=1&quality=' + encodeURIComponent(this._quality);
+      }
+      if (!url && !track.offlineBlob) url = track.streamUrl || '';
+      if (revision !== this.queueRevision || deck !== this.audioEl) return;
+      if (!canPlayNative(url) || url.includes('audio-ssl.itunes.apple.com')) break;
+      items.push(this.itemInfo(track, index, url));
+      if (this._shuffle) break;
+      index = index + 1 < this.queue.length ? index + 1 : this._repeat === 'all' ? 0 : null;
+    }
+    if (revision === this.queueRevision && deck === this.audioEl) deck.queue(items, repeat);
+  }
+
+  private newDeck(preload?: Track, index?: number) {
+    const native: NativeDeck = new NativeDeck(() => this.nativeSettings(), async deck => {
       const el = deck.asElement();
       if (this.audioEl !== el) {
         if (this._preloadAudio === el) {
@@ -207,9 +267,15 @@ export class AudioEngine {
         return;
       }
       // Retry the exact recording through the original decoder before provider fallback.
-      const url = deck.src, position = deck.currentTime, resume = !deck.paused;
+      let url = deck.src;
+      const position = deck.currentTime, resume = !deck.paused;
       const req = this._loadRequestId;
       this.clearStreamLoadWatchdog();
+      if (url.startsWith('veena-offline:')) {
+        url = await getOfflineAudioUrl(decodeURIComponent(url.slice(14))).catch(() => null) || '';
+        if (this._loadRequestId !== req || this.audioEl !== el) return;
+        if (!url) { this.handleStreamError(); return; }
+      }
       this.directAudio = new Audio();
       this.bindAudioListeners(this.directAudio);
       const target = this.shouldUseWebAudio(url) && this.corsAudio ? this.corsAudio : this.directAudio;
@@ -223,7 +289,34 @@ export class AudioEngine {
       if (position > 0) target.currentTime = position;
       if (resume) void this.play('local',true,true);
       else if (this._loadRequestId === req) this.onBuffering?.(false);
-    }).asElement();
+    });
+    native.describe = () => this.itemInfo(preload || this._currentTrack!, index ?? this.queueIndex, native.src);
+    native.onTransition = item => {
+      if (this.audioEl !== native.asElement()) return;
+      const idx = this.queue[item.index]?.id === item.trackId ? item.index :
+        this.queue.findIndex(t => t.id === item.trackId);
+      if (idx < 0) { native.pause(); return; }
+      if (this.onTrackEnd?.() === true) { native.pause(); return; }
+      const track = this.queue[idx];
+      if (this._shuffle) {
+        this._shuffleHistory.push(this.queueIndex);
+        if (this._shuffleHistory.length > 50) this._shuffleHistory.shift();
+      }
+      native.resetClock();
+      this.queueIndex = idx;
+      this._currentTrack = track;
+      this._expectedStreamSrc = item.url;
+      this._nextShuffleIndex = null;
+      this._failedUrls.clear();
+      this._fallbackAttempts = 0;
+      this.handleKaraokeTrackChange(track);
+      this.updateMediaSession(track);
+      this.onTrackChange?.({ ...track }, 'local');
+      this.onRecordingStarted?.(track);
+      this.notifyQueueChange();
+      this.armStreamLoadWatchdog(this._loadRequestId, native.asElement(), 9000);
+    };
+    return native.asElement();
   }
 
   private selectDeck(url: string): HTMLAudioElement {
@@ -356,6 +449,8 @@ export class AudioEngine {
     });
     el.addEventListener('playing', () => {
       if (el !== this.audioEl) return;
+      this.syncNativeQueue();
+      this.onAnalyserChange?.(this.getAnalyser());
       this.clearStreamLoadWatchdog();
       this.onBuffering?.(false);
       if(this._currentTrack)this.onRecordingStarted?.(this._currentTrack);
@@ -391,7 +486,7 @@ export class AudioEngine {
       if (dur > 10 && Number.isFinite(dur)) {
         const remaining = dur - cur;
         const preloadWindow = Math.max(12, this._crossfadeSec + 4);
-        if ((this._gaplessEnabled || this._crossfadeSec > 0) && remaining <= preloadWindow && remaining > 0.3) {
+        if (!(el instanceof NativeDeck && el.hasQueue) && (this._gaplessEnabled || this._crossfadeSec > 0) && remaining <= preloadWindow && remaining > 0.3) {
           this.maybePreloadNextTrack();
         }
         if (
@@ -476,6 +571,7 @@ export class AudioEngine {
   public setPartySyncMode(enabled: boolean): void {
     if (this._partySyncMode === enabled) return;
     this._partySyncMode = enabled;
+    this.syncNativeQueue();
     if (enabled) {
       this.cancelWebAudioPreparation();
       void this.setKaraokeEnabled(false);
@@ -667,6 +763,7 @@ export class AudioEngine {
 
   private applyActiveOutputVolume() {
     const eff = this.getEffectiveVolume();
+    if (this.audioEl instanceof NativeDeck) this.audioEl.nominal(eff);
     if (this.cueOutput) this.cueOutput.gain.value = eff;
     if (this.scratchOutput) this.scratchOutput.gain.value = eff;
     if (this.corsAudio) {
@@ -758,13 +855,18 @@ export class AudioEngine {
       const url = variant.offlineBlob || variant.streamUrl || nextTrack.streamUrl || '';
       if (!url) return;
       nextTrack.streamUrl = variant.streamUrl || nextTrack.streamUrl;
+      if (this.audioEl instanceof NativeDeck && !this._crossfadeSec && canPlayNative(url) &&
+          !isLiveRadioTrack(nextTrack) && sleepTimerService.getOption() !== 'end_of_track') {
+        this.syncNativeQueue();
+        return;
+      }
       this._preloadedTrackId = nextTrack.id;
       this._preloadedUrl = url;
 
       const native = this.nativeEligible(url) && !isLiveRadioTrack(nextTrack);
-      if (!this._preloadAudio || (this._preloadAudio instanceof NativeDeck) !== native) {
+      if (!this._preloadAudio || native || this._preloadAudio instanceof NativeDeck) {
         this.clearAudioElement(this._preloadAudio);
-        this._preloadAudio = native ? this.newDeck() : new Audio();
+        this._preloadAudio = native ? this.newDeck(nextTrack, nextIdx) : new Audio();
         this._preloadAudio.preload = 'auto';
       }
       if (this.isCorsFriendlyUrl(url)) {
@@ -829,6 +931,7 @@ export class AudioEngine {
       this.activateStickyKaraokeForCurrentTrack(nextTrack.id);
     }
     this.queueIndex = nextIdx;
+    this.syncNativeQueue();
     this._loadRequestId++;
     this._preloadedTrackId = null;
     this._preloadedUrl = null;
@@ -946,6 +1049,7 @@ export class AudioEngine {
 
   setCrossfadeSeconds(seconds: number) {
     this._crossfadeSec = Math.max(0, Math.min(12, Number(seconds) || 0));
+    this.syncNativeQueue();
     try { localStorage.setItem('veena_crossfade_sec', String(this._crossfadeSec)); } catch (_) {}
   }
 
@@ -1374,6 +1478,9 @@ export class AudioEngine {
 
     const isLiveStream = isLiveRadioTrack(track);
     if (isLiveStream) this._failedUrls.clear();
+    const privateSrc = await this.privateRoute(track);
+    if (this._loadRequestId !== reqId) return;
+    if (privateSrc) streamUrl = privateSrc;
 
     // Emit onTrackChange IMMEDIATELY only if streamUrl is already present so UI updates instantaneously
     // AND wait until network streamUrl resolves when missing so Party barriers never fire twice or without a URL.
@@ -1385,7 +1492,7 @@ export class AudioEngine {
     // Resolve exact quality variant (or missing streamUrl) cleanly without double-firing onTrackChange barriers
     // Never overwrite 24/7 live radio broadcasts with Saavn/YouTube quality variants
     if (
-      !isLiveStream &&
+      !isLiveStream && !privateSrc &&
       track.source !== 'local' &&
       (!streamUrl ||
         streamUrl.startsWith('blob:') ||
@@ -1463,7 +1570,7 @@ export class AudioEngine {
       this._switchingTracks = false;
     }
 
-    const targetEl = isLiveStream ? this.activateLiveRadioStream(streamUrl)
+    const targetEl = isLiveStream && !this.nativeEligible(streamUrl) ? this.activateLiveRadioStream(streamUrl)
       : this.selectDeck(streamUrl);
     this.audioEl = targetEl;
     this.syncNativeHardwareEq();
@@ -1478,10 +1585,11 @@ export class AudioEngine {
       targetEl.volume = 1.0;
     }
 
-    if (!isLiveStream) {
+    if (!isLiveStream || targetEl instanceof NativeDeck) {
       targetEl.src = streamUrl;
       this._expectedStreamSrc = targetEl.src;
       targetEl.load();
+      this.syncNativeQueue();
       if (targetEl === this.corsAudio && this._karaokeSticky && this._karaokeTrackId === track.id) {
         this.activateStickyKaraokeForCurrentTrack(track.id);
       }
@@ -1814,7 +1922,7 @@ export class AudioEngine {
     const track = this._currentTrack;
     const src = this.audioEl?.src;
     if (!track || !src || src === window.location.href || isLiveRadioTrack(track) ||
-        (!this.isCorsFriendlyUrl(src) && !src.startsWith('https://')) || this._partySyncMode || this.isPartyGuest) return false;
+        (!(this.audioEl instanceof NativeDeck) && !this.isCorsFriendlyUrl(src) && !src.startsWith('https://')) || this._partySyncMode || this.isPartyGuest) return false;
 
     if (this.karaokePreparation || this._crossfadeActive) return false;
     if (this.audioEl instanceof NativeDeck) {
@@ -3022,6 +3130,7 @@ export class AudioEngine {
 
   setQuality(q: AudioQuality) {
     this._quality = q;
+    this.syncNativeQueue();
   }
 
   setLosslessHz(hz: 48000 | 96000 | 192000) {
@@ -3233,6 +3342,7 @@ export class AudioEngine {
         : 1.0;
       targetEl.src = nextUrl;
       targetEl.load();
+      this.syncNativeQueue();
       if (targetEl === this.corsAudio && this._karaokeSticky && this._karaokeTrackId === updatedTrack.id) {
         this.activateStickyKaraokeForCurrentTrack(updatedTrack.id);
       }
@@ -3264,12 +3374,20 @@ export class AudioEngine {
 
   // ---- Shuffle / Repeat ---------------------------------------------------------
 
-  toggleShuffle() { this._shuffle = !this._shuffle; }
-  setRepeat(mode: RepeatMode) { this._repeat = mode; }
+  toggleShuffle() {
+    this._shuffle = !this._shuffle;
+    this._nextShuffleIndex = null;
+    this.syncNativeQueue();
+  }
+  setRepeat(mode: RepeatMode) {
+    this._repeat = mode;
+    this.syncNativeQueue();
+  }
   cycleRepeat() {
     const order: RepeatMode[] = ['none', 'all', 'one'];
     const idx = order.indexOf(this._repeat);
     this._repeat = order[(idx + 1) % order.length];
+    this.syncNativeQueue();
   }
 
   get shuffle() { return this._shuffle; }
@@ -3278,6 +3396,7 @@ export class AudioEngine {
   // ---- Queue management (YouTube Music / Unified Priority + History + Up Next) ----
 
   private notifyQueueChange() {
+    this.syncNativeQueue();
     this.saveState();
     this.onQueueChange?.([...this.queue], this.queueIndex);
   }
@@ -3436,6 +3555,7 @@ export class AudioEngine {
   // ---- Analyser (for visualizer) ------------------------------------------------
 
   getAnalyser(): AnalyserNode | null {
+    if (this.audioEl instanceof NativeDeck) return this.audioEl.meter;
     return this.analyser;
   }
 

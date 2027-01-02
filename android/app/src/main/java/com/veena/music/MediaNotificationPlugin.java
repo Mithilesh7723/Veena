@@ -328,7 +328,7 @@ public class MediaNotificationPlugin extends Plugin {
                 cachedPositionTs = SystemClock.elapsedRealtime();
                 final int seq = actionSeq.incrementAndGet();
                 mainHandler.post(() -> {
-                    dispatchToWebView("seek", pos, null, seq);
+                    if(!MediaPlaybackService.seekNative(pos))dispatchToWebView("seek", pos, null, seq);
                 });
             }
         });
@@ -582,7 +582,26 @@ public class MediaNotificationPlugin extends Plugin {
         notifyListeners("onMediaAction", ret);
     }
 
+    static void nativeState(org.json.JSONObject item,boolean playing,long pos,long duration){
+        MediaNotificationPlugin p=sInstance;
+        if(p==null || p.mediaSession==null)return;
+        String title=item.optString("title"),artist=item.optString("artist");
+        boolean changed=!title.equals(p.cachedTitle)||!artist.equals(p.cachedArtist);
+        boolean flip=p.cachedIsPlaying!=playing;
+        if(changed){p.cachedArtBitmap=null;p.cachedTitle=title;p.cachedArtist=artist;p.cachedAlbum=item.optString("album");}
+        p.cachedPositionMs=pos;p.cachedPositionTs=SystemClock.elapsedRealtime();
+        p.cachedIsPlaying=playing;p.cachedIsLoading=false;p.loadingHoldUntilMs=0;
+        if(duration>0 || changed)p.cachedDurationMs=Math.max(0,duration);
+        if(changed||flip || !playing && p.mediaSession.getController().getPlaybackState()!=null &&
+            p.mediaSession.getController().getPlaybackState().getState()!=PlaybackStateCompat.STATE_PAUSED)
+            p.postNotificationInternal(title,artist,p.cachedAlbum,p.cachedArtBitmap,playing,pos,p.cachedDurationMs,true);
+        else p.mediaSession.setPlaybackState(new PlaybackStateCompat.Builder().setActions(MEDIA_SESSION_ACTIONS)
+            .setState(playing?PlaybackStateCompat.STATE_PLAYING:PlaybackStateCompat.STATE_PAUSED,pos,playing?1f:0f).build());
+    }
+
     private void sendActionToJs(String action) {
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()){mainHandler.post(()->sendActionToJs(action));return;}
+        if(MediaPlaybackService.handleNative(action))return;
         wakeCpuBriefly();
         long currentPos = ("next".equals(action) || "prev".equals(action)) ? 0L : estimateCurrentPositionMs();
         if ("play".equals(action) || "next".equals(action) || "prev".equals(action)) {

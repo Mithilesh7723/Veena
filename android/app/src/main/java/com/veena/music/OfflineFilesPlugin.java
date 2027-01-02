@@ -44,8 +44,9 @@ public class OfflineFilesPlugin extends Plugin {
         return hex(hash.digest());
     }
 
-    private File target(String key) throws Exception {
-        File dir = new File(getContext().getNoBackupFilesDir(), "songs");
+    private File target(String key) throws Exception {return songFile(getContext(),key);}
+    static File songFile(android.content.Context context,String key) throws Exception {
+        File dir = new File(context.getNoBackupFilesDir(), "songs");
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IOException("Storage unavailable");
         if (key == null || !key.startsWith("song:")) throw new IOException("Invalid file key");
         return new File(dir, hex(MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8))) + ".audio");
