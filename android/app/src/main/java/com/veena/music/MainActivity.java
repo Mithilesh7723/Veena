@@ -86,8 +86,8 @@ public class MainActivity extends BridgeActivity {
             getBridge().getWebView().setLayerType(android.view.View.LAYER_TYPE_NONE, null);
             getBridge().getWebView().setBackgroundColor(android.graphics.Color.BLACK);
             getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
-            // Avoid retaining offscreen tiles when the player is in the background.
-            getBridge().getWebView().getSettings().setOffscreenPreRaster(false);
+            // Keep the attached player ready to paint when returning from the lock screen.
+            getBridge().getWebView().getSettings().setOffscreenPreRaster(true);
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 try {
                     getBridge().getWebView().setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, false);
