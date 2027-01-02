@@ -715,6 +715,8 @@ export default function FullscreenPlayer({
                       key={coverSource}
                       src={currentTrack.artworkUrl}
                       alt={currentTrack.title}
+                      loading="eager"
+                      fetchPriority="high"
                       preferVideoThumbnail
                       onLoad={({ currentTarget: image }) => {
                         const ratio = image.naturalWidth / image.naturalHeight;

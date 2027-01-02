@@ -1,3 +1,4 @@
+import { NativeDeck, canPlayNative } from './nativeDeck';
 import { keepForNewSong } from './queueContext';
 import { isLiveRadioTrack } from '@/types/music';
 // =========================================================
@@ -175,6 +176,66 @@ export class AudioEngine {
     this.restoreState();
   }
 
+  private nativeSettings() {
+    return {
+      karaoke: this._karaokeSticky,
+      width: this._eqEnabled ? this._spatialAudio : 0,
+      gains: this._cachedEqGains.map((db,i) => this._eqEnabled
+        ? db + this._bassBoost * (i===0 ? 1.2 : i===1 ? .8 : 0) : 0),
+    };
+  }
+
+  private updateNativeEffects() {
+    for (const el of [this.audioEl, this._preloadAudio]) {
+      if (el instanceof NativeDeck) el.effects();
+    }
+  }
+
+  private nativeEligible(url: string) {
+    return !this._partySyncMode && !this.isPartyGuest && !isLiveRadioTrack(this._currentTrack)
+      && canPlayNative(url);
+  }
+
+  private newDeck() {
+    return new NativeDeck(() => this.nativeSettings(), deck => {
+      const el = deck.asElement();
+      if (this.audioEl !== el) {
+        if (this._preloadAudio === el) {
+          this._preloadedTrackId = null;
+          this._preloadAudio = null;
+        }
+        return;
+      }
+      // Retry the exact recording through the original decoder before provider fallback.
+      const url = deck.src, position = deck.currentTime, resume = !deck.paused;
+      const req = this._loadRequestId;
+      this.clearStreamLoadWatchdog();
+      this.directAudio = new Audio();
+      this.bindAudioListeners(this.directAudio);
+      const target = this.shouldUseWebAudio(url) && this.corsAudio ? this.corsAudio : this.directAudio;
+      this.audioEl = target;
+      target.muted = this._muted;
+      target.volume = target === this.corsAudio ? 1 : this.getEffectiveVolume();
+      target.src = url;
+      this._expectedStreamSrc = target.src;
+      target.load();
+      this.syncNativeHardwareEq();
+      if (position > 0) target.currentTime = position;
+      if (resume) void this.play('local',true,true);
+      else if (this._loadRequestId === req) this.onBuffering?.(false);
+    }).asElement();
+  }
+
+  private selectDeck(url: string): HTMLAudioElement {
+    const native = this.nativeEligible(url);
+    if ((this.directAudio instanceof NativeDeck) !== native) {
+      this.clearAudioElement(this.directAudio);
+      this.directAudio = native ? this.newDeck() : new Audio();
+      this.bindAudioListeners(this.directAudio);
+    }
+    return !native && this.shouldUseWebAudio(url) ? this.corsAudio! : this.directAudio!;
+  }
+
   private unwrapDirectRoute(url: string): string {
     if (!url || !/^http:\/\/127\.0\.0\.1:\d+\/karaoke-audio\?/.test(url)) return url;
     try {
@@ -258,7 +319,8 @@ export class AudioEngine {
       }
       if (el.readyState < 2 && (liveRadio || !el.paused)) {
         console.warn('[VEENA Engine] Stream load watchdog triggered recovery for:', this._currentTrack?.title);
-        this.handleStreamError(true);
+        if (el instanceof NativeDeck) el.recover();
+        else this.handleStreamError(true);
       } else if (el.readyState < 2 && el.paused) {
         this.onBuffering?.(false);
       }
@@ -663,7 +725,7 @@ export class AudioEngine {
   }
 
   private getOrAttachDeckNode(el: HTMLAudioElement): { source: MediaElementAudioSourceNode; gain: GainNode } | null {
-    if (!this.ctx || !this._eqEntryNode || !this.webAudioConnected) return null;
+    if (el instanceof NativeDeck || !this.ctx || !this._eqEntryNode || !this.webAudioConnected) return null;
     const existing = this._deckWebAudioNodes.get(el);
     if (existing) return existing;
     try {
@@ -699,8 +761,10 @@ export class AudioEngine {
       this._preloadedTrackId = nextTrack.id;
       this._preloadedUrl = url;
 
-      if (!this._preloadAudio) {
-        this._preloadAudio = new Audio();
+      const native = this.nativeEligible(url) && !isLiveRadioTrack(nextTrack);
+      if (!this._preloadAudio || (this._preloadAudio instanceof NativeDeck) !== native) {
+        this.clearAudioElement(this._preloadAudio);
+        this._preloadAudio = native ? this.newDeck() : new Audio();
         this._preloadAudio.preload = 'auto';
       }
       if (this.isCorsFriendlyUrl(url)) {
@@ -757,6 +821,7 @@ export class AudioEngine {
     }
 
     this.audioEl = el;
+    this.syncNativeHardwareEq();
     this._expectedStreamSrc = el.src || '';
     this._currentTrack = nextTrack;
     this.handleKaraokeTrackChange(nextTrack);
@@ -1228,6 +1293,7 @@ export class AudioEngine {
     if(!automatic)this._selectionRevision++;
     this.cancelWebAudioPreparation();
     this.cancelActiveCrossfade();
+    if (this._preloadAudio instanceof NativeDeck) this.clearAudioElement(this._preloadAudio);
     this.clearStreamLoadWatchdog();
     this._preloadedTrackId = null;
     this._preloadedUrl = null;
@@ -1244,7 +1310,7 @@ export class AudioEngine {
       (!track.streamUrl || this.audioEl.src === track.streamUrl ||
         (this.audioEl.src.includes('/karaoke-audio?') && new URL(this.audioEl.src).searchParams.get('src') === track.streamUrl));
 
-    if (hasSameSrc) {
+    if (hasSameSrc && !(this._partySyncMode && this.audioEl instanceof NativeDeck)) {
       if (autoplay && !this._isPlaying) {
         await this.play(origin, true, immediate);
       }
@@ -1386,7 +1452,7 @@ export class AudioEngine {
       return;
     }
 
-    if (!isLiveStream && this.requiresWebAudio(track)) streamUrl = await this.playbackRoute(streamUrl);
+    if (!isLiveStream && !this.nativeEligible(streamUrl) && this.requiresWebAudio(track)) streamUrl = await this.playbackRoute(streamUrl);
     if (this._loadRequestId !== reqId) return;
 
     this._switchingTracks = true;
@@ -1398,8 +1464,9 @@ export class AudioEngine {
     }
 
     const targetEl = isLiveStream ? this.activateLiveRadioStream(streamUrl)
-      : this.shouldUseWebAudio(streamUrl) ? this.corsAudio : this.directAudio;
+      : this.selectDeck(streamUrl);
     this.audioEl = targetEl;
+    this.syncNativeHardwareEq();
     if (this._partySyncMode) {
       this.updatePartyDelayNode(false);
     }
@@ -1568,6 +1635,7 @@ export class AudioEngine {
   private async ensureActiveAudioReady() {
     if (!this.corsAudio || !this.directAudio) return;
     const isBgHidden = typeof document !== 'undefined' && document.hidden;
+    if (this.audioEl instanceof NativeDeck && !this._partySyncMode) return;
     if (this.audioEl === this.directAudio) {
       // Android WebView stops pumping WebAudio AAudio sinks when backgrounded.
       // Never migrate an audible directAudio stream onto WebAudio while hidden.
@@ -1729,7 +1797,7 @@ export class AudioEngine {
 
   public get karaokeEnabled(): boolean {
     return this._karaokeTrackId != null && this._karaokeTrackId === this._currentTrack?.id &&
-      this.audioEl === this.corsAudio && !!this.stereoEffects;
+      (this.audioEl instanceof NativeDeck || (this.audioEl === this.corsAudio && !!this.stereoEffects));
   }
 
   public async setKaraokeEnabled(enabled: boolean): Promise<boolean> {
@@ -1737,6 +1805,7 @@ export class AudioEngine {
       if (this.karaokePreparation) this.cancelWebAudioPreparation();
       this._karaokeSticky = false;
       this._karaokeTrackId = null;
+      this.updateNativeEffects();
       // Bypass in place. Reloading a second decoder here loses buffered audio
       // and seeks against a moving clock. The next load selects direct playback.
       this.stereoEffects?.setKaraoke(false);
@@ -1748,6 +1817,12 @@ export class AudioEngine {
         (!this.isCorsFriendlyUrl(src) && !src.startsWith('https://')) || this._partySyncMode || this.isPartyGuest) return false;
 
     if (this.karaokePreparation || this._crossfadeActive) return false;
+    if (this.audioEl instanceof NativeDeck) {
+      this._karaokeSticky = true;
+      this._karaokeTrackId = track.id;
+      this.updateNativeEffects();
+      return true;
+    }
     const request = new AbortController();
     this.karaokePreparation = request;
     const deadline = window.setTimeout(() => {
@@ -2140,6 +2215,7 @@ export class AudioEngine {
         this.updatePartyDelayNode(false);
       }
       const needsLoad =
+        this.audioEl instanceof NativeDeck ||
         this._currentTrack?.id !== track.id ||
         !this.audioEl?.src ||
         this.audioEl.src === window.location.href ||
@@ -2603,7 +2679,7 @@ export class AudioEngine {
             failedTrack.formatBadge = fallback.formatBadge;
             this.onTrackMetaUpdate?.({ ...failedTrack });
 
-            const targetEl = this.shouldUseWebAudio(route) ? this.corsAudio : this.directAudio;
+            const targetEl = this.selectDeck(route);
             if (targetEl) {
               this._switchingTracks = true;
               try { this.corsAudio?.pause(); } catch (_) {}
@@ -2717,7 +2793,7 @@ export class AudioEngine {
   // ---- EQ -----------------------------------------------------------------------
 
   private isUsingNativeHardwareEq(): boolean {
-    return Capacitor.isNativePlatform() && (!this.webAudioConnected || this.audioEl === this.directAudio);
+    return !(this.audioEl instanceof NativeDeck) && Capacitor.isNativePlatform() && (!this.webAudioConnected || this.audioEl === this.directAudio);
   }
 
   private async ensureHwEqParams() {
@@ -2793,6 +2869,7 @@ export class AudioEngine {
   }
 
   private persistEqState() {
+    this.updateNativeEffects();
     try {
       localStorage.setItem('veena_eq_state', JSON.stringify({
         eqEnabled: this._eqEnabled,
@@ -3148,8 +3225,9 @@ export class AudioEngine {
         this._switchingTracks = false;
       }
 
-      const targetEl = this.shouldUseWebAudio(nextUrl) ? this.corsAudio! : this.directAudio!;
+      const targetEl = this.selectDeck(nextUrl);
       this.audioEl = targetEl;
+      this.syncNativeHardwareEq();
       targetEl.volume = targetEl === this.directAudio || !this.webAudioConnected
         ? (this._muted ? 0 : this._volume)
         : 1.0;

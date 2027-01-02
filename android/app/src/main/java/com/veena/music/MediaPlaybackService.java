@@ -3,6 +3,7 @@ package com.veena.music;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.media.AudioManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -23,6 +24,79 @@ public class MediaPlaybackService extends Service {
 
     private static volatile Notification activeNotification;
     private static volatile MediaPlaybackService sInstance;
+    final class LocalBinder extends android.os.Binder {
+        MediaPlaybackService service(){return MediaPlaybackService.this;}
+    }
+    private final LocalBinder binder=new LocalBinder();
+    private final java.util.Map<String,NativeDeck> decks=new java.util.HashMap<>();
+
+    // Share a single focus request across the two decks during a crossfade.
+    private boolean hasFocus;
+    private final AudioManager.OnAudioFocusChangeListener focusListener=change -> {
+        if(!hasFocus)return;
+        if(change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK || change==AudioManager.AUDIOFOCUS_GAIN){
+            for(NativeDeck deck:decks.values())deck.duck(change!=AudioManager.AUDIOFOCUS_GAIN);
+        } else if(change<0){
+            for(NativeDeck deck:decks.values())deck.transport("pause");
+            dropIdleFocus();
+            MediaNotificationPlugin.dispatchMediaAction("pause");
+        }
+    };
+    @SuppressWarnings("deprecation")
+    private boolean acquireFocus(){
+        if(!hasFocus){
+            AudioManager audio=(AudioManager)getSystemService(AUDIO_SERVICE);
+            hasFocus=audio.requestAudioFocus(focusListener,AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        }
+        return hasFocus;
+    }
+    @SuppressWarnings("deprecation")
+    void dropIdleFocus(){
+        if(!hasFocus)return;
+        for(NativeDeck deck:decks.values())if(deck.wantsPlayback())return;
+        hasFocus=false;
+        ((AudioManager)getSystemService(AUDIO_SERVICE)).abandonAudioFocus(focusListener);
+        for(NativeDeck deck:decks.values())deck.duck(false);
+    }
+    void deckCommand(com.getcapacitor.JSObject data, NativeDeckPlugin owner){
+        String id=data.optString("id"),op=data.optString("op");
+        NativeDeck deck=decks.get(id);
+        if("load".equals(op)){
+            if(deck!=null || decks.size()>=2)throw new IllegalStateException();
+            deck=new NativeDeck(this,id,owner);
+            decks.put(id,deck);
+        }
+        if(deck==null || deck.bridge!=owner)return;
+        if("release".equals(op)){decks.remove(id);deck.release();dropIdleFocus();return;}
+        if("play".equals(op)){
+            if(!acquireFocus()){
+                MediaNotificationPlugin.dispatchMediaAction("pause");
+                return;
+            }
+            for(NativeDeck d:decks.values())d.active=false;
+        }
+        deck.command(data);
+        if("pause".equals(op))dropIdleFocus();
+    }
+    void releaseDecks(NativeDeckPlugin owner){
+        java.util.Iterator<NativeDeck> it=decks.values().iterator();
+        while(it.hasNext()){
+            NativeDeck deck=it.next();
+            if(owner==null || deck.bridge==owner){it.remove();deck.release();}
+        }
+        dropIdleFocus();
+    }
+    static void transport(String action){
+        MediaPlaybackService svc=sInstance;
+        if(svc==null)return;
+        if("play".equals(action)){
+            for(NativeDeck deck:svc.decks.values())if(deck.active && svc.acquireFocus())deck.transport(action);
+        }else if("pause".equals(action)){
+            for(NativeDeck deck:svc.decks.values())deck.transport(action);
+            svc.dropIdleFocus();
+        }
+    }
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
     private final ExecutorService wifiLockExecutor = Executors.newSingleThreadExecutor();
@@ -149,9 +223,8 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // Because audio lives in MainActivity's WebView, removing the app task ends playback:
-        // always tear down the foreground service, MediaSession, PartyServer, and notification cleanly
-        // so the notification never stays orphaned/sticky after the user closes Veena.
+        // Preserve explicit dismissal behavior for native and web playback alike.
+        releaseDecks(null);
         releaseWakeLock();
         activeNotification = null;
         try {
@@ -207,6 +280,7 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        releaseDecks(null);
         sInstance = null;
         releaseWakeLock();
         try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Exception ignored) {}
@@ -216,6 +290,6 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public IBinder onBind(Intent intent) {
-        return null;
+        return binder;
     }
 }

@@ -29,31 +29,57 @@ export default function CachedImage({
     : null;
   const videoPath = videoThumbnail ? `https://i.ytimg.com/vi/${videoThumbnail[1]}` : '';
   const highVideoSrc = videoPath ? `${videoPath}/maxresdefault.jpg` : '';
-  const wideVideoSrc = videoPath ? `${videoPath}/mqdefault.jpg` : '';
-  const initialSrc = highVideoSrc || (safeSrc ? (getMemoryCachedImageUrl(safeSrc) || safeSrc) : VEENA_DEFAULT_ARTWORK);
+
+  const initialSrc = (safeSrc ? (getMemoryCachedImageUrl(safeSrc) || safeSrc) : VEENA_DEFAULT_ARTWORK);
   const [resolvedSrc, setResolvedSrc] = useState<string>(initialSrc);
   const [defaultArtFailed, setDefaultArtFailed] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
-  const triedOfflineFallbackRef = useRef(false);
+  const failed = useRef(new Set<string>());
+  const upgraded = useRef(false);
   const latestSrcRef = useRef(safeSrc);
   latestSrcRef.current = safeSrc;
 
   useEffect(() => {
-    triedOfflineFallbackRef.current = false;
+    failed.current.clear();
+    upgraded.current = false;
     setDefaultArtFailed(false);
-    if (!safeSrc) {
-      setResolvedSrc(VEENA_DEFAULT_ARTWORK);
-      setIsLoaded(false);
+    setResolvedSrc(initialSrc);
+    setIsLoaded(false);
+    if (!videoPath) return;
+    let disposed = false;
+    // Show the exact Search/vinyl thumbnail while a better version decodes.
+    // Missing YouTube images sometimes return a 120px placeholder with HTTP 200.
+    const upgrade = new Image();
+    upgrade.decoding = 'async';
+    upgrade.onload = () => {
+      if (disposed || upgrade.naturalWidth < 640 || latestSrcRef.current !== safeSrc) return;
+      upgraded.current = true;
+      setDefaultArtFailed(false);
+      setResolvedSrc(highVideoSrc);
+    };
+    if (initialSrc !== highVideoSrc) upgrade.src = highVideoSrc;
+    if (!initialSrc.startsWith('blob:')) {
+      void getIndexedDbCachedImageUrl(safeSrc).then(cached => {
+        if (cached && !disposed && !upgraded.current && !failed.current.has(cached)) setResolvedSrc(cached);
+      }).catch(() => {});
+    }
+    return () => { disposed = true; upgrade.onload = null; };
+  }, [safeSrc, highVideoSrc, videoPath]);
+
+  async function retry() {
+    if (resolvedSrc === VEENA_DEFAULT_ARTWORK) {
+      setDefaultArtFailed(true);
       return;
     }
-
-    // Use already-cached blob URL synchronously if present (e.g. offline/downloaded artwork);
-    // otherwise hand the URL straight to Chromium's native C++ HTTP/2 parallel image cache.
-    const memUrl = getMemoryCachedImageUrl(safeSrc);
-    const nextUrl = highVideoSrc || memUrl || safeSrc;
-    setResolvedSrc(nextUrl);
-    setIsLoaded(nextUrl === VEENA_DEFAULT_ARTWORK);
-  }, [safeSrc, highVideoSrc]);
+    failed.current.add(resolvedSrc);
+    const variants = videoPath ? ['hqdefault','mqdefault','sddefault'].map(name => videoPath+'/'+name+'.jpg') : [];
+    if (safeSrc.includes('/sddefault.jpg')) variants.unshift(safeSrc.replace('/sddefault.jpg','/hqdefault.jpg'));
+    const next = [getMemoryCachedImageUrl(safeSrc),safeSrc,...variants].find(url => url && !failed.current.has(url));
+    if (next) { setResolvedSrc(next); return; }
+    const cached = await getIndexedDbCachedImageUrl(safeSrc).catch(() => null);
+    if (latestSrcRef.current !== safeSrc || (upgraded.current && !failed.current.has(highVideoSrc))) return;
+    setResolvedSrc(cached && !failed.current.has(cached) ? cached : VEENA_DEFAULT_ARTWORK);
+  }
 
   if (defaultArtFailed) {
     return (
@@ -74,49 +100,12 @@ export default function CachedImage({
       alt={alt}
       loading={resolvedSrc === VEENA_DEFAULT_ARTWORK ? 'eager' : loading}
       decoding={decoding}
-      onError={() => {
-        if (highVideoSrc && resolvedSrc === highVideoSrc) {
-          setResolvedSrc(wideVideoSrc);
-          return;
-        }
-        if (wideVideoSrc && resolvedSrc === wideVideoSrc && wideVideoSrc !== safeSrc) {
-          setResolvedSrc(getMemoryCachedImageUrl(safeSrc) || (safeSrc === highVideoSrc ? VEENA_DEFAULT_ARTWORK : safeSrc));
-          return;
-        }
-        if (resolvedSrc === VEENA_DEFAULT_ARTWORK) {
-          setDefaultArtFailed(true);
-          return;
-        }
-        if (resolvedSrc.includes('/sddefault.jpg')) {
-          setResolvedSrc(resolvedSrc.replace('/sddefault.jpg', '/hqdefault.jpg'));
-          return;
-        }
-        if (safeSrc && !triedOfflineFallbackRef.current) {
-          triedOfflineFallbackRef.current = true;
-          const requestedSrc = safeSrc;
-          getIndexedDbCachedImageUrl(requestedSrc)
-            .then((cachedUrl) => {
-              if (latestSrcRef.current !== requestedSrc) return;
-              if (cachedUrl && cachedUrl !== resolvedSrc) {
-                setResolvedSrc(cachedUrl);
-              } else if (resolvedSrc !== requestedSrc && !resolvedSrc.includes('hqdefault.jpg')) {
-                setResolvedSrc(requestedSrc);
-              } else {
-                setResolvedSrc(VEENA_DEFAULT_ARTWORK);
-              }
-            })
-            .catch(() => {
-              if (latestSrcRef.current === requestedSrc) setResolvedSrc(VEENA_DEFAULT_ARTWORK);
-            });
-          return;
-        }
-        if (safeSrc && resolvedSrc !== safeSrc && !resolvedSrc.includes('hqdefault.jpg')) {
-          setResolvedSrc(safeSrc);
-        } else {
-          setResolvedSrc(VEENA_DEFAULT_ARTWORK);
-        }
-      }}
+      onError={retry}
       onLoad={(event) => {
+        if (videoPath && resolvedSrc !== VEENA_DEFAULT_ARTWORK && event.currentTarget.naturalWidth <= 120) {
+          void retry();
+          return;
+        }
         setIsLoaded(true);
         onLoad?.(event);
       }}

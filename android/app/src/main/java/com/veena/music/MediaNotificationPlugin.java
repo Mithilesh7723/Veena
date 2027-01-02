@@ -458,8 +458,7 @@ public class MediaNotificationPlugin extends Plugin {
         call.resolve(empty);
     }
 
-    // Chromium WebView AudioFocusDelegate natively manages AudioManager focus for <audio> playback.
-    // Requesting a duplicate native AudioFocusRequest in the same UID causes Android MediaFocusControl to revoke Chromium's focus with AUDIOFOCUS_LOSS.
+    // Focus belongs to the active playback backend, never the notification itself.
 
     private boolean isBatteryIntentCharging(Intent intent) {
         if (intent == null) return false;
@@ -603,7 +602,10 @@ public class MediaNotificationPlugin extends Plugin {
         }
 
         final int seq = actionSeq.incrementAndGet();
-        mainHandler.post(() -> dispatchToWebView(action, null, null, seq));
+        mainHandler.post(() -> {
+            MediaPlaybackService.transport(action);
+            dispatchToWebView(action, null, null, seq);
+        });
     }
 
     private void handleNotificationDismissed(Context ctx) {

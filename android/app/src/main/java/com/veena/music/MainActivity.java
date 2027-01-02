@@ -14,6 +14,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MediaNotificationPlugin.class);
+        registerPlugin(NativeDeckPlugin.class);
         registerPlugin(LauncherShortcutsPlugin.class);
         registerPlugin(SongRecognitionPlugin.class);
         registerPlugin(VoiceSearchPlugin.class);
